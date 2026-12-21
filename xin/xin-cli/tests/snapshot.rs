@@ -500,6 +500,103 @@ fn ephemeral_fetches_are_downloaded_again_only_when_needed() {
     );
 }
 
+/// D-115 for a netbuild: GC collects its output even for HEAD; the next build runs it again
+/// only when a job that uses it has to run, and its pin still holds.
+#[test]
+fn ephemeral_netbuilds_are_made_again_only_when_needed() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let graph = |top: &str| {
+        let text = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let (head, _) = text.rsplit_once("}}").unwrap();
+        let nodes = format!(
+            r#",
+"net": {{"kind": "netbuild", "drv": {{"base": "base", "script": "seq 1 3000 > big"}}, "meta": {{"ephemeral": true}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "net"}}, "script": "{top}"}}}}"#
+        );
+        fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}")).unwrap();
+    };
+    graph("cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // HEAD's own netbuild output goes.
+    let o = xin(dir, &["store", "gc", "-n"]);
+    assert!(
+        text(&o).contains(" live, 1 would be deleted"),
+        "{}",
+        text(&o)
+    );
+    assert!(xin(dir, &["store", "gc"]).status.success());
+    // Nothing needs it: it doesn't run again.
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("known     net ") && l.ends_with("(its bytes collected)")),
+        "{out}"
+    );
+
+    // `top` changes and has to run: `net` runs first, gives its pin, and `top` reads it.
+    graph("echo v2; cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("built") && l.contains(" net ")),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("results/top/f"))
+            .unwrap()
+            .lines()
+            .count(),
+        3000
+    );
+}
+
+/// D-115: an ephemeral netbuild that gives another output when made again fails against its
+/// pin, and the job that needed it fails with it.
+#[test]
+fn an_ephemeral_netbuild_that_changes_its_output_fails_loudly() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let graph = |top: &str| {
+        let text = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let (head, _) = text.rsplit_once("}}").unwrap();
+        let nodes = format!(
+            r#",
+"net": {{"kind": "netbuild", "drv": {{"base": "base", "script": "cat /proc/sys/kernel/random/uuid > big"}}, "meta": {{"ephemeral": true}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "net"}}, "script": "{top}"}}}}"#
+        );
+        fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}")).unwrap();
+    };
+    graph("cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(xin(dir, &["store", "gc"]).status.success());
+    graph("echo v2; cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("its input net had to run again")
+            && out.contains("its output is not the expected one")
+            && out.contains("xin lock update 'net'"),
+        "{out}"
+    );
+}
+
 /// Whether the project store has a manifest for the object whose short hash is `short`.
 fn has_manifest(dir: &Path, short: &str) -> bool {
     fn find(p: &Path, short: &str) -> bool {

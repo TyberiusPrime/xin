@@ -821,13 +821,13 @@ class _JobFields(TypedDict, total=False):
     store: str | Store
     group: str
     trace: bool
+    ephemeral: bool
 
 
 class BuildFields(_JobFields, total=False):
     """The keyword arguments of `xin.build` and `Builder.build`."""
 
     outputs: Sequence[str]
-    ephemeral: bool
 
 
 class NetbuildFields(_JobFields, total=False):

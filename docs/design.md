@@ -3646,11 +3646,13 @@ D-114). Some intermediates are too big to keep even for HEAD: an unpacked archiv
 BAM. Leaving them to GC alone is not enough: a build makes a collected output again whether or
 not anything needs it, so the next `xin build` would run the job again.
 - **Declared:** `xin.build(…, ephemeral=True)`, `meta.ephemeral` in the graph. Not hashed: it
-  changes no recipe. Not for netbuilds, whose output is their pin.
-- **Fetches too:** `xin.fetch(…, ephemeral=True)`, `meta.ephemeral` of a fetch node: a big
-  download only a job unpacks. A collected pinned fetch is downloaded again when demanded
-  (D-146), checked against its pin, so it needs only the GC half. `node.set(ephemeral=True)`
-  works on both kinds (not a recipe change, so also after a `read`).
+  changes no recipe.
+- **Fetches and netbuilds too:** `xin.fetch(…, ephemeral=True)`, `meta.ephemeral` of a fetch
+  node: a big download only a job unpacks; `xin.netbuild(…, ephemeral=True)` likewise. Both are
+  identified by their pinned output, so a collected one is made again when demanded (D-146) and
+  checked against its pin: a different answer fails the job that needed it, naming
+  `xin lock update`. `node.set(ephemeral=True)` works on all three kinds (not a recipe change,
+  so also after a `read`).
 - **GC:** an ephemeral job's outputs are no root of any snapshot, HEAD and bookmarks included,
   unless they are among its `target_outputs` (a view links them). Nor are they kept as a recipe
   input of the jobs that use them. What a kept output refers to (`refs`) stays, as always.

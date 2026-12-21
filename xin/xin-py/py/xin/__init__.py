@@ -614,6 +614,10 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
     `secrets`: the secrets it reads (`xin.secret`), each a read-only file `/run/secrets/<name>`;
     those written into the script (`{token}`) need not be named here. Their names are part of
     the recipe, their values aren't.
+
+    `ephemeral`: as for `build`, an output too big to keep: `xin store gc` collects it even for
+    the latest build, and it is made again (and checked against its pin) only when a job that
+    uses it has to run.
     """
     _core.check_kwargs("netbuild", fields, NetbuildFields.__optional_keys__)
     return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None, kind="netbuild")

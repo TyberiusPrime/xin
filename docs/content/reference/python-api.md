@@ -376,8 +376,8 @@ def build(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
+    outputs: Sequence[str] | None = None,
 ) -> Node
 ```
 
@@ -452,6 +452,7 @@ def netbuild(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    ephemeral: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
     secrets: Secret | str | Sequence[Secret | str] | None = None,
@@ -477,6 +478,10 @@ more. Changing it never runs it again.
 `secrets`: the secrets it reads (`xin.secret`), each a read-only file `/run/secrets/<name>`;
 those written into the script (`{token}`) need not be named here. Their names are part of
 the recipe, their values aren't.
+
+`ephemeral`: as for `build`, an output too big to keep: `xin store gc` collects it even for
+the latest build, and it is made again (and checked against its pin) only when a job that
+uses it has to run.
 
 ### `xin.with_base` {#with_base}
 
@@ -784,8 +789,8 @@ def Builder.build(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
+    outputs: Sequence[str] | None = None,
 ) -> Node
 ```
 
@@ -822,6 +827,7 @@ def Builder.netbuild(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    ephemeral: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
     secrets: Secret | str | Sequence[Secret | str] | None = None,
@@ -1101,8 +1107,8 @@ def Node.set(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
+    outputs: Sequence[str] | None = None,
     script: Template | str | Node | Output | None = None,
     args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
@@ -1119,6 +1125,7 @@ def Node.set(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    ephemeral: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
     secrets: Secret | str | Sequence[Secret | str] | None = None,
@@ -1298,8 +1305,8 @@ def Selection.set(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
+    outputs: Sequence[str] | None = None,
     script: Template | str | Node | Output | None = None,
     args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
@@ -1316,6 +1323,7 @@ def Selection.set(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    ephemeral: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
     secrets: Secret | str | Sequence[Secret | str] | None = None,

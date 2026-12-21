@@ -76,7 +76,8 @@ a job that uses them has to run.
 
 The same goes for a download too big to keep, such as an archive a job only unpacks:
 `xin.fetch(…, ephemeral=True)`. Once collected, it is downloaded again (and checked against its
-pin) only when a job that uses it has to run. Either kind can be marked later, too:
+pin) only when a job that uses it has to run; a netbuild's output likewise
+(`xin.netbuild(…, ephemeral=True)`). Any of them can be marked later, too:
 `node.set(ephemeral=True)`, or `xin.tree["downloads/*"].set(ephemeral=True)`.
 
 ## Ingested data

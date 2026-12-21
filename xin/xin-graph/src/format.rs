@@ -919,7 +919,7 @@ struct BuildMeta {
     trace: bool,
     /// Only a build's (D-91).
     fork: Option<ForkMeta>,
-    /// Only a build's (D-115).
+    /// D-115: a netbuild's too, run again when needed and checked against its pin.
     #[serde(default)]
     ephemeral: bool,
     /// Only a netbuild's (D-121).
@@ -1005,7 +1005,7 @@ pub const KINDS: [&str; 7] = [
 
 /// The fields of `kind`'s `drv` and `meta`; `None` for an unknown kind. A build has no `oh`
 /// or `secrets`,
-/// a netbuild no `outputs`, `fork` or `ephemeral`, a build no `hosts` (`parse_node` says why
+/// a netbuild no `outputs` or `fork`, a build no `hosts` (`parse_node` says why
 /// when it meets them).
 pub fn kind_fields(kind: &str) -> Option<KindFields> {
     let without = |fields: &'static [&'static str], drop: &[&str]| {
@@ -1022,7 +1022,7 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
         ),
         "netbuild" => (
             without(fields_of::<BuildDrv>(), &["outputs"]),
-            without(fields_of::<BuildMeta>(), &["fork", "ephemeral"]),
+            without(fields_of::<BuildMeta>(), &["fork"]),
         ),
         "ingest" | "reference" => (fields_of::<PathDrv>().to_vec(), vec![]),
         "literal" => (fields_of::<LiteralDrv>().to_vec(), vec![]),
@@ -1619,12 +1619,6 @@ fn parse_node(
                 return invalid(
                     format!("{id}.meta.fork"),
                     "a netbuild has no prelude: it always runs in a sandbox of its own",
-                );
-            }
-            if b.ephemeral {
-                return invalid(
-                    format!("{id}.meta.ephemeral"),
-                    "a netbuild's output is its pin: it can't be ephemeral",
                 );
             }
             Node::Build(Box::new(BuildNode {
@@ -2444,7 +2438,7 @@ mod tests {
         fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta ephemeral
         ingest: drv path | meta 
         literal: drv files executable | meta 
-        netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace hosts
+        netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace ephemeral hosts
         nix: drv flake attr expr inputs override_inputs | meta 
         reference: drv path | meta 
         ");
