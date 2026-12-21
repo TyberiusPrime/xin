@@ -2079,6 +2079,86 @@ async def main() -> None:
     );
 }
 
+/// A job built for a read fails, and so does the program: no snapshot records that run (D-145),
+/// so the `FAILED` block names it by its ih, which the commands it gives take (D-153). The job
+/// id would find the earlier run, the one the last snapshot has.
+#[test]
+fn a_failed_read_names_its_run_by_ih() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    busybox_base(&dir);
+    let program = |script: &str| {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!(
+                r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+a = sh.build("a", script="{script}")
+
+
+async def main() -> None:
+    xin.literal("note", await xin.read_text(a, "out.txt"), export=True)
+"#
+            ),
+        )
+        .unwrap();
+    };
+    program("echo first; echo 1 > out.txt");
+    let o = xin(&dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    program("echo second; exit 1");
+    let o = xin(&dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let failed = &out[out.find("FAILED    a (ih_").expect(&out)..];
+    let ih = &failed["FAILED    a (".len()..][..15];
+    assert!(
+        failed.contains(&format!("\"xin job log {ih} --stdout\"")),
+        "{out}"
+    );
+    // The run that failed, not the one the snapshot has.
+    let o = xin(&dir, &["job", "log", ih, "--stdout"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "second\n",
+        "{}",
+        text(&o)
+    );
+    let o = xin(&dir, &["job", "log", "a", "--stdout"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "first\n",
+        "{}",
+        text(&o)
+    );
+    // `xin job show` makes do with its run record.
+    let o = xin(&dir, &["job", "show", ih]);
+    let shown = text(&o);
+    assert!(o.status.success(), "{shown}");
+    assert!(
+        shown.contains("job      a\n")
+            && shown.contains(
+                "state    failed: exit 1  (in no snapshot: built for the graph program's reads)\n"
+            )
+            && shown.contains("echo second"),
+        "{shown}"
+    );
+    let o = xin(&dir, &["job", "show", ih, "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("\"snapshot\": null"), "{}", text(&o));
+    let o = xin(&dir, &["job", "history", ih]);
+    assert!(
+        !o.status.success() && text(&o).contains("in no snapshot"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// A project with a busybox base (`sh`, `sleep`, `echo`, `false`) in `base/`.
 fn busybox_base(dir: &Path) {
     let bin = dir.join("base/bin");

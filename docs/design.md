@@ -4348,6 +4348,27 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - ~~Q-24~~ Placed results are rooted before they are glued, and a root is refreshed under a lock
   glueing takes too (D-152).
 
+**D-153. A `FAILED` block names the run by its ih** (implemented: `Progress::failed` in
+`xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`, `show_run` in
+`xin-cli/src/job.rs`; the tests `a_failed_job_shows_the_end_of_its_stderr`,
+`a_failed_read_names_its_run_by_ih`; refines D-78, D-145). A job built for a read of the
+graph program (`await xin.read_text(a)`) can fail, or give what makes the program fail (a URL
+built from its output). Then the program writes no graph and no snapshot (D-145), and
+`xin job log a` resolves the job id through the snapshots: it shows the run the last good
+build had, not the one the `FAILED` block was about.
+- **The header is `<job id> (ih_<12 hex>)`, and its commands take the ih:** `xin job log
+  ih_… --stdout`/`--stderr`, `xin job show ih_…`, `xin job enter ih_…`. Each finds exactly the
+  run that failed, in a snapshot or not. A block without an ih (nothing ran: a nix node, an
+  input that failed to resolve) keeps the job id.
+- **`xin job show ih_…` of a run no snapshot has** shows it from its latest run record: the job
+  id, `failed: <status>` or `built`, its outputs and kept attempt; state says `in no snapshot:
+  built for the graph program's reads`, and there is no trace, exports or producers of its
+  inputs (they come from a snapshot's graph). `--json` has `"snapshot": null`. `xin job
+  history ih_…` says it is in no snapshot and points at `xin job log`.
+- **Not done:** writing a snapshot for a program that failed, so the job id would find the run.
+  A partial graph would become HEAD, with views and GC to match; the ih is enough to look at
+  what failed.
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project
@@ -4593,7 +4614,8 @@ store, and in no snapshot. `xin job show`, `xin job history` and
 - **Every run of the program starts afresh** (`xin watch`, and `xin build` waiting for a broken
   program): what an earlier run's reads built goes to no snapshot.
 - **No snapshot, no record:** a program that fails or is stopped (Ctrl-C while it runs) writes
-  no graph and so no snapshot, as before; its jobs' runs are in `x/`. Ctrl-C once the program is
+  no graph and so no snapshot, as before; its jobs' runs are in `x/` (D-153: the `FAILED` block
+  names them by ih). Ctrl-C once the program is
   done stops the build, whose snapshot records them as above.
 - `xin job show` and `xin job history` take what `xin job log` takes: a path into the store,
   `oh_…`, `ih_…` or a bare hex prefix (one that matches nothing is taken as a job id). `job

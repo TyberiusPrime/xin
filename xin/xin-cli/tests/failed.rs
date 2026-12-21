@@ -33,13 +33,28 @@ fn a_failed_job_shows_the_end_of_its_stderr() {
         ),
         "{out}"
     );
-    // The end of a long one, saying it is the end and how to see all of it.
-    let long = &out[out.find("FAILED    long").expect(&out)..];
+    // The end of a long one, saying it is the end and how to see all of it. The run is named
+    // by its ih, after the job id and in each command (D-153).
+    let long = &out[out.find("FAILED    long (ih_").expect(&out)..];
+    let ih = &long["FAILED    long (".len()..][..15];
     assert!(
-        long.contains(
-            "stderr: last 10 of 30 lines; all: \"xin job log 'long' --stderr\"\n          │ 21\n"
-        ),
+        long.contains(&format!(
+            "stderr: last 10 of 30 lines; all: \"xin job log {ih} --stderr\"\n          │ 21\n"
+        )),
         "{out}"
+    );
+    let o = xin(dir, &["job", "log", ih, "--stderr"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).lines().count(),
+        30,
+        "{}",
+        text(&o)
+    );
+    let o = xin(dir, &["job", "show", ih]);
+    assert!(
+        o.status.success() && text(&o).contains("job      long\n"),
+        "{}",
+        text(&o)
     );
     assert!(long.contains("│ 30\n") && !long.contains("│ 20\n"), "{out}");
     // A job id that is almost one: the commands name the ones it may have meant.
@@ -64,7 +79,9 @@ fn a_failed_job_shows_the_end_of_its_stderr() {
     );
     // Each command on a line of its own, under the job id.
     assert!(
-        long.contains("\n          script: \"xin job show 'long'\"\n          inspect: \"xin job enter 'long'\"\n"),
+        long.contains(&format!(
+            "\n          script: \"xin job show {ih}\"\n          inspect: \"xin job enter {ih}\"\n"
+        )),
         "{out}"
     );
 }

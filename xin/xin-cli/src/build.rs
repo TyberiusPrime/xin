@@ -16,7 +16,7 @@ use xin_graph::eval::{Carried, EvalError, Version};
 use xin_graph::results::Live;
 use xin_graph::snapshot::ProgramBuilds;
 use xin_graph::{Evaluation, Graph, Status};
-use xin_store::{Oh, Pass, Report, Snap, Store};
+use xin_store::{Ih, Oh, Pass, Report, Snap, Store};
 
 use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
@@ -1230,7 +1230,7 @@ impl Progress<'_> {
             } => self.failed(
                 id,
                 why,
-                ih.is_some(),
+                ih.as_ref(),
                 kept.as_deref(),
                 record.as_deref(),
                 *wall,
@@ -1257,21 +1257,30 @@ impl Progress<'_> {
     }
 
     /// The `FAILED` block of a job: the error under the job id, how long it ran, where it was
-    /// declared, the end of its stderr, its stdout, then where to look further. `ran`: it has
-    /// an ih (without one nothing ran: a nix node, an input that failed to resolve, and the
-    /// error is all there is).
+    /// declared, the end of its stderr, its stdout, then where to look further. `ih`: what ran
+    /// (without one nothing ran: a nix node, an input that failed to resolve, and the error is
+    /// all there is).
     fn failed(
         &self,
         id: &str,
         why: &str,
-        ran: bool,
+        ih: Option<&Ih>,
         kept: Option<&str>,
         record: Option<&str>,
         wall: std::time::Duration,
     ) -> String {
-        // D-78: each command in double quotes, the job id shell-quoted in it.
-        let q = xin_graph::shell_word(id);
-        let mut b = Block::new("FAILED", id);
+        let ran = ih.is_some();
+        // D-78: each command in double quotes. They name the run by its ih, not the job id
+        // (D-153): a job built for the program's reads before the program failed is in no
+        // snapshot, and the job id would find an older run.
+        let (q, head) = match ih {
+            Some(ih) => {
+                let at = format!("ih_{}", short(ih));
+                (at.clone(), format!("{id} ({at})"))
+            }
+            None => (xin_graph::shell_word(id), id.to_owned()),
+        };
+        let mut b = Block::new("FAILED", &head);
         b.indented(why.trim_end());
         if ran {
             b.field("time-till-failure", &crate::format::duration(wall));

@@ -9,7 +9,7 @@ A failed job is reported with where it was declared, the end of its stderr, and 
 commands to go further:
 
 ```text
-FAILED    report
+FAILED    report (ih_2fc9a945c41e)
           exit code 1
           time-till-failure: 0.1s
           trace: xinfile.py:30
@@ -17,9 +17,15 @@ FAILED    report
           │ cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
           stdout: (empty)
           outputs: .xin/store/failed/2fc9a945/1797101951-8d553695/
-          script: "xin job show 'report'"
-          inspect: "xin job enter 'report'"
+          script: "xin job show ih_2fc9a945c41e"
+          inspect: "xin job enter ih_2fc9a945c41e"
 ```
+
+The commands name the run by its ih, not by the job id: the job id finds the job as the latest
+snapshot has it, and a job built for a read of the graph program (`await xin.read_text(…)`)
+whose failure stops the program is in no snapshot. There `xin job log report` would show an
+earlier run; `xin job log`, `show` and `enter` take the ih (or any prefix of 4 or more hex
+digits) and find this one.
 
 Jobs that need its output are *skipped*; everything else is still built. The results that
 could be made are in `results-partial/`; `results/` keeps the last complete ones.

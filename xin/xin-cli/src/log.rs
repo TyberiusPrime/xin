@@ -241,6 +241,9 @@ pub(crate) enum PathIs {
     Job { job: String, snap: Snap },
     /// One of a snapshot's own objects, not a job's output.
     Snapshot(SnapshotPart),
+    /// A job that ran but that no snapshot has (D-153): built for the graph program's reads
+    /// before the program failed or was stopped. Its runs are all there is.
+    Run(Ih),
 }
 
 /// For commands that take a job id: when `what` is not a job of the history (nor a glob) but a
@@ -299,7 +302,8 @@ pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Opti
     ))
 }
 
-/// The job with ih `ih`, as the latest snapshot that has it records it.
+/// The job with ih `ih`, as the latest snapshot that has it records it; a job no snapshot has
+/// when it only has runs (D-153).
 fn job_of_ih(store: &Store, what: &str, ih: &Ih) -> Res<PathIs> {
     let mut seen = std::collections::BTreeSet::new();
     for e in store.history().pass()?.iter().rev() {
@@ -319,6 +323,9 @@ fn job_of_ih(store: &Store, what: &str, ih: &Ih) -> Res<PathIs> {
                 });
             }
         }
+    }
+    if !store.exec_records(ih).pass()?.is_empty() {
+        return Ok(PathIs::Run(*ih));
     }
     Err(err!(
         "{what} is job ih_{}, but no snapshot in the history has it (`xin job log {what}` shows its runs)",

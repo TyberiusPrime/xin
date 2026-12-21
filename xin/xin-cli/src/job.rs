@@ -3,7 +3,7 @@
 //! `snapshot.rs`.)
 
 use crate::err;
-use crate::error::Wrap;
+use crate::error::{Context, Wrap};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -152,6 +152,11 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
                     eprintln!("{job}: job {id}");
                     (id, Some(snap))
                 }
+                // A run no snapshot has (D-153): as its latest run record has it.
+                Some(log::PathIs::Run(ih)) => {
+                    show_run(&s, &ih, how)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 // Not a job's: what it is, in a job's place.
                 Some(log::PathIs::Snapshot(part)) => {
                     match how {
@@ -227,6 +232,13 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
                 Some(log::PathIs::Snapshot(part)) => {
                     print_lines(&part.lines(&s));
                     return Ok(ExitCode::SUCCESS);
+                }
+                Some(log::PathIs::Run(ih)) => {
+                    return Err(err!(
+                        "{job} is job ih_{}, which ran but is in no snapshot (built for the graph \
+                         program's reads before it failed?): `xin job log {job}` shows its runs",
+                        crate::format::short(&ih)
+                    ));
                 }
                 None => job,
             };
@@ -442,17 +454,20 @@ fn put_store(m: &mut BTreeMap<String, Value>, placed: Option<&Placed>) {
 }
 
 /// The `state` line: the state, why, the snapshot, and whether the job is ephemeral.
-fn state_line(j: &Entry, snap: &Snap, ephemeral: bool) {
+fn state_line(j: &Entry, snap: Option<&Snap>, ephemeral: bool) {
     let why = s(j, "why").lines().next().unwrap_or("");
     println!(
-        "state    {}{}  (snapshot {}{})",
+        "state    {}{}  ({}{})",
         s(j, "state"),
         if why.is_empty() {
             String::new()
         } else {
             format!(": {why}")
         },
-        snap8(snap),
+        snap.map_or_else(
+            || "in no snapshot: built for the graph program's reads".to_owned(),
+            |s| format!("snapshot {}", snap8(s))
+        ),
         if ephemeral { ", ephemeral" } else { "" }
     );
 }
@@ -749,7 +764,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         return Ok(());
     }
     println!("job      {job}");
-    state_line(j, snap, ephemeral);
+    state_line(j, Some(snap), ephemeral);
     let mut col = Column::new();
     let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
     for l in xin_graph::format::trace_lines(&trace) {
@@ -827,7 +842,54 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
     if how != ShowAs::Script && is_leaf(store, &j) {
         return show_leaf(store, job, &snap, &j, how);
     }
-    let (ih, recipe) = the_recipe(store, &j, job)?;
+    show_entry(store, job, Some(&snap), &j, how)
+}
+
+/// `xin job show ih_…` of a job no snapshot has (D-153): built for the graph program's reads
+/// before the program failed. Its entry is made from its latest run record: the job id, how it
+/// ended, its outputs and kept attempt.
+fn show_run(store: &Store, ih: &Ih, how: ShowAs) -> Res<()> {
+    let runs = records(store, ih)?;
+    let r = runs.last().context("no runs")?;
+    let job = match s(r, "job_id") {
+        "" => format!("ih_{}", crate::format::short(ih)),
+        id => id.to_owned(),
+    };
+    let ok = s(r, "status") == "ok";
+    let mut j = Entry::from([
+        ("ih".to_owned(), Value::id(*ih)),
+        (
+            "state".to_owned(),
+            Value::str(if ok { "built" } else { "failed" }),
+        ),
+    ]);
+    if !ok {
+        let why = match r.get("detail") {
+            Some(Value::Int(i)) => format!("{} {i}", s(r, "status")),
+            Some(Value::Str(d)) => format!("{}: {d}", s(r, "status")),
+            _ => s(r, "status").to_owned(),
+        };
+        j.insert("why".to_owned(), Value::str(why));
+    }
+    for (from, to) in [("outputs", "outputs"), ("failed", "kept")] {
+        if let Some(v) = r.get(from).filter(|v| **v != Value::Null) {
+            j.insert(to.to_owned(), v.clone());
+        }
+    }
+    if how != ShowAs::Script && is_leaf(store, &j) {
+        return Err(err!(
+            "{job} (ih_{}) is a fetch in no snapshot: `xin job log ih_{}` shows its runs",
+            crate::format::short(ih),
+            crate::format::short(ih)
+        ));
+    }
+    show_entry(store, &job, None, &j, how)
+}
+
+/// `xin job show` of job `job` with entry `j`, as snapshot `snap` has it (`None`: no snapshot
+/// has it, D-153).
+fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: ShowAs) -> Res<()> {
+    let (ih, recipe) = the_recipe(store, j, job)?;
     let (script, args) = match xin_sandbox::split_script(&recipe.argv) {
         Some((s, a)) => (Some(String::from_utf8_lossy(s).into_owned()), a.to_vec()),
         None => (None, vec![]),
@@ -841,20 +903,25 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
         print!("{command}");
         return Ok(());
     }
-    let what = producers(store, &snap)?;
-    let graph = graph_of(store, &snap);
+    let what = match snap {
+        Some(snap) => producers(store, snap)?,
+        None => BTreeMap::new(),
+    };
+    let graph = snap.and_then(|snap| graph_of(store, snap));
     let exports = exports_of(graph.as_ref(), job);
     let ephemeral = is_ephemeral(graph.as_ref(), job);
-    let placed = Placed::of(store, graph.as_ref(), &j);
+    let placed = Placed::of(store, graph.as_ref(), j);
     let shown = |r: &Ref| Shown::new(store, &what, r);
     let base = shown(&recipe.base);
     let args = shown_args(store, &what, &recipe, &args);
-    let outs = outputs(&j);
+    let outs = outputs(j);
     let runs = records(store, &ih)?;
-    let kept = s(&j, "kept");
+    let kept = s(j, "kept");
     let file = script.as_deref().and_then(|t| script_file(t, &recipe));
     // Where the graph program declared it, outermost call first.
-    let declared = crate::snapshot::declared_stack(store, &snap, job);
+    let declared = snap.map_or_else(Vec::new, |snap| {
+        crate::snapshot::declared_stack(store, snap, job)
+    });
 
     if how == ShowAs::Json {
         let strs = |v: &[String]| Value::Array(v.iter().map(Value::str).collect());
@@ -863,11 +930,14 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
             m.insert(k.to_owned(), v);
         };
         put("job", Value::str(job));
-        put("state", Value::str(s(&j, "state")));
-        if !s(&j, "why").is_empty() {
-            put("why", Value::str(s(&j, "why")));
+        put("state", Value::str(s(j, "state")));
+        if !s(j, "why").is_empty() {
+            put("why", Value::str(s(j, "why")));
         }
-        put("snapshot", Value::str(snap.to_string()));
+        put(
+            "snapshot",
+            snap.map_or(Value::Null, |s| Value::str(s.to_string())),
+        );
         put("declared", strs(&declared));
         put("exports", strs(&exports));
         put("ephemeral", Value::Bool(ephemeral));
@@ -967,7 +1037,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
     }
 
     println!("job      {job}");
-    state_line(&j, &snap, ephemeral);
+    state_line(j, snap, ephemeral);
     let mut col = Column::new();
     let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
     for l in xin_graph::format::trace_lines(&trace) {
