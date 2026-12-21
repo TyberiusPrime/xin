@@ -1072,6 +1072,7 @@ impl Progress<'_> {
                 ..
             } => {
                 let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
+                let cached = *how == xin_sandbox::fetch::How::Cached;
                 // Placed (D-43): where the download went.
                 let placed = into
                     .as_ref()
@@ -1119,8 +1120,11 @@ impl Progress<'_> {
                     }
                     _ => String::new(),
                 };
+                // D-154: content that was already known (here, in another store, on a remote)
+                // is `cached`, like a job's; `fetched` is a download from upstream.
+                let label = if cached { "cached" } else { "fetched" };
                 status(
-                    "fetched",
+                    label,
                     &format!(
                         "{id}  {}{took}{rate}  ({how}; {}){frozen}",
                         short(oh),

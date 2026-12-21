@@ -118,12 +118,12 @@ How a job ended, in a build's output, in snapshots and in `xin job history`:
 | State | |
 |---|---|
 | `built` | ran, and its outputs are new or the same as before; `(its outputs weren't here …)`: its result was known, but a job needed its outputs, which no store or server had, so it ran again |
-| `cached` | its result was already known (here, in another store or on a server), and its outputs are here |
+| `cached` | its result was already known (here, in another store or on a server), and its outputs are here; in a build's output also a fetch whose content was known (snapshots say `fetched`) |
 | `known` | its result was already known, but its outputs aren't here: nothing that ran needed them (they are on a server, in another store, or were collected). A success: what uses it can be decided without them, and they come when a job that runs needs them |
 | `ingested` | data copied into the store |
 | `referenced` | data used where it is, its content checked against its pin |
 | `written` | a literal's files |
-| `fetched` | downloaded, or already there with its pin |
+| `fetched` | downloaded (in snapshots: or already there with its pin) |
 | `resolved` | a Nix node's store path(s) |
 | `placed` | copied into the store the graph wants it in (`xin store locations makeitso`) |
 | `failed` | the job failed |

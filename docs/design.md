@@ -4381,6 +4381,17 @@ build had, not the one the `FAILED` block was about.
   build had it, as unaware of the new program as before. Only the build knows the new ihs, so
   the build says them.
 
+**D-154. A fetch whose content was known reports `cached`** (implemented: the `Fetched` line
+in `xin-cli/src/build.rs`; the test
+`checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds`; refines D-42, D-147). A
+build's line for a fetch node said `fetched` whether it downloaded or found its content
+already known: in the project store, glued in from an attached store, or from a remote. A job found the same way says `cached`, so a fetch from a
+secondary store read as different work from a job from the same store. Now a fetch whose
+content was known (`How::Cached`) says `cached`, with where it was in parentheses as before
+(`in store`, `from store s`, `from remote s`); `fetched` means a download from upstream.
+Only the build's output changes: a snapshot still records the job's state as `fetched`, which
+`xin job`, prune and the leaf checks key on.
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project

@@ -531,7 +531,7 @@ fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(
-        out.contains("fetched   src") && out.contains("(in store") && out.contains("cached    net"),
+        out.contains("cached    src") && out.contains("(in store") && out.contains("cached    net"),
         "{out}"
     );
     let o = xin(dir, &["check", "--exclude", "placed"]);

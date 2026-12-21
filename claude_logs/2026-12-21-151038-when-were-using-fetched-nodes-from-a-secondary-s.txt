@@ -1,0 +1,496 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ When we're using fetched nodes from a secondary store, we label them          
+  'fetched', while our own are 'cached', homogenize to 'cached'                 
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Changing the build output's label for fetch nodes whose content was already
+  known (here, another store or a remote) from fetched to cached; finding the
+  latest decision number first.
+
+  Searched for 1 pattern, read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Now the code change.
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿              Status::Resolved { path, how } => status("nix", &format!("
+     {id}  {path} ({how:?})")),
+                 Status::Fetched {
+     … +43 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +5 -1
+      1072                  ..
+      1073              } => {
+      1074                  let pinned_now = from.is_none() && *how == xi
+            n_sandbox::fetch::How::Pinned;
+      1075 +                let cached = from.is_some() || *how == xin_sa
+           +ndbox::fetch::How::Cached;                                   
+      1076                  // Placed (D-43): where the download went.
+      1077                  let placed = into
+      1078                      .as_ref()
+     ...
+      1120                      }
+      1121                      _ => String::new(),
+      1122                  };
+      1123 +                // D-154: content that was already known (her
+           +e, in another store, on a remote)                            
+      1124 +                // is `cached`, like a job's; `fetched` is a 
+           +download from upstream.                                      
+      1125 +                let label = if cached { "cached" } else { "fe
+           +tched" };                                                    
+      1126                  status(
+      1123 -                    "fetched",                               
+      1127 +                    label,                                   
+      1128                      &format!(
+      1129                          "{id}  {}{took}{rate}  ({how}; {}){fr
+            ozen}",
+      1130                          short(oh),
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i 's/let cached = from.is_some() || \*how ==
+      xin_sandbox::fetch::How::Cached;/let cached = *how ==
+      xin_sandbox::fetch::How::Cached;/' xin-cli/src/build.rs…)
+  ⎿  xin-cli/tests/prune.rs:554:    assert!(out.contains("fetched   src"),
+     "{out}");
+     xin-cli/tests/check.rs:534:        out.contains("fetched   src") && ou
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      1072                  ..
+      1073              } => {
+      1074                  let pinned_now = from.is_none() && *how == xi
+            n_sandbox::fetch::How::Pinned;
+      1075 -                let cached = from.is_some() || *how == xin_sa
+           -ndbox::fetch::How::Cached;                                   
+      1075 +                let cached = *how == xin_sandbox::fetch::How:
+           +:Cached;                                                     
+      1076                  // Placed (D-43): where the download went.
+      1077                  let placed = into
+      1078                      .as_ref()
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Only check.rs:534 expects the (in store) case. Update it, then docs.
+
+● Bash(sed -i '534s/out.contains("fetched   src") \&\& out.contains("(in
+      store")/out.contains("cached    src") \&\& out.contains("(in store")/'
+      xin-cli/tests/check.rs…)
+  ⎿          out.contains("cached    src") && out.contains("(in store") &&
+     out.contains("cached    net"),
+  ⎿  Updated xin/xin-cli/tests/check.rs +1 -1
+      531      let o = xin(dir, &["build"]);
+      532      let out = text(&o);
+      533      assert!(
+      534 -        out.contains("fetched   src") && out.contains("(in sto
+          -re") && out.contains("cached    net"),                        
+      534 +        out.contains("cached    src") && out.contains("(in sto
+          +re") && out.contains("cached    net"),                        
+      535          "{out}"
+      536      );
+      537      let o = xin(dir, &["check", "--exclude", "placed"]);
+
+● Bash(python3 - <<'EOF'
+      p='docs/content/reference/project.md'…)
+  ⎿  430:fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds()
+      {
+  ⎿  Updated docs/content/reference/project.md +2 -2
+      118  | State | |
+      119  |---|---|
+      120  | `built` | ran, and its outputs are new or the same as before
+           ; `(its outputs weren't here …)`: its result was known, but a
+           job needed its outputs, which no store or server had, so it ra
+           n again |
+      121 -| `cached` | its result was already known (here, in another st
+          -ore or on a server), and its outputs are here |               
+      121 +| `cached` | its result was already known (here, in another st
+          +ore or on a server), and its outputs are here; in a build's ou
+          +tput also a fetch whose content was known (snapshots say `fetc
+          +hed`) |                                                       
+      122  | `known` | its result was already known, but its outputs aren
+           't here: nothing that ran needed them (they are on a server, i
+           n another store, or were collected). A success: what uses it c
+           an be decided without them, and they come when a job that runs
+            needs them |
+      123  | `ingested` | data copied into the store |
+      124  | `referenced` | data used where it is, its content checked ag
+           ainst its pin |
+      125  | `written` | a literal's files |
+      126 -| `fetched` | downloaded, or already there with its pin |     
+      126 +| `fetched` | downloaded (in snapshots: or already there with 
+          +its pin) |                                                    
+      127  | `resolved` | a Nix node's store path(s) |
+      128  | `placed` | copied into the store the graph wants it in (`xin
+            store locations makeitso`) |
+      129  | `failed` | the job failed |
+  ⎿  Updated docs/design.md +11
+      4381    build had it, as unaware of the new program as before. Only
+             the build knows the new ihs, so
+      4382    the build says them.
+      4383 
+      4384 +**D-154. A fetch whose content was known reports `cached`** (
+           +implemented: the `Fetched` line                              
+      4385 +in `xin-cli/src/build.rs`; the test `a_fetch_is_checked_again
+           +st_its_pin`-style check in                                   
+      4386 +`xin-cli/tests/check.rs`; refines D-42, D-147). A build's lin
+           +e for a fetch node said `fetched`                            
+      4387 +whether it downloaded or found its content already known: in 
+           +the project store, glued in from                             
+      4388 +an attached store, or from a remote. A job found the same way
+           + says `cached`, so a fetch from a                            
+      4389 +secondary store read as different work from a job from the sa
+           +me store. Now a fetch whose                                  
+      4390 +content was known (`How::Cached`) says `cached`, with where i
+           +t was in parentheses as before                               
+      4391 +(`in store`, `from store s`, `from remote s`); `fetched` mean
+           +s a download from upstream.                                  
+      4392 +Only the build's output changes: a snapshot still records the
+           + job's state as `fetched`, which                             
+      4393 +`xin job`, prune and the leaf checks key on.                 
+      4394 +                                                             
+      4395  **D-138. `xin store attach` repairs the result views** (imple
+            mented: `repair_views` in
+      4396  `xin-graph/src/results.rs`, called by `attach` in `xin-cli/sr
+            c/store/mod.rs`; refines D-42, D-60,
+      4397  D-73). View links are relative between canonical paths, so th
+            ose that lead out of the project
+
+● Bash(sed -i 's/the test `a_fetch_is_checked_against_its_pin`-style check
+      in\n//' docs/design.md && python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  4384:**D-154. A fetch whose content was known reports `cached`** (impl
+     emented: the `Fetched` line
+     4385-in `xin-cli/src/build.rs`; the test
+     … +21 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +2 -2
+      4382    the build says them.
+      4383 
+      4384  **D-154. A fetch whose content was known reports `cached`** (
+            implemented: the `Fetched` line
+      4385 -in `xin-cli/src/build.rs`; the test `a_fetch_is_checked_again
+           -st_its_pin`-style check in                                   
+      4386 -`xin-cli/tests/check.rs`; refines D-42, D-147). A build's lin
+           -e for a fetch node said `fetched`                            
+      4385 +in `xin-cli/src/build.rs`; the test                          
+      4386 +`checks_cover_placed_jobs_and_on_request_fetches_and_netbuild
+           +s`; refines D-42, D-147). A build's line for a fetch node sai
+           +d `fetched`                                                  
+      4387  whether it downloaded or found its content already known: in
+            the project store, glued in from
+      4388  an attached store, or from a remote. A job found the same way
+             says `cached`, so a fetch from a
+      4389  secondary store read as different work from a job from the sa
+            me store. Now a fetch whose
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":3030,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":2785,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":3117,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":2959,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":2465,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":2623,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":3152,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":2444,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":3182,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":2895,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":3214,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":3077,"n
+         +ew":null,"old":null}                                           
+  ⎿  (timeout 10m)
+
+● Bash(cd /project && python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  **D-154. A fetch whose content was known reports `cached`** (implement
+     ed: the `Fetched` line
+     in `xin-cli/src/build.rs`; the test
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +2 -2
+      4383 
+      4384  **D-154. A fetch whose content was known reports `cached`** (
+            implemented: the `Fetched` line
+      4385  in `xin-cli/src/build.rs`; the test
+      4386 -`checks_cover_placed_jobs_and_on_request_fetches_and_netbuild
+           -s`; refines D-42, D-147). A build's line for a fetch node sai
+           -d `fetched`                                                  
+      4387 -whether it downloaded or found its content already known: in 
+           -the project store, glued in from                             
+      4386 +`checks_cover_placed_jobs_and_on_request_fetches_and_netbuild
+           +s`; refines D-42, D-147). A                                  
+      4387 +build's line for a fetch node said `fetched` whether it downl
+           +oaded or found its content already known: in the project stor
+           +e, glued in from                                             
+      4388  an attached store, or from a remote. A job found the same way
+             says `cached`, so a fetch from a
+      4389  secondary store read as different work from a job from the sa
+            me store. Now a fetch whose
+      4390  content was known (`How::Cached`) says `cached`, with where i
+            t was in parentheses as before
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿    jj config set --user user.email "someone@example.com"
+     A fetch whose content was known reports cached, like a job (D-154)
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +2 -2
+      4384  **D-154. A fetch whose content was known reports `cached`** (
+            implemented: the `Fetched` line
+      4385  in `xin-cli/src/build.rs`; the test
+      4386  `checks_cover_placed_jobs_and_on_request_fetches_and_netbuild
+            s`; refines D-42, D-147). A
+      4387 -build's line for a fetch node said `fetched` whether it downl
+           -oaded or found its content already known: in the project stor
+           -e, glued in from                                             
+      4388 -an attached store, or from a remote. A job found the same way
+           - says `cached`, so a fetch from a                            
+      4387 +build's line for a fetch node said `fetched` whether it downl
+           +oaded or found its content                                   
+      4388 +already known: in the project store, glued in from an attache
+           +d store, or from a remote. A job found the same way says `cac
+           +hed`, so a fetch from a                                      
+      4389  secondary store read as different work from a job from the sa
+            me store. Now a fetch whose
+      4390  content was known (`How::Cached`) says `cached`, with where i
+            t was in parentheses as before
+      4391  (`in store`, `from store s`, `from remote s`); `fetched` mean
+            s a download from upstream.
+
+● A stray insta .pending-snap file from the test run got into the commit;
+  removing it.
+
+● Bash(cat xin/xin-graph/src/.format.rs.pending-snap | head -5; rm
+      xin/xin-graph/src/.format.rs.pending-snap && jj squash 2>&1 | grep -v Hint
+      | tail -1; jj diff -r @-…)
+  ⎿  {
+       "run_id": "1697f2a3-ac9b-41e0-9b86-9dd7bfad9503",
+       "line": 3152,
+     … +50 lines (ctrl+o to expand)
+  ⎿  Deleted xin/xin-graph/src/.format.rs.pending-snap -51
+       1 -{"run_id":"1697f2a3-ac9b-41e0-9b86-9dd7bfad9503","line":3152,"n
+         -ew":{"module_name":"xin_graph__format__tests","snapshot_name":"
+         -fetch_unpack_modes","metadata":{"source":"xin-graph/src/format.
+         -rs","assertion_line":3152,"expression":"errors.join(\"\\n\")"},
+         -"snapshot":"f.drv.strip: only with \"unpack\": \"tar\" or \"zip
+         -\"\nf.drv.unpack: unknown unpack mode \"gunzip\" (none, tar, zi
+         -p, decompress)"},"old":{"module_name":"xin_graph__format__tests
+         -","metadata":{},"snapshot":""}}                                
+       2 -{"run_id":"9ffaff54-cad0-4b2d-ba25-dab344cf42fa","line":3152,"n
+         -ew":null,"old":null}                                           
+       3 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2785,"n
+         -ew":null,"old":null}                                           
+       4 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3030,"n
+         -ew":null,"old":null}                                           
+       5 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3117,"n
+         -ew":null,"old":null}                                           
+       6 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3152,"n
+         -ew":null,"old":null}                                           
+       7 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2465,"n
+         -ew":null,"old":null}                                           
+       8 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2623,"n
+         -ew":null,"old":null}                                           
+       9 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2959,"n
+         -ew":null,"old":null}                                           
+      10 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3182,"n
+         -ew":null,"old":null}                                           
+      11 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3214,"n
+         -ew":null,"old":null}                                           
+      12 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2444,"n
+         -ew":null,"old":null}                                           
+      13 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3077,"n
+         -ew":null,"old":null}                                           
+      14 -{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2895,"n
+         -ew":null,"old":null}                                           
+      15 -{"run_id":"31fb9cbb-f687-4539-9bc6-cb722016bfc1","line":3152,"n
+         -ew":null,"old":null}                                           
+      16 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2785,"n
+         -ew":null,"old":null}                                           
+      17 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3030,"n
+         -ew":null,"old":null}                                           
+      18 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3117,"n
+         -ew":null,"old":null}                                           
+      19 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3152,"n
+         -ew":null,"old":null}                                           
+      20 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3182,"n
+         -ew":null,"old":null}                                           
+      21 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2623,"n
+         -ew":null,"old":null}                                           
+      22 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2465,"n
+         -ew":null,"old":null}                                           
+      23 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2959,"n
+         -ew":null,"old":null}                                           
+      24 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2444,"n
+         -ew":null,"old":null}                                           
+      25 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3214,"n
+         -ew":null,"old":null}                                           
+      26 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2895,"n
+         -ew":null,"old":null}                                           
+      27 -{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3077,"n
+         -ew":null,"old":null}                                           
+      28 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2785,"n
+         -ew":null,"old":null}                                           
+      29 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3030,"n
+         -ew":null,"old":null}                                           
+      30 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3117,"n
+         -ew":null,"old":null}                                           
+      31 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2465,"n
+         -ew":null,"old":null}                                           
+      32 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3152,"n
+         -ew":null,"old":null}                                           
+      33 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2623,"n
+         -ew":null,"old":null}                                           
+      34 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2959,"n
+         -ew":null,"old":null}                                           
+      35 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3182,"n
+         -ew":null,"old":null}                                           
+      36 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2444,"n
+         -ew":null,"old":null}                                           
+      37 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+         -ew":null,"old":null}                                           
+      38 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+         -ew":null,"old":null}                                           
+      39 -{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+         -ew":null,"old":null}                                           
+      40 -{"run_id":"9baaabed-91dd-460a-a8bd-d2676149252d","line":3030,"n
+         -ew":null,"old":null}                                           
+     … +11 lines (ctrl+o to expand)
+
+● That file was already tracked in the repo (the test run had only appended
+  lines to it), so I'm putting back its original contents rather than deleting
+  it.
+
+● Bash(jj restore --from 'vwtsmwtx-' --into vwtsmwtx
+      xin/xin-graph/src/.format.rs.pending-snap 2>&1 | grep -v Hint | tail -1;
+      jj diff -r vwtsmwtx --stat)
+  ⎿    jj config set --user user.email "someone@example.com"
+     docs/content/reference/project.md |  4 ++--
+     docs/design.md                    | 11 +++++++++++
+     … +3 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-graph/src/.format.rs.pending-snap +39
+       1 +{"run_id":"1697f2a3-ac9b-41e0-9b86-9dd7bfad9503","line":3152,"n
+         +ew":{"module_name":"xin_graph__format__tests","snapshot_name":"
+         +fetch_unpack_modes","metadata":{"source":"xin-graph/src/format.
+         +rs","assertion_line":3152,"expression":"errors.join(\"\\n\")"},
+         +"snapshot":"f.drv.strip: only with \"unpack\": \"tar\" or \"zip
+         +\"\nf.drv.unpack: unknown unpack mode \"gunzip\" (none, tar, zi
+         +p, decompress)"},"old":{"module_name":"xin_graph__format__tests
+         +","metadata":{},"snapshot":""}}                                
+       2 +{"run_id":"9ffaff54-cad0-4b2d-ba25-dab344cf42fa","line":3152,"n
+         +ew":null,"old":null}                                           
+       3 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2785,"n
+         +ew":null,"old":null}                                           
+       4 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3030,"n
+         +ew":null,"old":null}                                           
+       5 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3117,"n
+         +ew":null,"old":null}                                           
+       6 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3152,"n
+         +ew":null,"old":null}                                           
+       7 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2465,"n
+         +ew":null,"old":null}                                           
+       8 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2623,"n
+         +ew":null,"old":null}                                           
+       9 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2959,"n
+         +ew":null,"old":null}                                           
+      10 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3182,"n
+         +ew":null,"old":null}                                           
+      11 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3214,"n
+         +ew":null,"old":null}                                           
+      12 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2444,"n
+         +ew":null,"old":null}                                           
+      13 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":3077,"n
+         +ew":null,"old":null}                                           
+      14 +{"run_id":"e17cb370-1ba6-4448-9bc5-9b3937c1e549","line":2895,"n
+         +ew":null,"old":null}                                           
+      15 +{"run_id":"31fb9cbb-f687-4539-9bc6-cb722016bfc1","line":3152,"n
+         +ew":null,"old":null}                                           
+      16 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2785,"n
+         +ew":null,"old":null}                                           
+      17 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3030,"n
+         +ew":null,"old":null}                                           
+      18 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3117,"n
+         +ew":null,"old":null}                                           
+      19 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3152,"n
+         +ew":null,"old":null}                                           
+      20 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3182,"n
+         +ew":null,"old":null}                                           
+      21 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2623,"n
+         +ew":null,"old":null}                                           
+      22 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2465,"n
+         +ew":null,"old":null}                                           
+      23 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2959,"n
+         +ew":null,"old":null}                                           
+      24 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2444,"n
+         +ew":null,"old":null}                                           
+      25 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3214,"n
+         +ew":null,"old":null}                                           
+      26 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":2895,"n
+         +ew":null,"old":null}                                           
+      27 +{"run_id":"49c0ce28-f1cf-42b8-85ee-e5190914ea3b","line":3077,"n
+         +ew":null,"old":null}                                           
+      28 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2785,"n
+         +ew":null,"old":null}                                           
+      29 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3030,"n
+         +ew":null,"old":null}                                           
+      30 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3117,"n
+         +ew":null,"old":null}                                           
+      31 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2465,"n
+         +ew":null,"old":null}                                           
+      32 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3152,"n
+         +ew":null,"old":null}                                           
+      33 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2623,"n
+         +ew":null,"old":null}                                           
+      34 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2959,"n
+         +ew":null,"old":null}                                           
+      35 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3182,"n
+         +ew":null,"old":null}                                           
+      36 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2444,"n
+         +ew":null,"old":null}                                           
+      37 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+         +ew":null,"old":null}                                           
+      38 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+         +ew":null,"old":null}                                           
+      39 +{"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+         +ew":null,"old":null}                                           
+
+● A fetch node whose content was already known now shows cached in the build
+  output, the same label a job gets. That covers content found in our own store,
+  an attached store or a remote. fetched now means only an actual download from
+  upstream. The note in parentheses still says where it came from, for example
+  cached    src  …  (from store s; <pin>).
+
+  - Code: in xin-cli/src/build.rs, the line for a fetch node uses cached when
+    nothing was downloaded from upstream.
+  - What didn't change: snapshots still record the state as fetched, because xin
+    job, prune and the leaf checks match on that word. I only changed the
+    label. If you want snapshots to say cached too, tell me and I'll extend it.
+  - Test: checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds now
+    expects cached    src … (in store.
+  - Docs: I added D-154 to docs/design.md and updated the job-states table in
+    docs/content/reference/project.md.
+
+  cargo fmt and cargo clippy --all-targets came back clean, and cargo nextest 
+  run passed 366 tests with 2 skipped. It's committed with jj as "A fetch whose
+  content was known reports cached, like a job (D-154)".
+
+  The test run added lines to xin-graph/src/.format.rs.pending-snap, a file
+  already tracked in the repo, and they got into the commit by accident. I
+  restored the file to its original contents, so the commit leaves it unchanged.
+
+✻ Crunched for 1m 38s · done 3:09 PM
