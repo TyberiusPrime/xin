@@ -4392,6 +4392,16 @@ content was known (`How::Cached`) says `cached`, with where it was in parenthese
 Only the build's output changes: a snapshot still records the job's state as `fetched`, which
 `xin job`, prune and the leaf checks key on.
 
+**D-155. The end of the builds for reads is a header** (implemented: `run_program_loaded` in
+`xin-cli/src/program.rs`; the test `reads_are_answered_as_their_jobs_finish` in
+`xin-cli/tests/program.rs`; refines D-139). After a program's IFD rounds, `xin build` and
+`xin watch` printed only a dim, indented `waited …s for reads, of …s for the program` before
+the build's own lines, so where the rounds ended and the actual run began was hard to see,
+the more so as the build lists the read jobs again as `cached`. That line is now a header
+after a blank line, `--- IFD done: waited …s for reads, of …s for the program`, like the
+`--- IFD: building …` lines that open each round and the `--- graph done:` that ends the
+build. A program without reads prints nothing, as before.
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project

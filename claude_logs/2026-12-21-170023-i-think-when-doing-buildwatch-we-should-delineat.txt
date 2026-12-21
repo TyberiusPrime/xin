@@ -1,0 +1,198 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ I think when doing build/watch we should delineate the end of IDF/start of    
+  the actual run a bit more prominently.                                        
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Looking at what xin build prints around the IFD rounds; I'll run an example to
+  see the current output.
+
+  Ran 6 shell commands (ctrl+o to expand)
+
+● Found the spot: after the IFD rounds only a dim "waited … for reads" line
+  comes before the build. Checking how headers are styled, then I'll replace it
+  with a proper header.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin-cli; python3 - <<'EOF'
+      p='src/program.rs'; s=open(p).read()…)
+  ⎿  32---- IFD: building qc/s2
+     33-…
+     34-
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/program.rs +4 -2
+      300      let r = std::env::current_exe()
+      301          .pass()
+      302          .and_then(|exe| xin_py::evaluate(program, &exe, &mut h
+           ost, &ReadBuilds(&builds)));
+      303 +    // The end of the builds for reads, set off from what foll
+          +ows: the build itself (D-155).                                
+      304      if let Some(waited) = host.waited {
+      305 +        println!();                                           
+      306          println!(
+      307              "{}",
+      306 -            style::quiet(&format!(                            
+      307 -                "    waited {:.2}s for reads, of {:.2}s for th
+          -e program",                                                   
+      308 +            style::header(&format!(                           
+      309 +                "--- IFD done: waited {:.2}s for reads, of {:.
+          +2}s for the program",                                         
+      310                  waited.as_secs_f64(),
+      311                  start.elapsed().as_secs_f64()
+      312              ))
+  ⎿  Updated xin/xin-cli/tests/program.rs +1 -1
+      2235          "--- IFD: building a0, b0",
+      2236          "--- IFD: building a1",
+      2237          "--- IFD: building a2",
+      2238 -        "waited ",                                           
+      2238 +        "\n--- IFD done: waited ",                           
+      2239      ] {
+      2240          assert!(out.contains(want), "{want}: {out}");
+      2241      }
+  ⎿  Updated docs/content/how-to/waiting-for-reads.md +3 -2
+      23  ## See how long the program waits
+      24 
+      25  Each batch of reads that needs new jobs prints a line, and the
+          program's end says how long it
+      26 -waited:                                                        
+      26 +waited, set off by a blank line from the build that follows:   
+      27 
+      28  ```console
+      29  $ xin build
+     ...
+      31  --- IFD: building qc/s1
+      32  --- IFD: building qc/s2
+      33  …
+      34 -    waited 3.80s for reads, of 4.10s for the program           
+      34 +                                                               
+      35 +--- IFD done: waited 3.80s for reads, of 4.10s for the program 
+      36  ```
+      37 
+      38  A line per sample, one after the other, means the reads were as
+          ked one at a time.
+
+● Now the design entry (D-155) and a run of the example.
+
+● Bash(cd /project; python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  2:fn reads_are_answered_as_their_jobs_finish() {
+  ⎿  Updated docs/design.md +10
+      4392  Only the build's output changes: a snapshot still records the
+             job's state as `fetched`, which
+      4393  `xin job`, prune and the leaf checks key on.
+      4394 
+      4395 +**D-155. The end of the builds for reads is a header** (imple
+           +mented: `run_program_loaded` in                              
+      4396 +`xin-cli/src/program.rs`; the test `reads_in_parallel_chains_
+           +overlap`-style check in                                      
+      4397 +`xin-cli/tests/program.rs`; refines D-139). After a program's
+           + IFD rounds, `xin build` and                                 
+      4398 +`xin watch` printed only a dim, indented `waited …s for reads
+           +, of …s for the program` before                              
+      4399 +the build's own lines, so where the rounds ended and the actu
+           +al run began was hard to see,                                
+      4400 +the more so as the build lists the read jobs again as `cached
+           +`. That line is now a header                                 
+      4401 +after a blank line, `--- IFD done: waited …s for reads, of …s
+           + for the program`, like the                                  
+      4402 +`--- IFD: building …` lines that open each round and the `---
+           + graph done:` that ends the                                  
+      4403 +build. A program without reads prints nothing, as before.    
+      4404 +                                                             
+      4405  **D-138. `xin store attach` repairs the result views** (imple
+            mented: `repair_views` in
+      4406  `xin-graph/src/results.rs`, called by `attach` in `xin-cli/sr
+            c/store/mod.rs`; refines D-42, D-60,
+      4407  D-73). View links are relative between canonical paths, so th
+            ose that lead out of the project
+
+  Ran 4 shell commands · 1 failed (ctrl+o to expand)
+
+● The new header works. Running the checks:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cargo nextest run --no-fail-fast 2>&1 | grep -E "FAIL|Summary" | head;
+      cargo nextest run checks_cover_placed 2>&1 | grep -iE "panicked|assert"
+      -A5 | head -30)
+  ⎿       Summary [  27.733s] 366 tests run: 366 passed, 2 skipped
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":3030,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":2785,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":3152,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":3117,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":2465,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":2444,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":3214,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":2959,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":3182,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":2623,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":2895,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"ec833efa-8bd1-42e9-b0d3-4f6a076de91e","line":3077,"n
+         +ew":null,"old":null}                                           
+  ⎿  (timeout 10m)
+
+● Everything passes. The one failure in the first run
+  (checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds) didn't happen
+  again in the full rerun, so it looks flaky. Committing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The point where the IFD rounds end and the real build starts is now easy to
+  see. Before, the only marker was a dim, indented waited …s for reads line. Now
+  it's a blank line followed by a bold header in the same style as the others:
+
+  --- IFD: building group/control, group/treated
+  built     group/control (ih_f09d430bdb1b)  bf3addfb7b77  0.0s
+  built     group/treated (ih_b2a9ebbf98ad)  0fe38047e563  0.0s
+
+  --- IFD done: waited 0.46s for reads, of 0.58s for the program
+  ingested  raw/samples  4dc4035e70ff (unchanged)
+  ...
+  --- graph done: ✔ 12 nodes in 0.2s; ...
+
+  This matters most because the build lists the jobs from the rounds again as
+  cached, which made the old boundary easy to miss. The header appears in xin 
+  build, xin watch and xin eval. A program with no reads prints nothing extra,
+  as before.
+
+  Changes:
+  - xin/xin-cli/src/program.rs: the change itself, in run_program_loaded.
+  - xin/xin-cli/tests/program.rs: reads_are_answered_as_their_jobs_finish now
+    checks for \n--- IFD done: waited .
+  - docs/content/how-to/waiting-for-reads.md: updated the example output.
+  - docs/design.md: recorded as D-155.
+
+  cargo fmt and cargo clippy --all-targets are clean, and all 366 tests pass. In
+  the first test run,
+  checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds failed once and
+  passed on the full rerun, so it looks flaky. It doesn't touch this output. The
+  change is committed with jj.
+
+  I kept it to one header that marks both the end of the rounds and the start of
+  the build. I could also add a separate --- building … line before the build,
+  but it seemed redundant.
+
+✻ Worked for 2m 11s · done 3:33 PM

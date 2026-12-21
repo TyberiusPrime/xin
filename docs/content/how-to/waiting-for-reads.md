@@ -23,7 +23,7 @@ side.
 ## See how long the program waits
 
 Each batch of reads that needs new jobs prints a line, and the program's end says how long it
-waited:
+waited, set off by a blank line from the build that follows:
 
 ```console
 $ xin build
@@ -31,7 +31,8 @@ $ xin build
 --- IFD: building qc/s1
 --- IFD: building qc/s2
 …
-    waited 3.80s for reads, of 4.10s for the program
+
+--- IFD done: waited 3.80s for reads, of 4.10s for the program
 ```
 
 A line per sample, one after the other, means the reads were asked one at a time.

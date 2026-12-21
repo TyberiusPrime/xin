@@ -2235,7 +2235,7 @@ async def main() -> None:
         "--- IFD: building a0, b0",
         "--- IFD: building a1",
         "--- IFD: building a2",
-        "waited ",
+        "\n--- IFD done: waited ",
     ] {
         assert!(out.contains(want), "{want}: {out}");
     }

@@ -300,11 +300,13 @@ pub(crate) fn run_program_loaded(
     let r = std::env::current_exe()
         .pass()
         .and_then(|exe| xin_py::evaluate(program, &exe, &mut host, &ReadBuilds(&builds)));
+    // The end of the builds for reads, set off from what follows: the build itself (D-155).
     if let Some(waited) = host.waited {
+        println!();
         println!(
             "{}",
-            style::quiet(&format!(
-                "    waited {:.2}s for reads, of {:.2}s for the program",
+            style::header(&format!(
+                "--- IFD done: waited {:.2}s for reads, of {:.2}s for the program",
                 waited.as_secs_f64(),
                 start.elapsed().as_secs_f64()
             ))
