@@ -331,6 +331,91 @@ fn write_zip(path: &Path, entries: &[(&str, &str, u32)]) {
     w.finish().unwrap();
 }
 
+/// D-150: each format decompressed, every member of it read.
+#[test]
+fn url_decompress() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let (a, b) = (b"first member\n".as_slice(), b"second member\n".as_slice());
+    let gz = |data: &[u8]| {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    };
+    let bz = |data: &[u8]| {
+        let mut e = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    };
+    let xz = |data: &[u8]| {
+        let mut e =
+            lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::default()).unwrap();
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    };
+    let zst = |data: &[u8]| zstd::encode_all(data, 3).unwrap();
+    type Encode<'a> = &'a dyn Fn(&[u8]) -> Vec<u8>;
+    let cases: [(&str, Encode); 4] = [("gz", &gz), ("bz2", &bz), ("xz", &xz), ("zst", &zst)];
+    for (ext, enc) in cases {
+        // Two members back to back, as bgzip writes them; the name says nothing about it.
+        let file = tmp.path().join(format!("data-{ext}.bin"));
+        fs::write(&file, [enc(a), enc(b)].concat()).unwrap();
+        let got = fetch(
+            &s,
+            &mut lock,
+            &url_spec(&file, None, Unpack::Decompress),
+            None,
+        )
+        .unwrap();
+        let path = s.object_path(&got.oh);
+        assert!(path.is_file(), "{ext}");
+        assert_eq!(fs::read(&path).unwrap(), [a, b].concat(), "{ext}");
+
+        // The same download, kept as it is, is another object with another identity.
+        let raw = fetch(
+            &s,
+            &mut lock,
+            &url_spec(&file, Some(&got.pin), Unpack::None),
+            None,
+        )
+        .unwrap();
+        assert_ne!(raw.ih, got.ih, "{ext}");
+    }
+
+    // Not compressed: an error that says so.
+    let text = tmp.path().join("plain.txt.gz");
+    fs::write(&text, "plain text\n").unwrap();
+    let e = fetch(
+        &s,
+        &mut lock,
+        &url_spec(&text, None, Unpack::Decompress),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("not compressed with gzip, bzip2, xz or zstd"),
+        "{e}"
+    );
+
+    // Corrupt data after a good header fails, rather than storing what was decoded so far.
+    let mut broken = gz(a);
+    broken.truncate(broken.len() - 6);
+    let broken_file = tmp.path().join("broken.gz");
+    fs::write(&broken_file, broken).unwrap();
+    let e = fetch(
+        &s,
+        &mut lock,
+        &url_spec(&broken_file, None, Unpack::Decompress),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("bad gzip data"), "{e}");
+}
+
 #[test]
 fn url_zip() {
     let tmp = tempfile::tempdir().unwrap();

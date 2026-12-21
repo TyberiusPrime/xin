@@ -99,6 +99,21 @@ one.
 
 A `sha256` is the hash of the archive as downloaded.
 
+## A compressed file, decompressed
+
+```python
+genome = xin.fetch("ref/genome", url="https://example.org/GRCh38.fa.gz", unpack="decompress")
+```
+
+The output is the decompressed file (`GRCh38.fa`'s contents); the `.gz` isn't kept. gzip,
+bgzip, bzip2, xz and zstd are recognised by the file's first bytes, whatever the URL ends in.
+The `sha256` is still that of the compressed download.
+
+To get another compression (a bgzipped file for an index, say), fetch the file as it is,
+mark it `ephemeral=True`, and recompress in a job: xin only decompresses, since a compressor's
+output can change between versions. The download is then removed once the job is done
+(see [Free space](../free-space/)).
+
 ## A git repository
 
 ```python

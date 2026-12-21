@@ -6,9 +6,12 @@
 
 [dependencies]
   base64.workspace = true
+  bzip2 = "0.6.1"
+  flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
   fs-err.workspace = true
   jiff.workspace = true
   libc.workspace = true
+  lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "xz"] }
   memchr = "2.8.3"
   rustix = { version = "1.1.6", features = ["event", "fs", "net", "process", "thread"] }
   serde.workspace = true
@@ -18,10 +21,12 @@
   thiserror.workspace = true
   toml_edit = "0.25.21"
   zip.workspace = true
+  zstd.workspace = true
   xin-store = { path = "../xin-store", version = "0.1.0" }
 
 [dev-dependencies]
   fs-err.workspace = true
+  lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "xz", "encoder"] }
   insta = { version = "1", features = ["filters"] }
   tempfile.workspace = true
   zstd.workspace = true

@@ -475,7 +475,7 @@ def fetch(
     url: str | Sequence[str] | None = None,
     git: str | None = None,
     sha256: str | None = None,
-    unpack: Literal["none", "tar", "zip"] | None = None,
+    unpack: Literal["none", "tar", "zip", "decompress"] | None = None,
     strip: int | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
@@ -496,6 +496,10 @@ def fetch(
       xz, zstd: whatever the host's `tar` reads).
     - `"zip"`: a directory, the file unpacked as a zip archive (by xin itself: files,
       directories, symlinks and the executable bit).
+    - `"decompress"`: a file, the download decompressed (by xin itself): gzip (bgzip and
+      concatenated members included), bzip2, xz or zstd, told apart by the file's first bytes.
+      For `genome.fa.gz` when only `genome.fa` is wanted; no job, and the `.gz` isn't kept.
+      Recompressing (to bgzip, say) is a job's work.
 
     `strip` (only with `"tar"` or `"zip"`) drops that many leading path components, as
     `tar --strip-components` does: `strip=1` for the usual `tool-1.2/` top directory of a

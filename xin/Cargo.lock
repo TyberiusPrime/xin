@@ -2029,10 +2029,13 @@ name = "xin-sandbox"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "bzip2",
+ "flate2",
  "fs-err",
  "insta",
  "jiff 1.1.1",
  "libc",
+ "lzma-rust2",
  "memchr",
  "rustix",
  "serde",

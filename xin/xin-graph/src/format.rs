@@ -1790,11 +1790,15 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
                 return invalid(at("submodules"), "only with `git`");
             }
             let unpack = match d.unpack.as_deref().unwrap_or("none") {
-                "none" => {
+                mode @ ("none" | "decompress") => {
                     if d.strip.is_some() {
                         return invalid(at("strip"), "only with \"unpack\": \"tar\" or \"zip\"");
                     }
-                    Unpack::None
+                    if mode == "none" {
+                        Unpack::None
+                    } else {
+                        Unpack::Decompress
+                    }
                 }
                 mode @ ("tar" | "zip") => {
                     let strip = match d.strip {
@@ -1811,7 +1815,7 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
                 other => {
                     return invalid(
                         at("unpack"),
-                        format!("unknown unpack mode {other:?} (none, tar, zip)"),
+                        format!("unknown unpack mode {other:?} (none, tar, zip, decompress)"),
                     );
                 }
             };
@@ -3117,6 +3121,37 @@ mod tests {
         fetch.hosts.example.org.concurrent: expected at least 1
         fetch.hosts.example.org: unknown field `at_once`, expected `concurrent` or `delay`
         fetch.hosts.example.org.delay: expected a duration: "2s", "1m"
+        "#);
+    }
+
+    #[test]
+    fn fetch_unpack_modes() {
+        let g = |drv: &str| {
+            format!(
+                r#"{{"xin":1,"nodes":{{"f":{{"kind":"fetch","drv":{{"url":"https://example.org/a.gz"{drv}}}}}}}}}"#
+            )
+        };
+        let unpack = |drv: &str| match &parse(&g(drv)).unwrap().nodes["f"] {
+            Node::Fetch {
+                spec: FetchSpec::Url { unpack, .. },
+                ..
+            } => unpack.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(unpack(""), Unpack::None);
+        assert_eq!(unpack(r#","unpack":"decompress""#), Unpack::Decompress);
+        assert_eq!(
+            unpack(r#","unpack":"zip","strip":1"#),
+            Unpack::Zip { strip: 1 }
+        );
+        let errors = [
+            r#","unpack":"decompress","strip":1"#,
+            r#","unpack":"gunzip""#,
+        ]
+        .map(|d| err(&g(d)));
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        f.drv.strip: only with "unpack": "tar" or "zip"
+        f.drv.unpack: unknown unpack mode "gunzip" (none, tar, zip, decompress)
         "#);
     }
 

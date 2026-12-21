@@ -78,6 +78,9 @@ pub enum Unpack {
     /// A zip archive, minus `strip` leading components. Unpacked by xin itself (no `unzip`
     /// on the host needed): files, directories, symlinks and the executable bit.
     Zip { strip: u32 },
+    /// A compressed file, decompressed by xin itself (D-150): gzip (bgzip too), bzip2, xz
+    /// or zstd, told apart by their magic bytes; every member, stream or frame of it.
+    Decompress,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -821,6 +824,10 @@ fn download(
                     unzip(&file, &st.payload(), *strip)?;
                     fs::remove_file(&file).pass()?;
                 }
+                Unpack::Decompress => {
+                    decompress(&file, &st.payload())?;
+                    fs::remove_file(&file).pass()?;
+                }
             }
             let oh = store.commit(st, &ScanSpec::default()).pass()?.oh;
             Ok((got, oh))
@@ -1010,6 +1017,50 @@ fn unzip(file: &std::path::Path, dest: &std::path::Path, strip: u32) -> Result<(
         }
         fs_err::os::unix::fs::symlink(&target, &path).pass()?;
     }
+    Ok(())
+}
+
+/// Decompress `file` into the new file `dest` (D-150). The format comes from the magic bytes,
+/// not the URL: gzip, bzip2, xz or zstd. Concatenated members (bgzip's blocks, `cat a.gz
+/// b.gz`), streams and frames are all read, as `gunzip` and friends do.
+fn decompress(file: &std::path::Path, dest: &std::path::Path) -> Result<()> {
+    let bad =
+        |what: String| Report::new(FetchError::Invalid(format!("{}: {what}", file.display())));
+    let mut magic = [0u8; 6];
+    let n = {
+        let mut f = fs::File::open(file).pass()?;
+        let mut n = 0;
+        while n < magic.len() {
+            match f.read(&mut magic[n..]).pass()? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        n
+    };
+    let magic = &magic[..n];
+    let input = io::BufReader::new(fs::File::open(file).pass()?);
+    let (format, mut reader): (&str, Box<dyn Read>) = if magic.starts_with(&[0x1f, 0x8b]) {
+        ("gzip", Box::new(flate2::read::MultiGzDecoder::new(input)))
+    } else if magic.starts_with(b"BZh") {
+        ("bzip2", Box::new(bzip2::read::MultiBzDecoder::new(input)))
+    } else if magic.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
+        ("xz", Box::new(lzma_rust2::XzReader::new(input, true)))
+    } else if magic.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        let d = zstd::stream::read::Decoder::with_buffer(input).pass()?;
+        ("zstd", Box::new(d))
+    } else {
+        return Err(bad(
+            "not compressed with gzip, bzip2, xz or zstd (drop `unpack`, or use \"tar\" or \"zip\" for an archive)"
+                .into(),
+        ));
+    };
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .pass()?;
+    io::copy(&mut reader, &mut out).map_err(|e| bad(format!("bad {format} data: {e}")))?;
     Ok(())
 }
 

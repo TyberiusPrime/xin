@@ -4149,6 +4149,25 @@ read: `await xin.read_text(sorted_, "sorted.txt")`, the name repeated from the s
   single subdirectory), as for a missing path: name the file. No guessing by suffix.
 - `ls` and `node.version` are unchanged: without a path they mean the output itself.
 
+**D-150. `unpack: decompress`: a compressed file, decompressed at fetch time** (implemented:
+`Unpack::Decompress` and `decompress` in `xin-sandbox/src/fetch.rs`; extends D-39, D-124). Many
+downloads are one compressed file (`.fa.gz`, `.vcf.bgz`, `.tsv.xz`) whose compressed form nobody
+wants. An ephemeral fetch (D-115) plus a job that decompresses keeps the download around until
+GC, for a step with nothing to decide.
+- **One mode, the format from the magic bytes:** gzip, bzip2, xz, zstd, as `tar` detects its
+  compression; not the URL's suffix. Anything else is an error that names `tar`/`zip`. Decoded
+  in-process (`flate2`, `bzip2`, `lzma-rust2`, `zstd`, the crates `zip` already brings in).
+- **Every member:** concatenated gzip members (bgzip's blocks), bzip2 and xz streams and zstd
+  frames are all read, as `gunzip` does. A decoder that stops after the first member would
+  silently truncate a bgzipped file.
+- The object is the decompressed file (no directory, like `none`). No `strip`.
+- Identity: `unpack` is `"decompress"` in IH and the lock key; `sha256` stays that of the
+  download.
+- **Decoding only, never encoding.** Recompressing (gzip → bgzip, a level, a block size) is a
+  build job: an encoder's bytes depend on its implementation and version, so a fetch that
+  encoded could give other bytes for the same IH after an xin upgrade, and the fetcher would
+  become computation (D-39). Decoding is defined by the format alone.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

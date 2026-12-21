@@ -207,7 +207,7 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 |---|---|---|
 | `url` *or* `git` | required | what to download (curl), or the repository to check out (git). `url` may be a list of mirrors of the same file, tried in order until one downloads (D-88); the lock key is the first |
 | `sha256` | optional, url | the file's expected SHA-256 (hex, or SRI `sha256-<base64>`) |
-| `unpack` | optional, url | what the output is: `none` (default) the file itself; `tar` a directory, the file unpacked as a tar archive (any compression the host's `tar` reads); `zip` a directory, the file unpacked as a zip archive (by xin itself, D-124) |
+| `unpack` | optional, url | what the output is: `none` (default) the file itself; `tar` a directory, the file unpacked as a tar archive (any compression the host's `tar` reads); `zip` a directory, the file unpacked as a zip archive (by xin itself, D-124); `decompress` a file, the download decompressed (gzip, bgzip, bzip2, xz or zstd, told by its first bytes; by xin itself, D-150) |
 | `strip` | optional, tar/zip | leading path components to drop, as `tar --strip-components`; entries with no more than that are left out (`1` for most release archives; default `0`) |
 | `rev` | optional, git | branch, tag or full commit; default: the remote's default branch |
 | `submodules` | optional, git | `true` to check out submodules too |
