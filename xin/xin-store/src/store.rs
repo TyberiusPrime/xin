@@ -304,7 +304,7 @@ impl Partial {
     }
 }
 
-fn flock(f: &fs::File, path: &Path, op: libc::c_int) -> io::Result<bool> {
+pub(crate) fn flock(f: &fs::File, path: &Path, op: libc::c_int) -> io::Result<bool> {
     use std::os::fd::AsRawFd;
     if unsafe { libc::flock(f.as_raw_fd(), op) } == 0 {
         return Ok(true);

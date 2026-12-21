@@ -6,7 +6,8 @@
 //   quint run docs/roots.qnt --invariant=all_props --max-samples=20000 --max-steps=40
 //
 // It follows the code, not the design: each action names what it stands for. The `FIX_*`
-// switches model the fixes of the bugs it found (false: the code as it is; D-152).
+// switches model the fixes of the bugs it found (D-152): true, as the code is now; false, as it
+// was (tools/roots_check.py checks that each one off breaks a property).
 //
 // Abstractions (each says what is left out, and why that is safe for what is checked):
 // - One project store P and one shared store S it attaches. A job has one output, the same
@@ -43,15 +44,15 @@ module roots {
   pure val PROCS: Set[str] = Set("A", "B", "G")
   pure val MAX_SNAPS: int = 4
 
-  // ---------------------------------------------------------------- fixes (false: the code as it is)
+  // ---------------------------------------------------------------- fixes (D-152; false: the code before)
   // Both are needed (D-152). Not enough instead: an interrupted build refreshing too (a killed
   // one doesn't), or a build protecting in S what it uses through a stub (already gone).
   // F-1: a refresh reads the stubs and replaces the root in one step, under a lock that glueing
   // (F-2) takes too.
-  pure val FIX_REFRESH_LOCK: bool = false
+  pure val FIX_REFRESH_LOCK: bool = true
   // F-2: glueing adds the objects to the project's root before it makes the stubs, so the root
   // covers every stub even if the process dies before refreshing.
-  pure val FIX_ROOT_FIRST: bool = false
+  pure val FIX_ROOT_FIRST: bool = true
 
   // ---------------------------------------------------------------- types
   type Phase =

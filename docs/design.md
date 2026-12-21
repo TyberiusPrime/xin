@@ -4216,7 +4216,7 @@ ephemeral jobs, so the shared store's GC never collected them: fixed, D-115).
   after P's GC and refresh, S's GC leaves only what P's snapshots keep or the graph wants
   placed there, ephemeral jobs not (C-1); S is closure-complete. Witnesses show the runs reach
   the states that matter; planted mutants show the properties catch them.
-- **Bugs it found** (open: Q-24): (1) `refresh_root_in` reads the stubs, then replaces the root
+- **Bugs it found** (fixed, below): (1) `refresh_root_in` reads the stubs, then replaces the root
   file: a refresh that read earlier (another build's, or `xin store gc`'s after its lock) drops
   the stubs a build glued meanwhile, and S collects them once that build is gone. (2) Only a
   finished version refreshes the roots: an interrupted build (`done` returns before
@@ -4224,11 +4224,19 @@ ephemeral jobs, so the shared store's GC never collected them: fixed, D-115).
   snapshot has (K-1), inputs a later build finds in P through those stubs (their `protect`
   goes to the project store, where it does nothing: K-2), and what an output in P refers to
   (a hit in P checks the outputs, not their closure: K-3).
-- **The fix, checked in the model** (switches `FIX_REFRESH_LOCK`, `FIX_ROOT_FIRST`): glueing adds
-  the objects to the project's root before it makes the stubs, and a refresh reads the stubs and
-  writes the root under one lock that glueing takes too. Both are needed. Not enough instead:
-  refreshing on interrupt (a killed build doesn't), or protecting in S what a build uses
-  through a stub (it may be gone already).
+- **The fix, checked in the model** (switches `FIX_REFRESH_LOCK`, `FIX_ROOT_FIRST`; each off is a
+  mutant the checker must catch): glueing adds the objects to the project's root before it makes
+  the stubs, and a refresh reads the stubs and writes the root under one lock that glueing takes
+  too. Both are needed. Not enough instead: refreshing on interrupt (a killed build doesn't), or
+  protecting in S what a build uses through a stub (it may be gone already).
+- **Implemented** (`glue_rooted`, `refresh_root_in`, `project_roots` in
+  `xin-store/src/shared.rs`; the test `glued_objects_are_rooted_before_any_refresh`): the lock is
+  an `flock` on `roots/<project>.lock`, exclusive to change the root, shared for GC to read it.
+  Glueing appends to a journal, `roots/<project>.add` (fsynced; a copy replaces it if another
+  user of the project made it), so a build's many glues don't each rewrite the root; GC reads
+  the root and its journal; a refresh writes the root and removes the journal; `xin store unroot`
+  removes both. `replace_with_glue` (`makeitso --remove`) and `repoint_glue` (`xin store attach`)
+  root first too. A shared store the project can't write gets no root, as before.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
@@ -4337,9 +4345,8 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - **Q-23. Where demanded bytes go** (D-146): decided, where their producer is placed (D-43):
   the project store, or the job's `store`, for downloads and remakes alike, so an attached
   store that GC emptied fills again. Implemented (D-146).
-- **Q-24. Rooting placed results before they are glued** (D-152): the model's fix (root first,
-  refresh under a lock) is not implemented. Open: the lock (an `flock` on the project's root
-  file in the shared store), and how glueing adds to the root cheaply (once per batch).
+- ~~Q-24~~ Placed results are rooted before they are glued, and a root is refreshed under a lock
+  glueing takes too (D-152).
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,

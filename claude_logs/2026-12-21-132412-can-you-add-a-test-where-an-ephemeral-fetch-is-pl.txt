@@ -1,0 +1,2074 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ Can you add a test where an ephemeral fetch is placed in a 2ndary store, then 
+  a dependency on it is also placed in the secondary store, and then gc is run  
+  on the secondary store, and verify the ephemeral's gone?                      
+
+  Searched for 1 pattern, listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+
+● Looking at how shared-store GC handles project roots, then I'll write the
+  test.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● Writing the test now: a project with a shared store lab, an ephemeral fetch dl
+  and a build top that reads it, both placed in lab; then GC on lab.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Update(xin/xin-cli/tests/snapshot.rs)
+  ⎿  Added 80 lines
+      599      );
+      600  }
+      601 
+      602 +/// D-115, D-151 for a fetch placed in a shared store, with th
+          +e job that reads it placed there                              
+      603 +/// too: the build leaves the download to that store's GC (D-1
+          +51), and GC there collects it,                                
+      604 +/// while the job's output stays.                             
+      605 +#[test]                                                       
+      606 +fn an_ephemeral_fetch_placed_in_another_store_goes_with_its_gc
+          +() {                                                          
+      607 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() { 
+      608 +        return;                                               
+      609 +    }                                                         
+      610 +    let tmp = tempfile::tempdir().unwrap();                   
+      611 +    let dir = &tmp.path().join("p");                          
+      612 +    fs::create_dir(dir).unwrap();                             
+      613 +    let lab = tmp.path().join("lab");                         
+      614 +    let o = xin(                                              
+      615 +        tmp.path(),                                           
+      616 +        &["store", "init", "--shared", lab.to_str().unwrap()],
+      617 +    );                                                        
+      618 +    assert!(o.status.success(), "{}", text(&o));              
+      619 +    project(dir, &[]);                                        
+      620 +    let data: String = (1..=3000).map(|i| format!("{i}\n")).co
+          +llect();                                                      
+      621 +    fs::write(dir.join("big.txt"), data).unwrap();            
+      622 +    let url = format!("file://{}", dir.join("big.txt").display
+          +());                                                          
+      623 +    let graph = fs::read_to_string(dir.join("xin.json")).unwra
+          +p();                                                          
+      624 +    let (head, _) = graph.rsplit_once("}}").unwrap();         
+      625 +    let head = head.replacen(                                 
+      626 +        r#""nodes""#,                                         
+      627 +        &format!(                                             
+      628 +            r#""stores": [{{"name": "lab", "path": "{}"}}], "n
+          +odes""#,                                                      
+      629 +            lab.display()                                     
+      630 +        ),                                                    
+      631 +        1,                                                    
+      632 +    );                                                        
+      633 +    let nodes = format!(                                      
+      634 +        r#",                                                  
+      635 +"dl": {{"kind": "fetch", "drv": {{"url": "{url}"}}, "meta": {{
+          +"ephemeral": true, "store": "lab"}}}},                        
+      636 +"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {
+          +{"r": "dl"}}, "script": "cat $in_r > f"}}, "meta": {{"store": 
+          +"lab"}}}}"#                                                   
+      637 +    );                                                        
+      638 +    fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}
+          +")).unwrap();                                                 
+      639 +                                                              
+      640 +    let o = xin(dir, &["build"]);                             
+      641 +    let out = text(&o);                                       
+      642 +    assert!(o.status.success(), "{out}");                     
+      643 +    assert!(out.contains("(downloaded into store lab"), "{out}
+          +");                                                           
+      644 +    // Not in the project store: the build leaves it to lab's 
+          +GC.                                                           
+      645 +    assert!(!out.contains("removed the outputs of ephemeral"),
+          + "{out}");                                                    
+      646 +    let present = |job: &str| {                               
+      647 +        let o = xin(dir, &["job", "show", "--json", job]);    
+      648 +        let json = String::from_utf8_lossy(&o.stdout).into_own
+          +ed();                                                         
+      649 +        assert!(                                              
+      650 +            o.status.success() && json.contains(&format!("\"st
+          +ore_path\": \"{}\"", lab.display())),                         
+      651 +            "{}",                                             
+      652 +            text(&o)                                          
+      653 +        );                                                    
+      654 +        json.contains("\"present\": true")                    
+      655 +    };                                                        
+      656 +    assert!(present("dl") && present("top"));                 
+      657 +                                                              
+      658 +    // The project's GC drops its stubs into lab and refreshes
+          + its root there; lab's GC then                                
+      659 +    // collects the download, which no snapshot keeps. `top`'s
+          + output stays.                                                
+      660 +    let o = xin(dir, &["store", "gc"]);                       
+      661 +    assert!(o.status.success(), "{}", text(&o));              
+      662 +    let o = xin(tmp.path(), &["--store", lab.to_str().unwrap()
+          +, "store", "gc"]);                                            
+      663 +    let out = text(&o);                                       
+      664 +    assert!(o.status.success(), "{out}");                     
+      665 +    assert!(!out.contains(" 0 deleted"), "{out}");            
+      666 +    assert!(!present("dl"), "the ephemeral download is still i
+          +n lab");                                                      
+      667 +    assert!(present("top"));                                  
+      668 +    assert_eq!(                                               
+      669 +        fs::read_to_string(dir.join("results/top/f"))         
+      670 +            .unwrap()                                         
+      671 +            .lines()                                          
+      672 +            .count(),                                         
+      673 +        3000                                                  
+      674 +    );                                                        
+      675 +    Command::new("chmod")                                     
+      676 +        .args(["-R", "u+w"])                                  
+      677 +        .arg(tmp.path())                                      
+      678 +        .status()                                             
+      679 +        .unwrap();                                            
+      680 +}                                                             
+      681 +                                                              
+      682  /// D-115 for a netbuild: GC collects its output even for HEAD
+           ; the next build runs it again
+      683  /// only when a job that uses it has to run, and its pin still
+            holds.
+      684  #[test]
+
+● Bash(cargo fmt && cargo nextest run -p xin-cli --test snapshot
+      an_ephemeral_fetch_placed 2>&1 | tail -60)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin-cli)
+         Finished `test` profile [unoptimized + debuginfo] target(s) in 0.3
+     0s
+     … +29 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +4 -1
+      659      // collects the download, which no snapshot keeps. `top`'s
+            output stays.
+      660      let o = xin(dir, &["store", "gc"]);
+      661      assert!(o.status.success(), "{}", text(&o));
+      662 -    let o = xin(tmp.path(), &["--store", lab.to_str().unwrap()
+          -, "store", "gc"]);                                            
+      662 +    let o = xin(                                              
+      663 +        tmp.path(),                                           
+      664 +        &["--store", lab.to_str().unwrap(), "store", "gc"],   
+      665 +    );                                                        
+      666      let out = text(&o);
+      667      assert!(o.status.success(), "{out}");
+      668      assert!(!out.contains(" 0 deleted"), "{out}");
+
+● The test fails as expected, since lab still holds both objects: its root
+  includes every job's outputs, ephemeral ones too, so GC can't reclaim them.
+  I'm checking how ephemeral nodes are marked next. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+  ⎿  Found 10 new diagnostic issues in 1 file (ctrl+o to expand)
+
+● The root of a shared store lists outputs from ephemeral jobs too, which D-115
+  says should not count. I'm excluding ephemeral jobs from wanted_in to fix it. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/locations.rs'…)
+  ⎿  9 | ..._run.py"), include_bytes!("/project/xin/xin/target_claude/debug
+     /build/xin-py/7bd6f57d5379673e/out/xin/_run.py.marshal")),
+       |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     … +34 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/locations.rs +4 -2
+      181  }
+      182 
+      183  /// The outputs the project wants kept in store `name` althoug
+           h it may have its own copy:
+      184 -/// those of jobs placed there whose latest result it holds (f
+          -or its root there, D-42).                                     
+      184 +/// those of jobs placed there whose latest result it holds (f
+          +or its root there, D-42). Not                                 
+      185 +/// those of ephemeral jobs: nothing keeps them (D-115), so th
+          +at store's GC collects them.                                  
+      186  pub fn wanted_in(project: &Store, graph: &Graph, name: &str) -
+           > Result<BTreeSet<Oh>> {
+      187      let latest = latest_results(project)?;
+      188 +    let ephemeral = graph.ephemeral_jobs();                   
+      189      Ok(graph
+      190          .nodes
+      191          .iter()
+      190 -        .filter(|(_, n)| n.placed() == Some(name))            
+      192 +        .filter(|(job, n)| n.placed() == Some(name) && !epheme
+          +ral.contains(job))                                            
+      193          .filter_map(|(job, _)| latest.get(job))
+      194          .flat_map(|(_, outs)| outs.values().copied())
+      195          .collect())
+
+● A stale xin-py build-script output points at a wrong path
+  (/project/xin/xin/...), probably from another tool's build. Rebuilding that
+  crate:
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Found 8 new diagnostic issues in 1 file (ctrl+o to expand)
+
+● It passes with the fix, and it failed without it ("2 live, 0 deleted").
+  Recording it in D-115, then the full test suite and clippy:
+
+● Bash(python3 - <<'EOF'
+      p='../docs/design.md'…)
+  ⎿          PASS [  15.793s] (330/364) xin-graph::sim scenarios
+             PASS [  25.889s] (331/364) xin-graph::sim fuzz_small_worlds
+     ────────────
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +4 -1
+      3664  - **GC:** an ephemeral job's outputs are no root of any snaps
+            hot, HEAD and bookmarks included,
+      3665    unless they are among its `target_outputs` (a view links th
+            em). Nor are they kept as a recipe
+      3666    input of the jobs that use them. What a kept output refers
+            to (`refs`) stays, as always.
+      3667 -  Snapshots record them: `ephemeral`, a list of job ids.     
+      3667 +  Snapshots record them: `ephemeral`, a list of job ids. Nor 
+           +does the project's root in a                                 
+      3668 +  store they are placed in list them among the outputs it wan
+           +ts kept there (D-45's `wanted`):                             
+      3669 +  that store's GC collects them (test                        
+      3670 +  `an_ephemeral_fetch_placed_in_another_store_goes_with_its_g
+           +c`).                                                         
+      3671  - **Builds:** an ephemeral job whose realisation is known but
+             whose outputs are gone counts as
+      3672    `cached` (its outputs' hashes are known: the jobs that use
+            it get their recipes and are looked
+      3673    up as usual) when only build jobs use it in this evaluation
+             and the view doesn't link it.
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2785,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3030,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3117,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3152,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2465,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2623,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2959,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3182,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3214,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2444,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3077,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2895,"n
+         +ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The golden-test failure is the same stale-artifact problem (a path baked in at
+  /project/xin/xin/...), not the change. Rebuilding xin-store and running
+  everything again:
+
+● Bash(cargo clean -p xin-store 2>&1 | tail -1; cargo nextest run --no-fail-fast
+      2>&1 | tail -4; cargo clippy --all-targets 2>&1 | grep -c "^warning"; jj
+      diff --stat 2…)
+  ⎿       Removed 3376 files, 2.1GiB total
+             PASS [  18.265s] (363/364) xin-graph::sim scenarios
+             PASS [  27.805s] (364/364) xin-graph::sim fuzz_small_worlds
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      49  {"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2444,"n
+          ew":null,"old":null}
+      50  {"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3077,"n
+          ew":null,"old":null}
+      51  {"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2895,"n
+          ew":null,"old":null}
+      52 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2785,"n
+         +ew":null,"old":null}                                           
+      53 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3030,"n
+         +ew":null,"old":null}                                           
+      54 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3117,"n
+         +ew":null,"old":null}                                           
+      55 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3152,"n
+         +ew":null,"old":null}                                           
+      56 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2465,"n
+         +ew":null,"old":null}                                           
+      57 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2623,"n
+         +ew":null,"old":null}                                           
+      58 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2959,"n
+         +ew":null,"old":null}                                           
+      59 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3182,"n
+         +ew":null,"old":null}                                           
+      60 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3214,"n
+         +ew":null,"old":null}                                           
+      61 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2444,"n
+         +ew":null,"old":null}                                           
+      62 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2895,"n
+         +ew":null,"old":null}                                           
+      63 +{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3077,"n
+         +ew":null,"old":null}                                           
+
+● All 364 tests pass and clippy is clean. A test run left changes in a tracked
+  snapshot file outside this change, so I'm restoring that file before
+  committing. · summary
+
+● Bash(jj restore xin-graph/src/.format.rs.pending-snap 2>&1 | tail -1; jj
+      commit -m "An ephemeral job placed in a shared store isn't rooted there:
+      its GC collects it…)
+  ⎿    jj config set --user user.email "someone@example.com"
+       jj config set --user user.name "Some One"
+       jj config set --user user.email "someone@example.com"
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -24
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2785,"n
+         -ew":null,"old":null}                                           
+      41 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3030,"n
+         -ew":null,"old":null}                                           
+      42 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3117,"n
+         -ew":null,"old":null}                                           
+      43 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3152,"n
+         -ew":null,"old":null}                                           
+      44 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2465,"n
+         -ew":null,"old":null}                                           
+      45 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2623,"n
+         -ew":null,"old":null}                                           
+      46 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2959,"n
+         -ew":null,"old":null}                                           
+      47 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3182,"n
+         -ew":null,"old":null}                                           
+      48 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3214,"n
+         -ew":null,"old":null}                                           
+      49 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2444,"n
+         -ew":null,"old":null}                                           
+      50 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":3077,"n
+         -ew":null,"old":null}                                           
+      51 -{"run_id":"5e7e41c1-c0ab-4ef7-977d-c479c631895a","line":2895,"n
+         -ew":null,"old":null}                                           
+      52 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2785,"n
+         -ew":null,"old":null}                                           
+      53 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3030,"n
+         -ew":null,"old":null}                                           
+      54 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3117,"n
+         -ew":null,"old":null}                                           
+      55 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3152,"n
+         -ew":null,"old":null}                                           
+      56 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2465,"n
+         -ew":null,"old":null}                                           
+      57 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2623,"n
+         -ew":null,"old":null}                                           
+      58 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2959,"n
+         -ew":null,"old":null}                                           
+      59 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3182,"n
+         -ew":null,"old":null}                                           
+      60 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3214,"n
+         -ew":null,"old":null}                                           
+      61 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2444,"n
+         -ew":null,"old":null}                                           
+      62 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":2895,"n
+         -ew":null,"old":null}                                           
+      63 -{"run_id":"fdb26601-517e-41df-a83e-75d6bf1103ac","line":3077,"n
+         -ew":null,"old":null}                                           
+
+● I added the test, and it found a bug, which I've also fixed. Both are
+  committed with jj.
+
+  The test is an_ephemeral_fetch_placed_in_another_store_goes_with_its_gc in
+  xin-cli/tests/snapshot.rs. It sets up a shared store lab, an ephemeral fetch
+  dl, and a build top that reads dl. Both jobs are placed in lab. The test then:
+  1. Builds, and checks that dl was downloaded into lab and that the build
+     itself didn't remove it (D-151 only removes ephemeral outputs from the
+     project store).
+  2. Runs xin store gc in the project, then xin --store <lab> store gc.
+  3. Checks with xin job show --json that dl is gone from lab while top's output
+     is still there, and that the results view still reads it.
+
+  The bug: before the fix, lab's GC deleted nothing ("2 live, 0 deleted"). The
+  project's record in lab of what it uses there includes the outputs of every
+  job placed in lab (wanted_in in xin-graph/src/locations.rs). Ephemeral jobs
+  were included too, so lab's GC could never collect them, which goes against
+  D-115.
+
+  The fix leaves ephemeral jobs out of wanted_in. I also added a sentence to
+  D-115 in docs/design.md saying this.
+
+  The full suite passes (364 tests), and cargo clippy --all-targets gives no
+  warnings.
+
+  Two things in the working copy weren't caused by this change:
+  - Stale build output: some of it pointed at /project/xin/xin/..., which broke
+    the xin-py build and the store's golden tests. Rebuilding xin-py and
+    xin-store fixed it; something seems to have built from the wrong directory
+    at some point.
+  - Insta file: the test run added lines to the tracked file
+    xin-graph/src/.format.rs.pending-snap. I put it back as it was so it's not
+    in the commit.
+
+✻ Cooked for 2m 40s · done 12:36 PM
+
+❯ Is our quint model covering ephemeralS? and 2ndary stores?                    
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Only partly, and it doesn't cover what we just fixed. The Quint model is
+  docs/resolution.qnt. It checks how a build resolves jobs (D-146: identity
+  first, bytes on demand). It doesn't model GC, roots or placement at all.
+
+  Ephemeral jobs: only indirectly. The model has no ephemeral flag. Its starting
+  state picks at random which claims each tier has and which bytes it holds. So
+  "the project store knows the realisation but the bytes were collected" is one
+  of the states it explores. That's exactly where an ephemeral job is after GC
+  or after D-151, and the model checks that such a job is remade or downloaded
+  only when something needs its bytes. Since D-146, ephemeral only affects GC,
+  and GC is outside the model. Not covered:
+  - D-151: the build removing the outputs once the jobs that use them have
+    succeeded.
+  - GC itself, and the rule that ephemeral outputs are no root.
+  - The case a link from the results view keeps alive (linked).
+
+  docs/resolution-spec.md does define lazy for ephemeral jobs, but the model
+  leaves it out.
+
+  Secondary stores: only as somewhere to look things up. There is one attached
+  store, S. It's asked after P (the project store) and before the remotes. If an
+  object is in S, it's glued into P, and a claim in S counts even when S no
+  longer has the bytes. Not covered:
+  - Placement (D-43): in the model, a job's run (ran) and a remake always write
+    to P, never to the store the job is placed in.
+  - The project's root in a shared store (stubs plus the outputs it wants kept
+    there), and that store's own GC.
+  - xin store locations (D-45).
+
+  So the bug the new test found couldn't have shown up in the model. It was
+  about which outputs that root lists, and the model has no roots or GC.
+
+  To cover it, the model would need a GC model of its own, separate from the
+  resolution model. Its state would be the stores, snapshots and their roots,
+  the project's roots in shared stores, stubs and ephemeral flags. Its actions
+  would be a build, a GC of the project store, a GC of a shared store, and
+  moving a job to another store. Its invariant would be: nothing a kept snapshot
+  needs is ever deleted, and an ephemeral output with nothing that still needs
+  it doesn't stay rooted anywhere. I can write it if you want.
+
+✻ Churned for 18s · done 12:37 PM
+
+❯ yes, I expect further bugs in this vicinity.                                  
+
+● I'll start by reading how GC, roots and stubs actually work, so the model
+  matches the code instead of the docs.
+  Ran 4 shell commands (ctrl+o to expand)
+
+● Next: where roots are refreshed, how D-151 removal treats stubs, and how a
+  placed build and makeitso lay out objects.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I'm checking whether refresh_roots can run before the snapshot finishes and
+  read stale history, including when the snapshot's job entries are written. 
+  · summary
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Placed builds keep roots protected through stubs, so I need to settle whether
+  two builds of one project can run at once and whether an interrupted build
+  refreshes roots before modelling. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Two more suspected bugs turned up beyond the one we fixed: interrupted builds
+  can leave their outputs protected only by temp roots, and racing refreshes can
+  overwrite each other's newer roots. I'm checking how resolution_check.py
+  drives Quint so the new model follows the same conventions. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm building the roots model as docs/roots.qnt with a checker,
+  tools/roots_check.py, modeled on the resolution one. Next I need to check
+  whether a build that finds a result through the lab project-store stub
+  protects that object. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● A build that looks up an input through a project-store stub calls protect on
+  the project store, which does nothing because that store isn't shared, so the
+  object in lab stays unprotected. I'm writing the model without that step. 
+  · summary
+
+● Write(docs/roots.qnt)
+  ⎿  Wrote 328 lines to docs/roots.qnt
+       1 // The roots model (D-41, D-42, D-43, D-45, D-115): what keeps a
+          placed result alive in a
+       2 // shared store, and when a GC there may take it. Check it (prop
+         erties, witnesses, mutants) with
+       3 //   python3 tools/roots_check.py
+       4 // or one property with
+       5 //   quint run docs/roots.qnt --invariant=all_props --max-sample
+         s=20000 --max-steps=40
+       6 //
+       7 // It follows the code, not the design: each action names what i
+     … +322 lines (~13 KB) (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/roots.qnt'…)
+  ⎿  == snapshotsKept
+     [violation] Found an issue (70ms at 14 traces/second).
+     Use --seed=0x1 --backend=rust to reproduce.
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated docs/roots.qnt +6 -3
+      107 
+      108    pure def allTemp(st: State): Set[str] = PROCS.map(p => st.te
+           mp.get(p)).flatten()
+      109 
+      110 +  pure def isRead(ph: Phase): bool = match ph { | Read(_) => t
+          +rue | _ => false }                                            
+      111 +  pure def readSet(ph: Phase): Set[str] = match ph { | Read(rd
+          +) => rd | _ => Set() }                                        
+      112 +                                                              
+      113    pure def busy(st: State, p: str): bool = st.procs.get(p).pha
+           se != Idle
+      114 
+      115    pure def touched(st: State): State = { ...st, dirty: true, c
+           hecked: false }
+     ...
+      170    // ... and the write: the root is replaced.
+      171    action refreshWrite(p: str): bool = {
+      172      val pr = s.procs.get(p)
+      170 -    match pr.phase {                                          
+      171 -      | Read(rd) => s' = { ...s, sRoot: rd, procs: s.procs.set
+          -(p, { ...pr, phase: Wrote }) }                                
+      172 -      | _ => false                                            
+      173 +    all {                                                     
+      174 +      isRead(pr.phase),                                       
+      175 +      s' = { ...s, sRoot: readSet(pr.phase), procs: s.procs.se
+          +t(p, { ...pr, phase: Wrote }) },                              
+      176      }
+      177    }
+      178 
+
+● Both safety properties break immediately. Reading the traces:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The raw traces are long. I'm writing a small script that prints only what
+  changes at each step:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A snapshot is now left with a dangling stub for z: the interrupted build A
+  never refreshed the root, so S's GC collected z before G's refresh ran. Next
+  I'll trace the second violation. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The second violation, K-2, is that a running build's input gets deleted by S's
+  GC, because a later build uses z through a stub that protects nothing; I'll
+  now add switches to model fixes so each bug can be toggled, starting with
+  having interrupted builds refresh too. · summary
+
+● Bash(python3 - <<'EOF'
+      p='docs/roots.qnt'…)
+  ⎿  == snapshotsKept
+     [violation] Found an issue (38ms at 474 traces/second).
+     == buildsKept
+     … +5 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated docs/roots.qnt +5
+      37    pure val PROCS: Set[str] = Set("A", "B", "G")
+      38    pure val MAX_SNAPS: int = 4
+      39 
+      40 +  // ----------------------------------------------------------
+         +------ fixes (false: the code as it is)                        
+      41 +  // F-1: an interrupted build refreshes the roots too, before 
+         +its lease ends.                                                
+      42 +  pure val FIX_INTERRUPT: bool = false                         
+      43 +                                                               
+      44    // ----------------------------------------------------------
+          ------ types
+      45    type Phase =
+      46      | Idle
+     ...
+      200    // Interrupted (Ctrl-C): `done` finishes the snapshot with w
+           hat settled, and returns before
+      201    // `refresh_roots`.
+      202    action interrupt(p: str): bool = all {
+      203 +    not(FIX_INTERRUPT),                                       
+      204      BUILDERS.contains(p),
+      205      s.procs.get(p).phase == Running,
+      206      s' = touched(ended(s, p)),
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● With the first fix in place, both properties still fail because of a race
+  between the refresh after xin store gc and the builds. I'll make the root read
+  and write a single locked step next, then look for more. · summary
+
+● Bash(python3 - <<'EOF'
+      p='docs/roots.qnt'…)
+  ⎿  == snapshotsKept
+     [ok] No violation found (10640ms at 2820 traces/second).
+     == buildsKept
+     … +5 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated docs/roots.qnt +5 -1
+      40    // ----------------------------------------------------------
+          ------ fixes (false: the code as it is)
+      41    // F-1: an interrupted build refreshes the roots too, before
+          its lease ends.
+      42    pure val FIX_INTERRUPT: bool = false
+      43 +  // F-2: a refresh reads the stubs and replaces the root in on
+         +e step, under a lock that other                                
+      44 +  // refreshes of the project's root take too.                 
+      45 +  pure val FIX_REFRESH_LOCK: bool = false                      
+      46 
+      47    // ----------------------------------------------------------
+          ------ types
+      48    type Phase =
+     ...
+      170      all {
+      171        pr.phase == Running,
+      172        val rd = s.pStub.union(wanted(s, pr.placed, pr.eph).inte
+           rsect(s.sReal))
+      170 -      s' = { ...s, procs: s.procs.set(p, { ...pr, phase: Read(
+          -rd) }) },                                                     
+      173 +      if (FIX_REFRESH_LOCK) s' = { ...s, sRoot: rd, procs: s.p
+          +rocs.set(p, { ...pr, phase: Wrote }) }                        
+      174 +      else s' = { ...s, procs: s.procs.set(p, { ...pr, phase: 
+          +Read(rd) }) },                                                
+      175      }
+      176    }
+      177 
+
+● With F-1 and F-2 on, all four properties hold across 30,000 runs, but a killed
+  build leaves its stubs behind for later builds to reuse. I'm adding a crash
+  action and a switch F-3 so that using an object through a stub protects it. 
+  · summary
+
+● Bash(python3 - <<'EOF'
+      p='docs/roots.qnt'…)
+  ⎿  == snapshotsKept
+     [violation] Found an issue (311ms at 2457 traces/second).
+     error: Invariant violated
+     … +7 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated docs/roots.qnt +19 -2
+      43    // F-2: a refresh reads the stubs and replaces the root in on
+          e step, under a lock that other
+      44    // refreshes of the project's root take too.
+      45    pure val FIX_REFRESH_LOCK: bool = false
+      46 +  // F-3: a build that uses an object through a stub protects i
+         +t in the store the stub points                                 
+      47 +  // into (today `protect` goes to the project store, where it 
+         +does nothing).                                                 
+      48 +  pure val FIX_PROTECT_STUBS: bool = false                     
+      49 
+      50    // ----------------------------------------------------------
+          ------ types
+      51    type Phase =
+     ...
+      146      val c = closure(Set(j))
+      147      val glued = { ...st, temp: st.temp.set(p, st.temp.get(p).u
+           nion(c)), pStub: st.pStub.union(c.exclude(st.pReal)) }
+      148      val st2 =
+      146 -      if (available(st).contains(j)) st                       
+      149 +      if (available(st).contains(j))                          
+      150 +        if (FIX_PROTECT_STUBS) { ...st, temp: st.temp.set(p, s
+          +t.temp.get(p).union(c.intersect(st.pStub))) }                 
+      151 +        else st                                               
+      152        else if (st.sReal.contains(j)) glued
+      153        else if (pr.placed.contains(j)) { ...glued, sReal: st.sR
+           eal.union(c) }
+      154        else { ...st, pReal: st.pReal.union(Set(j)), pStub: st.p
+           Stub.exclude(Set(j)) }
+     ...
+      215      s' = touched(ended(s, p)),
+      216    }
+      217 
+      218 +  // Killed (SIGKILL, OOM, power): the lease ends, nothing els
+          +e happens. The snapshot was                                   
+      219 +  // begun but never finished: it names no jobs, so it keeps n
+          +othing. The stubs stay.                                       
+      220 +  action crash(p: str): bool = all {                          
+      221 +    BUILDERS.contains(p),                                     
+      222 +    busy(s, p),                                               
+      223 +    s' = touched({                                            
+      224 +      ...s,                                                   
+      225 +      temp: s.temp.set(p, Set()),                             
+      226 +      procs: s.procs.set(p, { ...s.procs.get(p), phase: Idle, 
+          +made: Set() }),                                               
+      227 +    }),                                                       
+      228 +  }                                                           
+      229 +                                                              
+      230    // ---------------------------------------------------------
+           ------- the GCs
+      231    // `xin store gc` in P: exclusive (no build runs), collects,
+            lets go of `gc.lock`, then
+      232    // refreshes the roots with the graph as it is then.
+     ...
+      299 
+      300    action step: bool = any {
+      301      nondet p = PROCS.oneOf()
+     … +5 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● As expected: B is killed (step 22 / 21), its stubs stay, and A uses them as
+  found results without protecting them, so S's GC takes them. Turning F-3 on as
+  well:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● With all three switches on, the model shows every property holds over 30,000
+  runs, giving three bugs with reproducing traces, each fix confirmed. Next I'll
+  write tools/roots_check.py to verify the fixes, confirm each bug reappears
+  with its fix off, check the witnesses are reachable, and confirm planted
+  mutants (including the earlier wanted bug) are caught. · summary
+
+● Write(tools/roots_check.py)
+  ⎿  Wrote 145 lines to tools/roots_check.py
+       1 #!/usr/bin/env python3
+       2 """Check the roots model, docs/roots.qnt (D-42, D-43, D-115), wi
+         th `quint run`.
+       3 
+       4 The model follows the code; its `FIX_*` switches model the fixes
+          of known bugs (false: the
+       5 code as it is). This checks:
+       6 
+       7 1. With every fix, the properties hold (`all_props`) over many r
+         andom runs.
+     … +138 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+● Two mutants survived because the model is missing cases the real code has:
+  inputs can be known without their bytes, and with one version per job, rooting
+  recipe inputs never matters. I'll drop the second mutant and note that limit
+  in the model. · summary
+
+  Read 1 file (ctrl+o to expand)
+
+● I'm rewriting the model in full so these changes fit together:
+
+● Write(docs/roots.qnt)
+  ⎿  Added 89 lines, removed 37 lines
+       1 -// The roots model (D-41, D-42, D-43, D-45, D-115): what keeps 
+         -a placed result alive in a                                     
+       2 -// shared store, and when a GC there may take it. Check it (pro
+         -perties, witnesses, mutants) with                              
+       1 +// The roots model (D-41, D-42, D-43, D-45, D-115, D-146): what
+         + keeps a placed result alive in                                
+       2 +// a shared store, and when a GC there may take it. Check it (p
+         +roperties, known bugs, witnesses,                              
+       3 +// mutants) with                                               
+       4  //   python3 tools/roots_check.py
+       5  // or one property with
+       6  //   quint run docs/roots.qnt --invariant=all_props --max-sampl
+          es=20000 --max-steps=40
+       7  //
+       7 -// It follows the code, not the design: each action names what 
+         -it stands for.                                                 
+       8 +// It follows the code, not the design: each action names what 
+         +it stands for. The `FIX_*`                                     
+       9 +// switches model fixes of bugs the model found (false: the cod
+         +e as it is).                                                   
+      10  //
+      11  // Abstractions (each says what is left out, and why that is sa
+          fe for what is checked):
+      12  // - One project store P and one shared store S it attaches. A
+          job has one output, the same
+      13  //   object whenever it runs (deterministic, one version): an o
+          bject is named by its job.
+      12 -//   Other projects' roots in S only keep more alive: left out.
+      14 +//   So a job's recipe inputs are always outputs of the same sn
+         +apshot, and P's rooting of                                     
+      15 +//   recipe inputs never decides anything here. Other projects'
+         + roots in S only keep more                                     
+      16 +//   alive: left out.                                          
+      17  // - P holds an object as a real object or as a stub into S (gl
+          ue, D-10). It is *available*
+      18  //   if real, or a stub whose object S has.
+      19  // - S's liveness: the project's root (`roots/<project>.json`)
+          and the temp roots of running
+     ...
+      22  //   (`snapshot_roots`), closed over `refs`. The result view's
+          links are left out: they only
+      23  //   keep more alive in P.
+      24  // - Builders A and B are `xin build`s (or `xin watch` versions
+          ) of the same project, which
+      21 -//   may overlap: nothing serialises them. A job is made after 
+         -the jobs it depends on, in the                                 
+      22 -//   same build. G is `xin store gc` in P: exclusive while it c
+         -ollects (`gc.lock`, no other                                   
+      23 -//   leases), then it refreshes the roots after letting go of t
+         -he lock.                                                       
+      25 +//   may overlap: nothing serialises them. A job settles after 
+         +the jobs it depends on, in the                                 
+      26 +//   same build: with its bytes (found, glued, built), or known
+         + without them (D-146: a                                        
+      27 +//   realisation is known, nothing needs the bytes). G is `xin 
+         +store gc` in P: exclusive while                                
+      28 +//   it collects (`gc.lock`, no other leases), then it refreshe
+         +s the roots after letting go of                                
+      29 +//   the lock.                                                 
+      30  // - A root refresh (`refresh_root_in`) is two steps: read P's
+          stubs into S and what the graph
+      31  //   wants placed there (`wanted_in`, from the history), then r
+          eplace the root file.
+      32  // - Within one action a process sees the store as it is: prote
+          ct-then-check against GC
+     ...
+      87      dirty: bool,
+      88      gcRefreshed: bool,
+      89      checked: bool,
+      90 +    // in the state before: what P's snapshots keep that was av
+         +ailable; what each running                                     
+      91 +    // build had settled with its bytes                        
+      92 +    prevKept: Set[str],                                        
+      93 +    prevUsed: str -> Set[str],                                 
+      94    }
+      95 
+      96    var s: State
+     ...
+      132 
+      133    pure def busy(st: State, p: str): bool = st.procs.get(p).pha
+           se != Idle
+      134 
+      135 +  pure def used(st: State, p: str): Set[str] =                
+      136 +    if (busy(st, p)) closure(st.procs.get(p).made).intersect(a
+          +vailable(st)) else Set()                                      
+      137 +                                                              
+      138 +  // Every step goes from `st` to `nx`: remember what `st` kep
+          +t and used.                                                   
+      139 +  pure def after(st: State, nx: State): State =               
+      140 +    { ...nx, prevKept: pLive(st).intersect(available(st)), pre
+          +vUsed: BUILDERS.mapBy(p => used(st, p)) }                     
+      141 +                                                              
+      142    pure def touched(st: State): State = { ...st, dirty: true, c
+           hecked: false }
+      143 
+      144    // ---------------------------------------------------------
+           ------- a build
+     ...
+      148      BUILDERS.contains(p),
+      149      not(busy(s, p)),
+      150      s.snaps.length() < MAX_SNAPS,
+      134 -    s' = touched({                                            
+      151 +    s' = after(s, touched({                                   
+      152        ...s,
+      153        snaps: s.snaps.append({ outs: Set(), eph: s.eph, done: f
+           alse }),
+      154        procs: s.procs.set(p, { phase: Running, snap: s.snaps.le
+           ngth(), made: Set(), placed: s.placed, eph: s.eph }),
+      138 -    }),                                                       
+      155 +    })),                                                      
+      156    }
+      157 
+      141 -  // Settling job `j`: found in P (no temp root: `protect` on 
+          -a project store does nothing),                                
+      142 -  // glued from S (`lookup_attached`: protect, then stubs for 
+          -its closure), built into S if                                 
+      143 -  // placed (`copy_closure_from` its refs, commit, glue), else
+          - built into P.                                                
+      158 +  // Settling job `j` with its bytes: found in P (no temp root
+          +: `protect` on a project store                                
+      159 +  // does nothing), glued from S (`lookup_attached`: protect, 
+          +then stubs for its closure),                                  
+      160 +  // built into S if placed (`copy_closure_from` its refs, com
+          +mit, glue), else built into P.                                
+      161 +  // Also a job settled as known whose bytes are then needed (
+          +D-146: made again).                                           
+      162    pure def made(st: State, p: str, j: str): State = {
+      163      val pr = st.procs.get(p)
+      164      val c = closure(Set(j))
+     ...
+      178      and {
+      179        BUILDERS.contains(p),
+      180        pr.phase == Running,
+      163 -      not(pr.made.contains(j)),                               
+      181        DEPS.get(j).subseteq(pr.made),
+      165 -      // A job runs with its inputs available (else it would m
+          -ake them again first).                                        
+      166 -      closure(DEPS.get(j)).subseteq(available(st)),           
+      182 +      not(pr.made.contains(j)) or not(available(st).contains(j
+          +)),                                                           
+      183 +      // Running it needs its inputs' bytes (they would be mad
+          +e again first).                                               
+      184 +      available(st).contains(j) or st.sReal.contains(j)       
+      185 +        or closure(DEPS.get(j)).subseteq(available(st)),      
+      186      }
+      187    }
+      188 
+      170 -  action make(p: str, j: str): bool = all { canMake(s, p, j), 
+          -s' = made(s, p, j) }                                          
+      189 +  action make(p: str, j: str): bool = all { canMake(s, p, j), 
+          +s' = after(s, made(s, p, j)) }                                
+      190 
+      191 +  // Settling job `j` as known (D-146): a realisation of it is
+          + known, its bytes aren't here,                                
+      192 +  // and nothing needs them yet.                              
+      193 +  action know(p: str, j: str): bool = {                       
+      194 +    val pr = s.procs.get(p)                                   
+      195 +    all {                                                     
+      196 +      BUILDERS.contains(p),                                   
+      197 +      pr.phase == Running,                                    
+      198 +      DEPS.get(j).subseteq(pr.made),                          
+      199 +      not(pr.made.contains(j)),                               
+      200 +      doneOuts(s).contains(j),                                
+      201 +      not(available(s).contains(j)),                          
+      202 +      s' = after(s, touched({ ...s, procs: s.procs.set(p, { ..
+          +.pr, made: pr.made.union(Set(j)) }) })),                      
+      203 +    }                                                         
+      204 +  }                                                           
+      205 +                                                              
+      206    // `refresh_roots`, the read: stubs into S, and what the gra
+           ph wants there as far as S has it.
+      207    action refreshRead(p: str): bool = {
+      208      val pr = s.procs.get(p)
+      209      all {
+      210        pr.phase == Running,
+      211        val rd = s.pStub.union(wanted(s, pr.placed, pr.eph).inte
+           rsect(s.sReal))
+      178 -      if (FIX_REFRESH_LOCK) s' = { ...s, sRoot: rd, procs: s.p
+          -rocs.set(p, { ...pr, phase: Wrote }) }                        
+      179 -      else s' = { ...s, procs: s.procs.set(p, { ...pr, phase: 
+          -Read(rd) }) },                                                
+      212 +      if (FIX_REFRESH_LOCK) s' = after(s, { ...s, sRoot: rd, p
+          +rocs: s.procs.set(p, { ...pr, phase: Wrote }) })              
+      213 +      else s' = after(s, { ...s, procs: s.procs.set(p, { ...pr
+          +, phase: Read(rd) }) }),                                      
+      214      }
+      215    }
+      216 
+     ...
+      219      val pr = s.procs.get(p)
+      220      all {
+      221        isRead(pr.phase),
+      188 -      s' = { ...s, sRoot: readSet(pr.phase), procs: s.procs.se
+          -t(p, { ...pr, phase: Wrote }) },                              
+      222 +      s' = after(s, { ...s, sRoot: readSet(pr.phase), procs: s
+          +.procs.set(p, { ...pr, phase: Wrote }) }),                    
+      223      }
+      224    }
+      225 
+     ...
+      237    action finish(p: str): bool = all {
+      238      BUILDERS.contains(p),
+      239      s.procs.get(p).phase == Wrote,
+      206 -    s' = touched(ended(s, p)),                                
+      240 +    s' = after(s, touched(ended(s, p))),                      
+      241    }
+      242 
+      243    // Interrupted (Ctrl-C): `done` finishes the snapshot with w
+           hat settled, and returns before
+     ...
+      246      not(FIX_INTERRUPT),
+      247      BUILDERS.contains(p),
+      248      s.procs.get(p).phase == Running,
+      215 -    s' = touched(ended(s, p)),                                
+      249 +    s' = after(s, touched(ended(s, p))),                      
+      250    }
+      251 
+      252    // Killed (SIGKILL, OOM, power): the lease ends, nothing els
+           e happens. The snapshot was
+     ...
+      254    action crash(p: str): bool = all {
+      255      BUILDERS.contains(p),
+      256      busy(s, p),
+      223 -    s' = touched({                                            
+      257 +    s' = after(s, touched({                                   
+      258        ...s,
+      259        temp: s.temp.set(p, Set()),
+      260        procs: s.procs.set(p, { ...s.procs.get(p), phase: Idle,
+           made: Set() }),
+      227 -    }),                                                       
+      261 +    })),                                                      
+      262    }
+      263 
+      264    // ---------------------------------------------------------
+           ------- the GCs
+     ...
+      267    action pGc: bool = all {
+      268      PROCS.forall(p => not(busy(s, p))),
+      269      val live = pLive(s)
+      236 -    s' = {                                                    
+      270 +    s' = after(s, {                                           
+      271        ...s,
+      272        pReal: s.pReal.intersect(live),
+      273        pStub: s.pStub.intersect(live),
+     ...
+      275        dirty: false,
+      276        gcRefreshed: false,
+      277        checked: false,
+      244 -    },                                                        
+      278 +    }),                                                       
+      279    }
+      280 
+      281    action gcDone: bool = all {
+      282      s.procs.get("G").phase == Wrote,
+      249 -    s' = { ...s, procs: s.procs.set("G", { ...s.procs.get("G")
+          -, phase: Idle }), gcRefreshed: not(s.dirty), checked: false },
+      283 +    s' = after(s, {                                           
+      284 +      ...s,                                                   
+      285 +      procs: s.procs.set("G", { ...s.procs.get("G"), phase: Id
+          +le }),                                                        
+      286 +      gcRefreshed: not(s.dirty),                              
+      287 +      checked: false,                                         
+      288 +    }),                                                       
+      289    }
+      290 
+      291    // `xin store gc` in S: any time (not exclusive); the roots
+           and temp roots, closed over refs.
+      292    action sGc: bool = all {
+      254 -    s' = {                                                    
+      293 +    s' = after(s, {                                           
+      294        ...s,
+      295        sReal: s.sReal.intersect(closure(s.sRoot.union(allTemp(s
+           )))),
+      296        checked: s.gcRefreshed and not(s.dirty),
+      258 -    },                                                        
+      297 +    }),                                                       
+      298    }
+      299 
+      300    // ---------------------------------------------------------
+           ------- the graph and moves
+      301    action place(j: str): bool = all {
+      263 -    s' = touched({ ...s, placed: if (s.placed.contains(j)) s.p
+          -laced.exclude(Set(j)) else s.placed.union(Set(j)) }),         
+      302 +    s' = after(s, touched({ ...s, placed: if (s.placed.contain
+          +s(j)) s.placed.exclude(Set(j)) else s.placed.union(Set(j)) }))
+          +,                                                             
+      303    }
+      304 
+      305    action ephemeral(j: str): bool = all {
+      267 -    s' = touched({ ...s, eph: if (s.eph.contains(j)) s.eph.exc
+          -lude(Set(j)) else s.eph.union(Set(j)) }),                     
+      306 +    s' = after(s, touched({ ...s, eph: if (s.eph.contains(j)) 
+          +s.eph.exclude(Set(j)) else s.eph.union(Set(j)) })),           
+      307    }
+      308 
+      309    // `xin store locations makeitso` (D-45), as one step while
+           nothing else runs: every placed
+     ...
+      315      val sReal2 = s.sReal.union(closure(up))
+      316      val moved = if (remove) s.placed.intersect(doneOuts(s)).in
+           tersect(s.pReal).intersect(sReal2) else Set()
+      317      val st2 = { ...s, sReal: sReal2, pReal: s.pReal.exclude(mo
+           ved), pStub: s.pStub.union(moved) }
+      279 -    s' = touched({ ...st2, sRoot: st2.pStub.union(wanted(st2, 
+          -st2.placed, st2.eph).intersect(st2.sReal)) }),                
+      318 +    s' = after(s, touched({ ...st2, sRoot: st2.pStub.union(wan
+          +ted(st2, st2.placed, st2.eph).intersect(st2.sReal)) })),      
+      319    }
+      320 
+      321    // ---------------------------------------------------------
+           ------- the start
+     ...
+      333        dirty: false,
+      334        gcRefreshed: false,
+      335        checked: false,
+      336 +      prevKept: Set(),                                        
+      337 +      prevUsed: BUILDERS.mapBy(_p => Set()),                  
+      338      },
+      339    }
+      340 
+     ...
+      343      any { start(p), refreshRead(p), refreshWrite(p), finish(p)
+           , interrupt(p), crash(p) },
+      344      nondet p = BUILDERS.oneOf()
+      345      nondet j = JOBS.oneOf()
+      305 -    make(p, j),                                               
+      346 +    any { make(p, j), know(p, j) },                           
+      347      pGc,
+      348      gcDone,
+      349      sGc,
+     ...
+      354    }
+      355 
+      356    // ---------------------------------------------------------
+           ------- properties
+      316 -  // K-1: what any snapshot keeps is available in P: a stub in
+          -to S whose object S collected is                              
+      317 -  // a result lost (the view's links into S dangle, `xin job s
+          -how` says "not in the store").                                
+      318 -  val snapshotsKept: bool = pLive(s).subseteq(available(s))   
+      357 +  // K-1: what P's snapshots keep and is available stays avail
+          +able: a stub into S whose object                              
+      358 +  // S collected is a result lost (the view's links into S dan
+          +gle, `xin job show` says "not in                              
+      359 +  // the store"). (A snapshot may name a result known without 
+          +its bytes, D-146: that one was                                
+      360 +  // never available.)                                        
+      361 +  val snapshotsKept: bool = s.prevKept.subseteq(available(s)) 
+      362 
+      320 -  // K-2: a running build's inputs and outputs stay available 
+          -while it runs.                                                
+      363 +  // K-2: what a running build settled with its bytes stays av
+          +ailable while it runs.                                        
+      364    val buildsKept: bool =
+      322 -    BUILDERS.forall(p => busy(s, p) implies closure(s.procs.ge
+          -t(p).made).subseteq(available(s)))                            
+      365 +    BUILDERS.forall(p => busy(s, p) implies s.prevUsed.get(p).
+          +subseteq(available(s)))                                       
+      366 
+      367 +  // K-3: P is closure-complete: what is available has what it
+          + refers to available (a job                                   
+      368 +  // mounting it sees all of it).                             
+      369 +  val pClosed: bool = closure(available(s)).subseteq(available
+          +(s))                                                          
+      370 +                                                              
+      371    // C-1: after P's GC with its refresh, then S's GC, with not
+           hing in between, S holds only
+      372    // what P's snapshots keep or what the graph wants placed th
+           ere (ephemeral jobs not:
+      373    // D-115), with their closure.
+     ...
+      389    val placed_kept: bool = s.checked and s.pStub.intersect(s.sR
+           eal).intersect(pLive(s)).size() > 0
+      390    // makeitso without --remove: P and S both hold a placed res
+           ult, and S's root wants it.
+      391    val wanted_copy: bool = s.pReal.intersect(s.sReal).intersect
+           (s.sRoot).size() > 0
+      392 +  // A build settled a job as known, then glued a job that ref
+          +ers to it from S.                                             
+      393 +  val glued_onto_known: bool =                                
+      394 +    BUILDERS.exists(p => busy(s, p) and s.procs.get(p).made.co
+          +ntains("y") and s.pStub.contains("y") and s.sReal.contains("y"
+          +))                                                            
+      395 
+      396    val no_overlap: bool = not(overlap)
+      397    val no_ephemeral_collected: bool = not(ephemeral_collected)
+      398    val no_placed_kept: bool = not(placed_kept)
+      399    val no_wanted_copy: bool = not(wanted_copy)
+      400 +  val no_glued_onto_known: bool = not(glued_onto_known)       
+      401 
+      402    val all_props: bool = and {
+      403      snapshotsKept,
+      404      buildsKept,
+      405 +    pClosed,                                                  
+      406      collected,
+      407      sClosed,
+      408    }
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● With F-1 to F-3 on, K-3 still breaks through a crash: build A put x in S and y
+  in P, A was killed before refreshing, so S's GC removed x and left a broken
+  y. I'm adding F-4, which puts objects in the root before glueing stubs, and
+  checking whether that makes F-1 unnecessary. · summary
+
+● Bash(python3 - <<'EOF'
+      p='docs/roots.qnt'…)
+  ⎿  == on: F2 F3 F4
+     [ok] No violation found (22269ms at 1347 traces/second).
+     == on: F1 F2 F3 F4
+     … +6 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated docs/roots.qnt +9 -1
+      52    // F-3: a build that uses an object through a stub protects i
+          t in the store the stub points
+      53    // into (today `protect` goes to the project store, where it
+          does nothing).
+      54    pure val FIX_PROTECT_STUBS: bool = false
+      55 +  // F-4: glueing adds the objects to the project's root before
+         + it makes the stubs (under the                                 
+      56 +  // lock of F-2), so the root covers every stub even if the pr
+         +ocess dies before refreshing.                                  
+      57 +  pure val FIX_ROOT_FIRST: bool = false                        
+      58 
+      59    // ----------------------------------------------------------
+          ------ types
+      60    type Phase =
+     ...
+      165    pure def made(st: State, p: str, j: str): State = {
+      166      val pr = st.procs.get(p)
+      167      val c = closure(Set(j))
+      165 -    val glued = { ...st, temp: st.temp.set(p, st.temp.get(p).u
+          -nion(c)), pStub: st.pStub.union(c.exclude(st.pReal)) }        
+      168 +    val glued = {                                             
+      169 +      ...st,                                                  
+      170 +      temp: st.temp.set(p, st.temp.get(p).union(c)),          
+      171 +      pStub: st.pStub.union(c.exclude(st.pReal)),             
+      172 +      sRoot: if (FIX_ROOT_FIRST) st.sRoot.union(c.exclude(st.p
+          +Real)) else st.sRoot,                                         
+      173 +    }                                                         
+      174      val st2 =
+      175        if (available(st).contains(j))
+      176          if (FIX_PROTECT_STUBS) { ...st, temp: st.temp.set(p, s
+           t.temp.get(p).union(c.intersect(st.pStub))) }
+
+● F-1 turns out to be unnecessary once F-4 is in, and F-2 is still needed.
+  Checking whether F-2 and F-4 alone are enough:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Two switches (F-2 and F-4) are enough, since all properties hold over 40,000
+  runs on each of three seeds, and the lock is still needed. I'm trimming the
+  model to those two and recording it in the design doc. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Trimming the model to the two fixes that are needed:
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● One mutant is now missed, since the model's atomic glue step makes S's
+  temp-root GC check irrelevant; I'm dropping that mutant and noting the reason
+  in the checker. · summary
+
+● Bash(python3 - <<'EOF'
+      p='tools/roots_check.py'…)
+  ⎿  mutant wanted-keeps-ephemeral: caught (the root wants the placed outpu
+     ts of ephemeral jobs: S never collects them (C-1; fixed in wanted_in))
+     mutant s-gc-without-refs: caught (S's GC doesn't follow refs (S closur
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated tools/roots_check.py +4 -5
+      35 
+      36  WITNESSES = ["overlap", "ephemeral_collected", "placed_kept", "
+          wanted_copy", "glued_onto_known"]
+      37 
+      38 -# name -> (what the bug is, [(old, new)] replacements in the mo
+         -del, with every fix on)                                        
+      38 +# name -> (what the bug is, [(old, new)] replacements in the mo
+         +del, with every fix on).                                       
+      39 +# Not here: S's GC ignoring temp roots. With FIX_ROOT_FIRST glu
+         +eing roots what it glues in the                                
+      40 +# same step, so in the model temp roots decide nothing; in the 
+         +code they cover the time between                               
+      41 +# commit and root.                                             
+      42  MUTANTS = {
+      43      "wanted-keeps-ephemeral": (
+      44          "the root wants the placed outputs of ephemeral jobs: S
+           never collects them (C-1; "
+      45          "fixed in wanted_in)",
+      46          [("placed.exclude(eph).intersect(doneOuts(st))", "place
+          d.intersect(doneOuts(st))")],
+      47      ),
+      45 -    "s-gc-without-temp-roots": (                               
+      46 -        "S's GC ignores running processes (K-2)",              
+      47 -        [("closure(s.sRoot.union(allTemp(s)))", "closure(s.sRoo
+         -t)")],                                                         
+      48 -    ),                                                         
+      48      "s-gc-without-refs": (
+      49          "S's GC doesn't follow refs (S closure-complete)",
+      50          [("s.sReal.intersect(closure(s.sRoot.union(allTemp(s)))
+          )",
+
+● The checker passes; before writing the findings into the design doc, I'm
+  verifying one claim: that a build reusing a job's output from the project
+  store doesn't check whether that output's closure is still present. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● A hit in the project store only checks that the outputs are available
+  (lookup.rs:115), not their closure. I'm recording that as D-152 and the
+  unimplemented fixes as open question Q-24. · summary
+
+● Bash(cd /project && python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  4205:**D-152. A model of what keeps placed results alive in a shared s
+     tore** (implemented:
+     4219:- **Bugs it found** (open: Q-24): (1) `refresh_root_in` reads the
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +31
+      4202  - Said in one line after the summary: `removed the outputs of
+             ephemeral <jobs> (<size>): what
+      4203    uses them is done`.
+      4204 
+      4205 +**D-152. A model of what keeps placed results alive in a shar
+           +ed store** (implemented:                                     
+      4206 +`docs/roots.qnt`, checked by `tools/roots_check.py`; refines 
+           +D-42, D-43, D-45, D-115). Placed                             
+      4207 +results, stubs, the project's root in a shared store, temp ro
+           +ots and the two stores' GCs had                              
+      4208 +only integration tests, and one such test found a bug (`wante
+           +d_in` rooted the placed outputs of                           
+      4209 +ephemeral jobs, so the shared store's GC never collected them
+           +: fixed, D-115).                                             
+      4210 +- **The model follows the code,** not the design: one project
+           + store P, one shared store S,                                
+      4211 +  builds of the project that may overlap (nothing serialises 
+           +them), `xin store gc` in P (its                              
+      4212 +  root refresh after `gc.lock` is let go), S's GC at any time
+           +, interrupted and killed builds,                             
+      4213 +  graph changes, `makeitso`. Jobs settle with their bytes or 
+           +known without them (D-146).                                  
+      4214 +- **Properties:** what P's snapshots keep and is available st
+           +ays available (K-1); what a                                  
+      4215 +  running build settled with its bytes stays available (K-2);
+           + P is closure-complete (K-3);                                
+      4216 +  after P's GC and refresh, S's GC leaves only what P's snaps
+           +hots keep or the graph wants                                 
+      4217 +  placed there, ephemeral jobs not (C-1); S is closure-comple
+           +te. Witnesses show the runs reach                            
+      4218 +  the states that matter; planted mutants show the properties
+           + catch them.                                                 
+      4219 +- **Bugs it found** (open: Q-24): (1) `refresh_root_in` reads
+           + the stubs, then replaces the root                           
+      4220 +  file: a refresh that read earlier (another build's, or `xin
+           + store gc`'s after its lock) drops                           
+      4221 +  the stubs a build glued meanwhile, and S collects them once
+           + that build is gone. (2) Only a                              
+      4222 +  finished version refreshes the roots: an interrupted build 
+           +(`done` returns before                                       
+      4223 +  `refresh_roots`) or a killed one leaves stubs in no root, s
+           +o S collects them: results a                                 
+      4224 +  snapshot has (K-1), inputs a later build finds in P through
+           + those stubs (their `protect`                                
+      4225 +  goes to the project store, where it does nothing: K-2), and
+           + what an output in P refers to                               
+      4226 +  (a hit in P checks the outputs, not their closure: K-3).   
+      4227 +- **The fix, checked in the model** (switches `FIX_REFRESH_LO
+           +CK`, `FIX_ROOT_FIRST`): glueing adds                         
+      4228 +  the objects to the project's root before it makes the stubs
+           +, and a refresh reads the stubs and                          
+      4229 +  writes the root under one lock that glueing takes too. Both
+           + are needed. Not enough instead:                             
+      4230 +  refreshing on interrupt (a killed build doesn't), or protec
+           +ting in S what a build uses                                  
+      4231 +  through a stub (it may be gone already).                   
+      4232 +                                                             
+      4233  ## 9. Parked topics
+      4234  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+      4235 
+     ...
+      4337  - **Q-23. Where demanded bytes go** (D-146): decided, where t
+            heir producer is placed (D-43):
+      4338    the project store, or the job's `store`, for downloads and
+            remakes alike, so an attached
+      4339    store that GC emptied fills again. Implemented (D-146).
+      4340 +- **Q-24. Rooting placed results before they are glued** (D-1
+           +52): the model's fix (root first,                            
+      4341 +  refresh under a lock) is not implemented. Open: the lock (a
+           +n `flock` on the project's root                              
+      4342 +  file in the shared store), and how glueing adds to the root
+           + cheaply (once per batch).                                   
+     … +3 lines (ctrl+o to expand)
+
+● Committing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I wrote the model and its checker, and the model found two bugs in how placed
+  results are kept alive in a shared store. Both can lose results: the shared
+  store's GC deletes things a snapshot has or a running build is using. I
+  haven't fixed them in the code yet; the fix is checked in the model only.
+
+  The model is docs/roots.qnt and the checker is tools/roots_check.py, run with
+  python3 tools/roots_check.py (about 50 s). The model follows the code as it
+  is: one project store, one shared store, two builds of the project that may
+  overlap, xin store gc in either store, interrupted and killed builds, graph
+  changes, and makeitso. The checker passes, and also confirms that each bug
+  still shows up when its fix is switched off. Everything is committed with jj,
+  together with D-152 (the model and what it found) and Q-24 (the fix, still
+  open) in docs/design.md.
+
+  Bug 1: two root refreshes can race. refresh_root_in reads the project store's
+  stubs, then replaces the root file in the shared store. Nothing serialises
+  builds of one project, and xin store gc refreshes after it has let go of
+  gc.lock. So a refresh that read earlier can overwrite a root written meanwhile
+  and drop the stubs another build just glued. Once that build exits, its temp
+  roots go, and the shared store's GC collects its results.
+
+  Bug 2: an interrupted or killed build leaves its stubs in no root. On Ctrl-C,
+  the build finishes its snapshot but returns before refresh_roots, and a killed
+  build refreshes nothing. The model found three ways this loses data:
+  - results the interrupted snapshot records are collected from the shared
+    store;
+  - a later build uses those objects through the stubs, but its protect goes to
+    the project store, where it does nothing, so they can be collected while
+    that build runs;
+  - a result in the project store can lose its runtime closure from the shared
+    store, and a lookup there checks only the outputs, not their closure
+    (lookup.rs:115), so the next build mounts it broken.
+
+  The fix the model confirms needs two changes together:
+  - Glueing adds the objects to the project's root in the shared store before
+    creating the stubs.
+  - A refresh reads the stubs and writes the root under one lock, which glueing
+    also takes.
+
+  Two simpler fixes don't work. Refreshing on interrupt doesn't help a killed
+  build. Protecting objects in the shared store when a build uses them through a
+  stub is too late if they're already gone. Still open (Q-24): the lock itself
+  (probably an flock on the root file) and keeping the root writes cheap, for
+  example once per batch of glues.
+
+  Where the model can't see:
+  - Each job has one version, so the project store's rooting of recipe inputs
+    never decides anything in the model.
+  - Pruning, trimming and the D-151 removal aren't modelled.
+  - With the fix on, temp roots decide nothing in the model, because glueing is
+    one atomic step there. In the code they still protect objects between commit
+    and root write.
+
+  The wanted_in bug from earlier today is one of the checker's planted mutants,
+  and it's caught. Shall I implement the fix next?
+
+✻ Churned for 17m 18s · done 12:56 PM
+
+❯ yes                                                                           
+
+● Implementing it. The plan:
+  - A lock per project root: roots/<id>.lock in the shared store, held
+    exclusively while glueing and refreshing, and shared while GC reads the
+    roots.
+  - Root before stubs: glueing appends the objects to a small journal,
+    roots/<id>.add, before making the stubs. A journal keeps each glue cheap;
+    rewriting the whole root file on every glue would cost O(n²) over a build.
+  - Refresh: under the lock, rewrite the root from the stubs, then remove the
+    journal.
+
+  First, the store's existing locking helpers and every place that creates
+  stubs:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The plan matches the code: stub creation and refresh both route through
+  existing helpers, so I'm writing the change into shared.rs. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Writing the store side: the root lock, the journal, glueing that roots first,
+  and the refresh under the lock.
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/shared.rs'…)
+  ⎿  119:pub fn io_kind<C: ?Sized>(report: &Report<C>) -> Option<std::io::E
+     rrorKind> {
+  ⎿  Updated xin/xin-store/src/shared.rs +221 -22
+      24  /// Temp roots, in a lease's directory `tmp/<lease>/`.
+      25  const TEMP_ROOTS: &str = "roots";
+      26 
+      27 +/// A project's root in a shared store is `roots/<project>.json
+         +`, plus the objects glued since                                
+      28 +/// it was last refreshed, `roots/<project>.add` (one per line)
+         +, both under an `flock` on                                     
+      29 +/// `roots/<project>.lock`: exclusive to change them, shared to
+         + read them (D-152).                                            
+      30 +const ROOT_JOURNAL: &str = "add";                              
+      31 +const ROOT_LOCK: &str = "lock";                                
+      32 +                                                               
+      33  /// A store a project uses besides its own, as the graph's `sto
+          res` declares it (D-42).
+      34  #[derive(Clone, Debug, PartialEq, Eq)]
+      35  pub struct Attachment {
+     ...
+      176          self.root().join("roots").join(format!("{project}.json
+           "))
+      177      }
+      178 
+      173 -    /// The project roots registered in this store, by project
+          - id.                                                          
+      179 +    fn project_root_file(&self, project: &str, ext: &str) -> P
+          +athBuf {                                                      
+      180 +        self.root().join("roots").join(format!("{project}.{ext
+          +}"))                                                          
+      181 +    }                                                         
+      182 +                                                              
+      183 +    /// Lock a project's root here (D-152): exclusive to chang
+          +e it, shared to read it. The                                  
+      184 +    /// kernel releases the lock if the process dies. Read-onl
+          +y is enough to lock, so a lock                                
+      185 +    /// file another user made serves too.                    
+      186 +    fn lock_project_root(&self, project: &str, exclusive: bool
+          +) -> Result<fs::File> {                                       
+      187 +        check_project_id(project)?;                           
+      188 +        let path = self.project_root_file(project, ROOT_LOCK);
+      189 +        let f = match fs::File::open(&path) {                 
+      190 +            Ok(f) => f,                                       
+      191 +            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+      192 +                self.ensure_dirs(&self.root().join("roots"))?;
+      193 +                fs::OpenOptions::new()                        
+      194 +                    .append(true)                             
+      195 +                    .create(true)                             
+      196 +                    .mode(self.header().read.file_mode())     
+      197 +                    .open(&path)                              
+      198 +                    .pass()?                                  
+      199 +            }                                                 
+      200 +            Err(e) => return Err(passed(e)),                  
+      201 +        };                                                    
+      202 +        let op = if exclusive {                               
+     … +292 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/store.rs +1 -1
+      304      }
+      305  }
+      306 
+      307 -fn flock(f: &fs::File, path: &Path, op: libc::c_int) -> io::Re
+          -sult<bool> {                                                  
+      307 +pub(crate) fn flock(f: &fs::File, path: &Path, op: libc::c_int
+          +) -> io::Result<bool> {                                       
+      308      use std::os::fd::AsRawFd;
+      309      if unsafe { libc::flock(f.as_raw_fd(), op) } == 0 {
+      310          return Ok(true);
+
+● It compiles, and project_roots now takes a shared lock, so I'm making it fall
+  back to reading without the lock when a reader lacks write access to roots/. 
+  · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/shared.rs'…)
+  ⎿  Updated xin/xin-store/src/shared.rs +12 -1
+      245              }
+      246          }
+      247          for id in ids {
+      248 -            let _lock = self.lock_project_root(&id, false)?;  
+      248 +            // Read under the lock; a reader who can't make th
+          +e lock file reads without it                                  
+      249 +            // (no process of that project has glued anything 
+          +since it was made).                                           
+      250 +            let _lock = match self.lock_project_root(&id, fals
+          +e) {                                                          
+      251 +                Ok(l) => Some(l),                             
+      252 +                Err(e)                                        
+      253 +                    if crate::report::io_kind(&e) == Some(io::
+          +ErrorKind::PermissionDenied)                                  
+      254 +                        || matches!(e.current_context(), Store
+          +Error::ReadOnly) =>                                           
+      255 +                {                                             
+      256 +                    None                                      
+      257 +                }                                             
+      258 +                Err(e) => return Err(e),                      
+      259 +            };                                                
+      260              let journal = self.root_journal(&id)?;
+      261              let mut root = match ProjectRoot::read(&self.proje
+           ct_root_path(&id)) {
+      262                  Ok(r) => r,
+
+● It builds cleanly. Running the existing tests before adding new ones:
+
+● Bash(cargo nextest run --no-fail-fast 2>&1 | tail -6)  ⎿          PASS [  15.474s] (363/364) xin-graph::sim scenarios
+             PASS [  26.112s] (364/364) xin-graph::sim fuzz_small_worlds
+     ────────────
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3030,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2785,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3117,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3152,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2623,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2465,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2959,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3182,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3214,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2444,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2895,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3077,"n
+         +ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That test depended on the old GC behaviour, since it expected objects to be
+  collected while still rooted; I'll unroot the project first so they can be
+  freed. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/tests/store.rs'…)
+  ⎿  1231:fn shared_store(dir: &Path) -> Store {
+     1232-    Store::init(
+     1233-        &dir.join("shared"),
+     … +27 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/tests/store.rs +3 -1
+      1510      fs::write(st.payload(), "single file").unwrap();
+      1511      let file = shared.commit(&st, &ScanSpec::default()).unwra
+            p().oh;
+      1512      assert!(project.glue_closure(&shared, &[dir, file]).unwra
+            p());
+      1513 -    // The shared copies go away; the project's stubs dangle.
+      1513 +    // The project is unrooted, so the shared copies go away;
+           + its stubs dangle.                                           
+      1514 +    let id = project.header().store_id.clone();              
+      1515      drop(project);
+      1516 +    assert!(shared.remove_project_root(&id).unwrap());       
+      1517      shared.gc(&GcOptions::default()).unwrap();
+      1518      let project = Store::open(&tmp.path().join("proj/.xin/sto
+            re"), None).unwrap();
+      1519      assert!(project.is_glue(&dir) && !project.available(&dir)
+            );
+
+● I'm adding a store test for the killed-build case, then checking that GC keeps
+  the objects and that refresh and unrooting behave correctly. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/tests/store.rs'…)
+  ⎿          PASS [   0.314s] (82/83) xin-store::store gc_deletes_ingests_s
+     till_at_their_source
+             PASS [   0.492s] (83/83) xin-store::store protect_waits_for_a_
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/tests/store.rs +64
+      1416      assert!(!shared.has_object(&used) && !shared.has_object(&
+            dep));
+      1417  }
+      1418 
+      1419 +/// D-152: glueing roots the objects in the shared store befo
+           +re it makes the stubs, so a                                  
+      1420 +/// process that dies before refreshing the root (killed, int
+           +errupted) leaves nothing a GC there                          
+      1421 +/// may take from under the project's stubs. A refresh folds 
+           +what was glued into the root.                                
+      1422  #[test]
+      1423 +fn glued_objects_are_rooted_before_any_refresh() {           
+      1424 +    let tmp = tempfile::tempdir().unwrap();                  
+      1425 +    let shared = shared_store(tmp.path());                   
+      1426 +    let dep = commit_with_refs(&shared, "dep", &[]);         
+      1427 +    let used = commit_with_refs(&shared, "used", &[dep]);    
+      1428 +    let unused = commit_with_refs(&shared, "unused", &[]);   
+      1429 +    let proj = tmp.path().join("proj/.xin/store");           
+      1430 +    let project = Store::init(&proj, InitOptions::default()).
+           +unwrap();                                                    
+      1431 +    let id = project.header().store_id.clone();              
+      1432 +                                                             
+      1433 +    // A build glues `used` through its own handle on the sha
+           +red store, then dies: its temp                               
+      1434 +    // roots go with its lease, and it never refreshed the ro
+           +ot.                                                          
+      1435 +    let theirs = Store::open(shared.root(), None).unwrap();  
+      1436 +    assert!(project.glue_closure(&theirs, &[used]).unwrap());
+      1437 +    drop(theirs);                                            
+      1438 +    drop(project);                                           
+      1439 +    let journal = shared.root().join(format!("roots/{id}.add"
+           +));                                                          
+      1440 +    assert!(journal.exists());                               
+      1441 +    let roots = shared.project_roots().unwrap();             
+      1442 +    assert_eq!(roots.len(), 1);                              
+      1443 +    assert_eq!(roots[0].objects, [used, dep].into());        
+      1444 +                                                             
+      1445 +    let r = shared.gc(&GcOptions::default()).unwrap();       
+      1446 +    assert_eq!(                                              
+      1447 +        r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>()
+           +,                                                            
+      1448 +        vec![unused]                                         
+      1449 +    );                                                       
+      1450 +    let project = Store::open(&proj, None).unwrap();         
+      1451 +    assert!(project.available(&used) && project.available(&de
+           +p));                                                         
+      1452 +                                                             
+      1453 +    // A refresh writes the stubs into the root and drops the
+           + journal.                                                    
+      1454 +    assert_eq!(                                              
+      1455 +        project                                              
+     … +31 lines (ctrl+o to expand)
+
+● The store tests pass. Checking that the new test actually fails without the
+  fix, by temporarily disabling the rooting in glue_rooted:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The test fails without the fix, as expected, and the fix is restored. Next
+  I'll enable the fixes in the model, update the design doc, and add the two new
+  files to the store-layout reference. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  def main() -> None:
+         ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+         ap.add_argument("--samples", type=int, default=20000)
+     … +31 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/store-layout.md +11 -2
+      34  ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots
+          (symlinks into /nix/store)
+      35  ├── roots/tmp/<rand>                     leases of processes th
+          at have the store open
+      36  ├── roots/<project id>.json              roots of the projects
+          that use this store (D-42)
+      37 +├── roots/<project id>.add               objects glued since th
+         +at root was refreshed (D-152)                                  
+      38 +├── roots/<project id>.lock              flock: changing (exclu
+         +sive) or reading (shared) a root                               
+      39  ├── gc.lock                              exists while `xin stor
+          e gc` runs (D-41)
+      40  │
+      41  ├── s/<sh>/<hex>.json                     snapshots: one per `x
+          in build` / watched version (D-38, D-53)
+     ...
+      301 
+      302  - **`roots/<project id>.json`** in the shared store: `{v, proj
+           ect, path, host, uid, updated,
+      303    objects}`, the project store's stubs into this store. The pr
+           oject id is the project store's
+      302 -  `store_id`. It is rewritten after every `xin build` and `xin
+          - store gc` of the project, and removed                        
+      303 -  when the project has no stubs there any more, or by `xin sto
+          -re unroot`.                                                   
+      304 +  `store_id` (a clone's: `<store_id>-<clone id>`). It is rewri
+          +tten after every `xin build` and                              
+      305 +  `xin store gc` of the project, and removed when the project 
+          +has no stubs there any more, or by                            
+      306 +  `xin store unroot`.                                         
+      307 +- **`roots/<project id>.add`**: `oh_…` lines, the objects the 
+          +project glued since its root was                              
+      308 +  last rewritten. Glueing appends them *before* it makes the s
+          +tubs, so a process that dies                                  
+      309 +  before rewriting the root leaves no stub the store's GC may 
+          +take from under it (D-152);                                   
+      310 +  rewriting the root folds them in and removes the file. GC re
+          +ads both.                                                     
+      311 +- **`roots/<project id>.lock`**: an `flock` held exclusively w
+          +hile a root is glued to or                                    
+      312 +  rewritten (the rewrite reads the project's stubs under it), 
+          +shared while GC reads it.                                     
+      313  - **`tmp/<lease>/roots`**: `oh_…` and `/nix/store/…` lines, ap
+           pended by the lease's process
+      314    before it uses an object (commits, cache hits, build inputs,
+            glue, Nix imports). Then it waits
+      315    for a running GC, then it checks the object is there.
+  ⎿  Updated docs/design.md +16 -9
+      4216    after P's GC and refresh, S's GC leaves only what P's snaps
+            hots keep or the graph wants
+      4217    placed there, ephemeral jobs not (C-1); S is closure-comple
+            te. Witnesses show the runs reach
+      4218    the states that matter; planted mutants show the properties
+             catch them.
+      4219 -- **Bugs it found** (open: Q-24): (1) `refresh_root_in` reads
+           - the stubs, then replaces the root                           
+      4219 +- **Bugs it found** (fixed, below): (1) `refresh_root_in` rea
+           +ds the stubs, then replaces the root                         
+      4220    file: a refresh that read earlier (another build's, or `xin
+             store gc`'s after its lock) drops
+      4221    the stubs a build glued meanwhile, and S collects them once
+             that build is gone. (2) Only a
+      4222    finished version refreshes the roots: an interrupted build
+            (`done` returns before
+     ...
+      4224    snapshot has (K-1), inputs a later build finds in P through
+             those stubs (their `protect`
+      4225    goes to the project store, where it does nothing: K-2), and
+             what an output in P refers to
+      4226    (a hit in P checks the outputs, not their closure: K-3).
+      4227 -- **The fix, checked in the model** (switches `FIX_REFRESH_LO
+           -CK`, `FIX_ROOT_FIRST`): glueing adds                         
+      4228 -  the objects to the project's root before it makes the stubs
+           -, and a refresh reads the stubs and                          
+      4229 -  writes the root under one lock that glueing takes too. Both
+           - are needed. Not enough instead:                             
+      4230 -  refreshing on interrupt (a killed build doesn't), or protec
+           -ting in S what a build uses                                  
+      4231 -  through a stub (it may be gone already).                   
+      4227 +- **The fix, checked in the model** (switches `FIX_REFRESH_LO
+           +CK`, `FIX_ROOT_FIRST`; each off is a                         
+      4228 +  mutant the checker must catch): glueing adds the objects to
+           + the project's root before it makes                          
+      4229 +  the stubs, and a refresh reads the stubs and writes the roo
+           +t under one lock that glueing takes                          
+      4230 +  too. Both are needed. Not enough instead: refreshing on int
+           +errupt (a killed build doesn't), or                          
+      4231 +  protecting in S what a build uses through a stub (it may be
+           + gone already).                                              
+      4232 +- **Implemented** (`glue_rooted`, `refresh_root_in`, `project
+           +_roots` in                                                   
+      4233 +  `xin-store/src/shared.rs`; the test `glued_objects_are_root
+           +ed_before_any_refresh`): the lock is                         
+      4234 +  an `flock` on `roots/<project>.lock`, exclusive to change t
+           +he root, shared for GC to read it.                           
+      4235 +  Glueing appends to a journal, `roots/<project>.add` (fsynce
+           +d; a copy replaces it if another                             
+      4236 +  user of the project made it), so a build's many glues don't
+           + each rewrite the root; GC reads                             
+      4237 +  the root and its journal; a refresh writes the root and rem
+           +oves the journal; `xin store unroot`                         
+      4238 +  removes both. `replace_with_glue` (`makeitso --remove`) and
+           + `repoint_glue` (`xin store attach`)                         
+      4239 +  root first too. A shared store the project can't write gets
+           + no root, as before.                                         
+      4240 
+      4241  ## 9. Parked topics
+      4242  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+     ...
+      4345  - **Q-23. Where demanded bytes go** (D-146): decided, where t
+            heir producer is placed (D-43):
+      4346    the project store, or the job's `store`, for downloads and
+            remakes alike, so an attached
+      4347    store that GC emptied fills again. Implemented (D-146).
+      4340 -- **Q-24. Rooting placed results before they are glued** (D-1
+           -52): the model's fix (root first,                            
+      4341 -  refresh under a lock) is not implemented. Open: the lock (a
+           -n `flock` on the project's root                              
+      4342 -  file in the shared store), and how glueing adds to the root
+           - cheaply (once per batch).                                   
+      4348 +- ~~Q-24~~ Placed results are rooted before they are glued, a
+           +nd a root is refreshed under a lock                          
+      4349 +  glueing takes too (D-152).                                 
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated docs/roots.qnt +5 -4
+       6  //   quint run docs/roots.qnt --invariant=all_props --max-sampl
+          es=20000 --max-steps=40
+       7  //
+       8  // It follows the code, not the design: each action names what
+          it stands for. The `FIX_*`
+       9 -// switches model the fixes of the bugs it found (false: the co
+         -de as it is; D-152).                                           
+       9 +// switches model the fixes of the bugs it found (D-152): true,
+         + as the code is now; false, as it                              
+      10 +// was (tools/roots_check.py checks that each one off breaks a 
+         +property).                                                     
+      11  //
+      12  // Abstractions (each says what is left out, and why that is sa
+          fe for what is checked):
+      13  // - One project store P and one shared store S it attaches. A
+          job has one output, the same
+     ...
+      44    pure val PROCS: Set[str] = Set("A", "B", "G")
+      45    pure val MAX_SNAPS: int = 4
+      46 
+      46 -  // ----------------------------------------------------------
+         ------- fixes (false: the code as it is)                        
+      47 +  // ----------------------------------------------------------
+         +------ fixes (D-152; false: the code before)                   
+      48    // Both are needed (D-152). Not enough instead: an interrupte
+          d build refreshing too (a killed
+      49    // one doesn't), or a build protecting in S what it uses thro
+          ugh a stub (already gone).
+      50    // F-1: a refresh reads the stubs and replaces the root in on
+          e step, under a lock that glueing
+      51    // (F-2) takes too.
+      51 -  pure val FIX_REFRESH_LOCK: bool = false                      
+      52 +  pure val FIX_REFRESH_LOCK: bool = true                       
+      53    // F-2: glueing adds the objects to the project's root before
+           it makes the stubs, so the root
+      54    // covers every stub even if the process dies before refreshi
+          ng.
+      54 -  pure val FIX_ROOT_FIRST: bool = false                        
+      55 +  pure val FIX_ROOT_FIRST: bool = true                         
+      56 
+      57    // ----------------------------------------------------------
+          ------ types
+      58    type Phase =
+  ⎿  Updated tools/roots_check.py +29 -52
+       1  #!/usr/bin/env python3
+       2  """Check the roots model, docs/roots.qnt (D-42, D-43, D-115), w
+          ith `quint run`.
+       3 
+       4 -The model follows the code; its `FIX_*` switches model the fixe
+         -s of known bugs (false: the                                    
+       5 -code as it is). This checks:                                   
+       4 +The model follows the code; its `FIX_*` switches model the fixe
+         +s of the bugs it found (D-152),                                
+       5 +on as the code is now. This checks:                            
+       6 
+       7 -1. With every fix, the properties hold (`all_props`) over many 
+         -random runs.                                                   
+       8 -2. Each known bug is still there: with its fix off (the others 
+         -on), a run breaks a property.                                  
+       9 -   Once a bug is fixed in the code, its switch becomes true in 
+         -the model and its entry here                                   
+      10 -   moves to MUTANTS.                                           
+      11 -3. Each witness is reachable: the runs do get to the states tha
+         -t matter.                                                      
+      12 -4. Each mutant (a bug planted on purpose) is caught: the proper
+         -ties are strong enough to see it.                              
+       7 +1. The properties hold (`all_props`) over many random runs.    
+       8 +2. Each witness is reachable: the runs do get to the states tha
+         +t matter.                                                      
+       9 +3. Each mutant (a bug planted on purpose, among them each fix s
+         +witched off) is caught: the                                    
+      10 +   properties are strong enough to see it.                     
+      11 
+      12  Needs `quint` on PATH (the dev shell has it). Usage:
+      13      python3 tools/roots_check.py [--samples N] [--seed S]
+     ...
+      21 
+      22  MODEL = pathlib.Path(__file__).resolve().parent.parent / "docs"
+           / "roots.qnt"
+      23 
+      26 -FIXES = ["FIX_REFRESH_LOCK", "FIX_ROOT_FIRST"]                 
+      27 -                                                               
+      28 -# fix -> the bug it fixes (D-152)                              
+      29 -KNOWN_BUGS = {                                                 
+      30 -    "FIX_REFRESH_LOCK": "a refresh replaces the root with stubs
+         - it read before another "                                      
+      31 -    "process glued more: S collects them once that process is g
+         -one",                                                          
+      32 -    "FIX_ROOT_FIRST": "stubs of an interrupted or killed build 
+         -are in no root: S collects "                                   
+      33 -    "what its snapshot has, or what a later build uses or refer
+         -s to",                                                         
+      34 -}                                                              
+      35 -                                                               
+      24  WITNESSES = ["overlap", "ephemeral_collected", "placed_kept", "
+          wanted_copy", "glued_onto_known"]
+      25 
+      38 -# name -> (what the bug is, [(old, new)] replacements in the mo
+         -del, with every fix on).                                       
+      26 +# name -> (what the bug is, [(old, new)] replacements in the mo
+         +del).                                                          
+      27  # Not here: S's GC ignoring temp roots. With FIX_ROOT_FIRST glu
+          eing roots what it glues in the
+      28  # same step, so in the model temp roots decide nothing; in the 
+          code they cover the time between
+     … +75 lines (ctrl+o to expand)
+
+● Running the checker, the full test suite and clippy:
+
+● Bash((python3 tools/roots_check.py >
+      /tmp/claude/claude-1001/s/695250307850/scratchpad/check.out 2>&1; echo
+      "exit $?" >> /tmp/claude/claude-1001/s/695250307850/scrat…)
+  ⎿          PASS [  25.890s] (365/365) xin-graph::sim fuzz_small_worlds
+     ────────────
+          Summary [  29.002s] 365 tests run: 365 passed, 2 skipped
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      49  {"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2444,"n
+          ew":null,"old":null}
+      50  {"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2895,"n
+          ew":null,"old":null}
+      51  {"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3077,"n
+          ew":null,"old":null}
+      52 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2785,"n
+         +ew":null,"old":null}                                           
+      53 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3030,"n
+         +ew":null,"old":null}                                           
+      54 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3117,"n
+         +ew":null,"old":null}                                           
+      55 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3152,"n
+         +ew":null,"old":null}                                           
+      56 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2465,"n
+         +ew":null,"old":null}                                           
+      57 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2623,"n
+         +ew":null,"old":null}                                           
+      58 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2959,"n
+         +ew":null,"old":null}                                           
+      59 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3182,"n
+         +ew":null,"old":null}                                           
+      60 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3214,"n
+         +ew":null,"old":null}                                           
+      61 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2444,"n
+         +ew":null,"old":null}                                           
+      62 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2895,"n
+         +ew":null,"old":null}                                           
+      63 +{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3077,"n
+         +ew":null,"old":null}                                           
+
+● Everything passes: 365 tests, the checker, and clippy with no warnings.
+  Committing:
+
+● Bash(cd /project && jj st 2>/dev/null | grep -v "^Working\|^Parent"; jj
+      restore xin/xin-graph/src/.format.rs.pending-snap 2>/dev/null; jj commit
+      -m "Placed results a…)
+  ⎿  M docs/content/reference/store-layout.md
+     M docs/design.md
+     M docs/roots.qnt
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -24
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3030,"n
+         -ew":null,"old":null}                                           
+      41 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2785,"n
+         -ew":null,"old":null}                                           
+      42 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3117,"n
+         -ew":null,"old":null}                                           
+      43 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3152,"n
+         -ew":null,"old":null}                                           
+      44 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2623,"n
+         -ew":null,"old":null}                                           
+      45 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2465,"n
+         -ew":null,"old":null}                                           
+      46 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2959,"n
+         -ew":null,"old":null}                                           
+      47 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3182,"n
+         -ew":null,"old":null}                                           
+      48 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3214,"n
+         -ew":null,"old":null}                                           
+      49 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2444,"n
+         -ew":null,"old":null}                                           
+      50 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":2895,"n
+         -ew":null,"old":null}                                           
+      51 -{"run_id":"b86ab78b-f499-450b-a6db-b139f11e05fa","line":3077,"n
+         -ew":null,"old":null}                                           
+      52 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2785,"n
+         -ew":null,"old":null}                                           
+      53 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3030,"n
+         -ew":null,"old":null}                                           
+      54 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3117,"n
+         -ew":null,"old":null}                                           
+      55 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3152,"n
+         -ew":null,"old":null}                                           
+      56 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2465,"n
+         -ew":null,"old":null}                                           
+      57 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2623,"n
+         -ew":null,"old":null}                                           
+      58 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2959,"n
+         -ew":null,"old":null}                                           
+      59 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3182,"n
+         -ew":null,"old":null}                                           
+      60 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3214,"n
+         -ew":null,"old":null}                                           
+      61 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2444,"n
+         -ew":null,"old":null}                                           
+      62 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":2895,"n
+         -ew":null,"old":null}                                           
+      63 -{"run_id":"5aa85dac-40eb-4b36-9cee-c5418fe7b54c","line":3077,"n
+         -ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both bugs are fixed and committed with jj. All 365 tests pass, clippy gives no
+  warnings, and the model checker passes with the fixes on.
+
+  What changed (all in xin-store/src/shared.rs):
+  - Rooted before glued: before the project store makes stubs into a shared
+    store, it now adds those objects to its root there. They go into a journal,
+    roots/<project>.add, which is cheap to append to. So a build that's killed
+    or interrupted before refreshing leaves nothing the shared store's GC may
+    take. This also applies when makeitso --remove and xin store attach create
+    stubs.
+  - A lock on each project root: there's now a lock file per project root,
+    roots/<project>.lock. Glueing and refreshing take it exclusively; GC takes
+    it shared while reading the root and journal. A refresh reads the stubs
+    while holding it, writes the root, and removes the journal. So it can no
+    longer overwrite stubs another build glued after it read. xin store unroot
+    removes the root and the journal.
+
+  Tests: the new store test, glued_objects_are_rooted_before_any_refresh,
+  simulates a build that dies right after glueing, with no refresh. It checks
+  that the shared store's GC keeps those objects, that a refresh folds the
+  journal into the root, and that unrooting releases everything. I checked that
+  it fails with the rooting disabled. There's no CLI test with a real Ctrl-C,
+  because the timing would make it flaky.
+
+  One existing test, a_commit_replaces_a_glue_stub, depended on the old
+  behaviour: glued objects disappearing from the shared store without anyone
+  unrooting the project. It now calls remove_project_root first.
+
+  The model: both fixes are now on in docs/roots.qnt. tools/roots_check.py now
+  treats switching either one off as a mutant, and it catches both. D-152 and
+  the store-layout reference describe the new files, and Q-24 is closed.
+
+  Trade-offs to know about:
+  - A shared store the project can't write to still gets no root, as before.
+  - If another user of the same project created the journal, it isn't writable
+    for you, so it's replaced by a copy instead of appended to. That's slower
+    but correct.
+  - A root that only exists as a journal is still honoured by GC. Normally
+    glueing writes the root file first, so this shouldn't happen.
+
+✻ Cogitated for 4m 56s · done 1:15 PM

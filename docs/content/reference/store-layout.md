@@ -34,6 +34,8 @@ design doc or the code, those win.
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
 ├── roots/tmp/<rand>                     leases of processes that have the store open
 ├── roots/<project id>.json              roots of the projects that use this store (D-42)
+├── roots/<project id>.add               objects glued since that root was refreshed (D-152)
+├── roots/<project id>.lock              flock: changing (exclusive) or reading (shared) a root
 ├── gc.lock                              exists while `xin store gc` runs (D-41)
 │
 ├── s/<sh>/<hex>.json                     snapshots: one per `xin build` / watched version (D-38, D-53)
@@ -299,8 +301,15 @@ of its Nix closure. A shared store never holds stubs itself.
 
 - **`roots/<project id>.json`** in the shared store: `{v, project, path, host, uid, updated,
   objects}`, the project store's stubs into this store. The project id is the project store's
-  `store_id`. It is rewritten after every `xin build` and `xin store gc` of the project, and removed
-  when the project has no stubs there any more, or by `xin store unroot`.
+  `store_id` (a clone's: `<store_id>-<clone id>`). It is rewritten after every `xin build` and
+  `xin store gc` of the project, and removed when the project has no stubs there any more, or by
+  `xin store unroot`.
+- **`roots/<project id>.add`**: `oh_…` lines, the objects the project glued since its root was
+  last rewritten. Glueing appends them *before* it makes the stubs, so a process that dies
+  before rewriting the root leaves no stub the store's GC may take from under it (D-152);
+  rewriting the root folds them in and removes the file. GC reads both.
+- **`roots/<project id>.lock`**: an `flock` held exclusively while a root is glued to or
+  rewritten (the rewrite reads the project's stubs under it), shared while GC reads it.
 - **`tmp/<lease>/roots`**: `oh_…` and `/nix/store/…` lines, appended by the lease's process
   before it uses an object (commits, cache hits, build inputs, glue, Nix imports). Then it waits
   for a running GC, then it checks the object is there.

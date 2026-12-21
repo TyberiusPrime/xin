@@ -24,6 +24,12 @@ use crate::store::{Result, Store, StoreError, V1, hostname, unix_now};
 /// Temp roots, in a lease's directory `tmp/<lease>/`.
 const TEMP_ROOTS: &str = "roots";
 
+/// A project's root in a shared store is `roots/<project>.json`, plus the objects glued since
+/// it was last refreshed, `roots/<project>.add` (one per line), both under an `flock` on
+/// `roots/<project>.lock`: exclusive to change them, shared to read them (D-152).
+const ROOT_JOURNAL: &str = "add";
+const ROOT_LOCK: &str = "lock";
+
 /// A store a project uses besides its own, as the graph's `stores` declares it (D-42).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
@@ -170,7 +176,53 @@ impl Store {
         self.root().join("roots").join(format!("{project}.json"))
     }
 
-    /// The project roots registered in this store, by project id.
+    fn project_root_file(&self, project: &str, ext: &str) -> PathBuf {
+        self.root().join("roots").join(format!("{project}.{ext}"))
+    }
+
+    /// Lock a project's root here (D-152): exclusive to change it, shared to read it. The
+    /// kernel releases the lock if the process dies. Read-only is enough to lock, so a lock
+    /// file another user made serves too.
+    fn lock_project_root(&self, project: &str, exclusive: bool) -> Result<fs::File> {
+        check_project_id(project)?;
+        let path = self.project_root_file(project, ROOT_LOCK);
+        let f = match fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.ensure_dirs(&self.root().join("roots"))?;
+                fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .mode(self.header().read.file_mode())
+                    .open(&path)
+                    .pass()?
+            }
+            Err(e) => return Err(passed(e)),
+        };
+        let op = if exclusive {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        crate::store::flock(&f, &path, op).pass()?;
+        Ok(f)
+    }
+
+    /// The objects glued since the project's root was last refreshed (its journal).
+    fn root_journal(&self, project: &str) -> Result<BTreeSet<Oh>> {
+        let data = match fs::read(self.project_root_file(project, ROOT_JOURNAL)) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(e) => return Err(passed(e)),
+        };
+        Ok(data
+            .split(|b| *b == b'\n')
+            .filter_map(|l| Oh::parse(&String::from_utf8_lossy(l)).ok())
+            .collect())
+    }
+
+    /// The project roots registered in this store, by project id: each one's file and the
+    /// objects glued since (D-152).
     pub fn project_roots(&self) -> Result<Vec<ProjectRoot>> {
         let mut out = Vec::new();
         let it = match fs::read_dir(self.root().join("roots")) {
@@ -178,37 +230,139 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
             Err(e) => return Err(passed(e)),
         };
+        let mut ids = BTreeSet::new();
         for e in it {
             let e = e.pass()?;
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !name.ends_with(".json") || !e.file_type().pass()?.is_file()
-            {
+            if name.starts_with('.') || !e.file_type().pass()?.is_file() {
                 continue;
             }
-            out.push(ProjectRoot::read(&e.path())?);
+            let id = name
+                .strip_suffix(".json")
+                .or_else(|| name.strip_suffix(&format!(".{ROOT_JOURNAL}")));
+            if let Some(id) = id.filter(|id| check_project_id(id).is_ok()) {
+                ids.insert(id.to_owned());
+            }
         }
-        out.sort_by(|a, b| a.project.cmp(&b.project));
+        for id in ids {
+            // Read under the lock; a reader who can't make the lock file reads without it
+            // (no process of that project has glued anything since it was made).
+            let _lock = match self.lock_project_root(&id, false) {
+                Ok(l) => Some(l),
+                Err(e)
+                    if crate::report::io_kind(&e) == Some(io::ErrorKind::PermissionDenied)
+                        || matches!(e.current_context(), StoreError::ReadOnly) =>
+                {
+                    None
+                }
+                Err(e) => return Err(e),
+            };
+            let journal = self.root_journal(&id)?;
+            let mut root = match ProjectRoot::read(&self.project_root_path(&id)) {
+                Ok(r) => r,
+                Err(e) if crate::report::io_kind(&e) == Some(io::ErrorKind::NotFound) => {
+                    if journal.is_empty() {
+                        continue;
+                    }
+                    // Glued before the root file was written (it is written first): honoured.
+                    ProjectRoot {
+                        project: id.clone(),
+                        path: Vec::new(),
+                        host: String::new(),
+                        uid: -1,
+                        updated: 0,
+                        objects: BTreeSet::new(),
+                    }
+                }
+                Err(e) => return Err(e),
+            };
+            root.objects.extend(journal);
+            out.push(root);
+        }
         Ok(out)
     }
 
-    /// Write (replace) a project's root. Needs a lease.
+    /// Write (replace) a project's root, and drop its journal: the root says it all now.
+    /// Needs a lease.
     pub fn set_project_root(&self, root: &ProjectRoot) -> Result<()> {
-        check_project_id(&root.project)?;
+        let _lock = self.lock_project_root(&root.project, true)?;
+        self.write_project_root(root)
+    }
+
+    /// [`Store::set_project_root`], the root's lock held.
+    fn write_project_root(&self, root: &ProjectRoot) -> Result<()> {
         let bytes = to_value(&V1 { v: 1, rec: root }).pass()?.pretty();
         self.put_replace(
             &self.project_root_path(&root.project),
             &bytes,
             self.file_opts(),
-        )
+        )?;
+        remove_if_there(&self.project_root_file(&root.project, ROOT_JOURNAL))
     }
 
     /// Remove a project's root (`xin store unroot`, `xin store detach`). Its objects
     /// become collectable. Returns whether there was one.
     pub fn remove_project_root(&self, project: &str) -> Result<bool> {
-        check_project_id(project)?;
+        let _lock = self.lock_project_root(project, true)?;
+        self.drop_project_root(project)
+    }
+
+    /// [`Store::remove_project_root`], the root's lock held.
+    fn drop_project_root(&self, project: &str) -> Result<bool> {
+        let had_journal = self.project_root_file(project, ROOT_JOURNAL).exists();
+        remove_if_there(&self.project_root_file(project, ROOT_JOURNAL))?;
         match fs::remove_file(self.project_root_path(project)) {
             Ok(()) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(had_journal),
+            Err(e) => Err(passed(e)),
+        }
+    }
+
+    /// Add `objects` to the root of the project store `project` here, before stubs to them
+    /// are made (D-152): whatever happens to that process, its stubs are rooted. The caller
+    /// holds the root's lock. Appended to the root's journal; the next refresh folds it in.
+    fn add_to_project_root(&self, project: &Store, objects: &[Oh]) -> Result<()> {
+        let id = project.root_id();
+        let file = self.project_root_path(&id);
+        if !file.exists() {
+            // A root file first: GC reports a project's roots by it (path, host, user).
+            let hint = project.root().parent().and_then(Path::parent);
+            self.write_project_root(&ProjectRoot {
+                project: id.clone(),
+                path: hint
+                    .unwrap_or(project.root())
+                    .as_os_str()
+                    .as_bytes()
+                    .to_vec(),
+                host: hostname(),
+                uid: i64::from(unsafe { libc::getuid() }),
+                updated: unix_now(),
+                objects: BTreeSet::new(),
+            })?;
+        }
+        let mut lines = Vec::new();
+        for oh in objects {
+            lines.extend_from_slice(oh.to_string().as_bytes());
+            lines.push(b'\n');
+        }
+        let journal = self.project_root_file(&id, ROOT_JOURNAL);
+        let opened = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(self.header().read.file_mode() | 0o200)
+            .open(&journal);
+        match opened {
+            Ok(mut f) => {
+                f.write_all(&lines).pass()?;
+                f.sync_data().pass()
+            }
+            // Another user of the project made it: replace it with a copy of ours.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                let mut all = fs::read(&journal).pass()?;
+                all.extend_from_slice(&lines);
+                let opts = Opts::mode(self.header().read.file_mode() | 0o200);
+                self.put_replace(&journal, &all, opts)
+            }
             Err(e) => Err(passed(e)),
         }
     }
@@ -311,11 +465,12 @@ impl Store {
             for oh in &closure {
                 nix.extend(shared.nix_refs(oh)?);
             }
-            for oh in &closure {
-                if seen.insert(*oh) && !self.has_object(oh) && !self.is_glue(oh) {
-                    self.add_glue(oh, shared)?;
-                }
-            }
+            let stubs: Vec<Oh> = closure
+                .iter()
+                .filter(|oh| seen.insert(**oh) && !self.has_object(oh))
+                .copied()
+                .collect();
+            self.glue_rooted(shared, &stubs)?;
             for p in shared.nix_closure(nix)? {
                 let Some(rec) = shared.nix_import(&p)? else {
                     continue;
@@ -332,6 +487,36 @@ impl Store {
             }
         }
         Ok(true)
+    }
+
+    /// This project store's id as a root in a shared store. A clone registers on its own
+    /// (D-68), so it doesn't replace the project's root.
+    fn root_id(&self) -> String {
+        match self.worktree() {
+            Some(wt) => format!("{}-{wt}", self.header().store_id),
+            None => self.header().store_id.clone(),
+        }
+    }
+
+    /// Stubs into `shared` for `ohs` (committed there, and protected), each rooted there
+    /// before it is made, under the root's lock (D-152). An existing stub is rooted again: it
+    /// may be one a process left without refreshing the root. A shared store we can't write
+    /// to gets no root, as [`Store::refresh_root_in`] skips it.
+    fn glue_rooted(&self, shared: &Store, ohs: &[Oh]) -> Result<()> {
+        if ohs.is_empty() {
+            return Ok(());
+        }
+        let _lock = if shared.writable() {
+            let lock = shared.lock_project_root(&self.root_id(), true)?;
+            shared.add_to_project_root(self, ohs)?;
+            Some(lock)
+        } else {
+            None
+        };
+        for oh in ohs.iter().filter(|oh| !self.is_glue(oh)) {
+            self.add_glue(oh, shared)?;
+        }
+        Ok(())
     }
 
     /// Look `ih` up in the attached stores, in order (D-12, D-42), after a miss in this
@@ -449,6 +634,14 @@ impl Store {
             return Ok(false);
         }
         let link = self.object_path(oh);
+        // Rooted there first (D-152).
+        let _lock = if other.writable() {
+            let lock = other.lock_project_root(&self.root_id(), true)?;
+            other.add_to_project_root(self, &[*oh])?;
+            Some(lock)
+        } else {
+            None
+        };
         // A real object: manifest first, then the object to the trash (§6.2), then the stub
         // in its place.
         let replaces_object = !self.is_glue(oh);
@@ -531,6 +724,14 @@ impl Store {
             if !other.has_object(&oh) {
                 continue;
             }
+            // Rooted there first (D-152).
+            let _lock = if other.writable() {
+                let lock = other.lock_project_root(&self.root_id(), true)?;
+                other.add_to_project_root(self, &[oh])?;
+                Some(lock)
+            } else {
+                None
+            };
             let link = self.object_path(&oh);
             let target = fs::canonicalize(other.object_path(&oh)).pass()?;
             let content = Content::Symlink(&target);
@@ -545,25 +746,25 @@ impl Store {
     /// `wanted`, what the project wants kept there although it has its own copy (outputs
     /// of jobs placed there, D-43), as far as `shared` has them (D-42). With nothing to
     /// root, the root is removed. Returns the number of objects rooted.
+    ///
+    /// The stubs are read under the root's lock, which glueing takes too (D-152): a refresh
+    /// that read them earlier can't replace a root another process has added to since.
     pub fn refresh_root_in(
         &self,
         shared: &Store,
         project_root: &Path,
         wanted: &BTreeSet<Oh>,
     ) -> Result<usize> {
+        let project = self.root_id();
+        let _lock = shared.lock_project_root(&project, true)?;
         let mut objects = self.stubs_into(shared)?;
         objects.extend(wanted.iter().filter(|oh| shared.has_object(oh)));
-        // A clone registers on its own (D-68), so it doesn't replace the project's root.
-        let project = match self.worktree() {
-            Some(wt) => format!("{}-{wt}", self.header().store_id),
-            None => self.header().store_id.clone(),
-        };
         if objects.is_empty() {
-            shared.remove_project_root(&project)?;
+            shared.drop_project_root(&project)?;
             return Ok(0);
         }
         let n = objects.len();
-        shared.set_project_root(&ProjectRoot {
+        shared.write_project_root(&ProjectRoot {
             project,
             path: project_root.as_os_str().as_bytes().to_vec(),
             host: hostname(),
@@ -572,5 +773,14 @@ impl Store {
             objects,
         })?;
         Ok(n)
+    }
+}
+
+/// Remove a file that may not be there.
+fn remove_if_there(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(passed(e)),
     }
 }

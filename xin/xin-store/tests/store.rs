@@ -1416,6 +1416,70 @@ fn shared_store_gc_honours_project_and_temp_roots() {
     assert!(!shared.has_object(&used) && !shared.has_object(&dep));
 }
 
+/// D-152: glueing roots the objects in the shared store before it makes the stubs, so a
+/// process that dies before refreshing the root (killed, interrupted) leaves nothing a GC there
+/// may take from under the project's stubs. A refresh folds what was glued into the root.
+#[test]
+fn glued_objects_are_rooted_before_any_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let dep = commit_with_refs(&shared, "dep", &[]);
+    let used = commit_with_refs(&shared, "used", &[dep]);
+    let unused = commit_with_refs(&shared, "unused", &[]);
+    let proj = tmp.path().join("proj/.xin/store");
+    let project = Store::init(&proj, InitOptions::default()).unwrap();
+    let id = project.header().store_id.clone();
+
+    // A build glues `used` through its own handle on the shared store, then dies: its temp
+    // roots go with its lease, and it never refreshed the root.
+    let theirs = Store::open(shared.root(), None).unwrap();
+    assert!(project.glue_closure(&theirs, &[used]).unwrap());
+    drop(theirs);
+    drop(project);
+    let journal = shared.root().join(format!("roots/{id}.add"));
+    assert!(journal.exists());
+    let roots = shared.project_roots().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].objects, [used, dep].into());
+
+    let r = shared.gc(&GcOptions::default()).unwrap();
+    assert_eq!(
+        r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
+        vec![unused]
+    );
+    let project = Store::open(&proj, None).unwrap();
+    assert!(project.available(&used) && project.available(&dep));
+
+    // A refresh writes the stubs into the root and drops the journal.
+    assert_eq!(
+        project
+            .refresh_root_in(&shared, Path::new("/somewhere/proj"), &Default::default())
+            .unwrap(),
+        2
+    );
+    assert!(!journal.exists());
+    let roots = shared.project_roots().unwrap();
+    assert_eq!(roots[0].objects, [used, dep].into());
+    assert_eq!(roots[0].path, b"/somewhere/proj");
+
+    // Glued again after that refresh: rooted again, by the journal.
+    let other = commit_with_refs(&shared, "other", &[]);
+    assert!(project.glue_closure(&shared, &[other]).unwrap());
+    assert_eq!(
+        shared.project_roots().unwrap()[0].objects,
+        [used, dep, other].into()
+    );
+
+    // Unrooting removes the journal too: everything may go.
+    assert!(shared.remove_project_root(&id).unwrap());
+    assert!(!journal.exists() && shared.project_roots().unwrap().is_empty());
+    drop(project);
+    shared.gc(&GcOptions::default()).unwrap();
+    for oh in [used, dep, other] {
+        assert!(!shared.has_object(&oh));
+    }
+}
+
 #[test]
 fn glue_of_a_collected_object_fails_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1510,8 +1574,10 @@ fn a_commit_replaces_a_glue_stub() {
     fs::write(st.payload(), "single file").unwrap();
     let file = shared.commit(&st, &ScanSpec::default()).unwrap().oh;
     assert!(project.glue_closure(&shared, &[dir, file]).unwrap());
-    // The shared copies go away; the project's stubs dangle.
+    // The project is unrooted, so the shared copies go away; its stubs dangle.
+    let id = project.header().store_id.clone();
     drop(project);
+    assert!(shared.remove_project_root(&id).unwrap());
     shared.gc(&GcOptions::default()).unwrap();
     let project = Store::open(&tmp.path().join("proj/.xin/store"), None).unwrap();
     assert!(project.is_glue(&dir) && !project.available(&dir));
