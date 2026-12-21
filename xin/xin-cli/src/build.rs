@@ -247,15 +247,16 @@ impl<'a> Rounds<'a> {
     }
 
     /// After the program failed: what its builds ran in this run, which no snapshot will have
-    /// (D-145), each with its ih and the command that shows its log (D-153). `None` if nothing ran.
-    pub(crate) fn ran_summary(&self) -> Option<String> {
+    /// (D-145), each with the command that shows its log by ih (D-153). A note to the program's
+    /// error (stderr), after its traceback. `None` if nothing ran.
+    pub(crate) fn ran_note(&self) -> Option<String> {
         let built = guard(&self.built);
         let ran: Vec<(&str, &str, &Ih)> = built
             .nodes
             .iter()
             .filter_map(|(id, st)| match st {
                 Status::Built { ih, .. } => Some((id.as_str(), "built", ih)),
-                Status::Failed { ih: Some(ih), .. } => Some((id.as_str(), "FAILED", ih)),
+                Status::Failed { ih: Some(ih), .. } => Some((id.as_str(), "failed", ih)),
                 _ => None,
             })
             .collect();
@@ -263,16 +264,15 @@ impl<'a> Rounds<'a> {
             return None;
         }
         let width = ran.iter().map(|(id, ..)| id.len()).max().unwrap_or(0);
-        let mut out = style::header(
-            "--- the graph program failed: no snapshot has what its reads ran; their ih finds them",
+        let mut out = format!(
+            "{} no snapshot has what its reads ran: by job id, `xin job log` finds an older run",
+            style::note()
         );
         for (id, state, ih) in ran {
-            let at = format!("ih_{}", short(ih));
-            out.push('\n');
-            out += &style::status(&status(
-                state,
-                &format!("{id:<width$}  ({at})  \"xin job log {at}\""),
-            ));
+            out += &format!(
+                "\n  {id:<width$}  {state:<6}  \"xin job log ih_{}\"",
+                short(ih)
+            );
         }
         Some(out)
     }

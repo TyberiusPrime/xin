@@ -257,6 +257,11 @@ pub fn warning() -> String {
     paint(Stream::Err, WARN, "warning:")
 }
 
+/// `note:` (stderr): more about the error above it, as Python's notes follow an exception.
+pub fn note() -> String {
+    paint(Stream::Err, CYAN, "note:")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

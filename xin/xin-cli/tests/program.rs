@@ -2117,7 +2117,7 @@ async def main() -> None:
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     // Nothing failed: no list of what the reads ran.
-    assert!(!out.contains("the graph program failed"), "{out}");
+    assert!(!out.contains("what its reads ran"), "{out}");
     // A job that builds but gives what makes the program fail: its line and the list name its
     // run by ih.
     program("echo other; echo 2 > out.txt");
@@ -2129,11 +2129,14 @@ async def main() -> None:
     );
     let line = &out[out.find("built     a (ih_").expect(&out)..];
     let ih = &line["built     a (".len()..][..15];
+    // The note goes under the traceback, on stderr.
+    let err = String::from_utf8_lossy(&o.stderr);
+    let note = &err[err.find("ValueError: not what b needs").expect(&err)..];
     assert!(
-        out.contains(&format!(
-            "--- the graph program failed: no snapshot has what its reads ran; their ih finds them\nbuilt     a  ({ih})  \"xin job log {ih}\"\n"
+        note.contains(&format!(
+            "\nnote: no snapshot has what its reads ran: by job id, `xin job log` finds an older run\n  a  built   \"xin job log {ih}\"\n"
         )),
-        "{out}"
+        "{err}"
     );
     let o = xin(&dir, &["job", "log", ih, "--stdout"]);
     assert_eq!(
@@ -2150,7 +2153,7 @@ async def main() -> None:
     let ih = &failed["FAILED    a (".len()..][..15];
     assert!(
         failed.contains(&format!("\"xin job log {ih} --stdout\""))
-            && out.contains(&format!("FAILED    a  ({ih})  \"xin job log {ih}\"\n")),
+            && out.contains(&format!("\n  a  failed  \"xin job log {ih}\"\n")),
         "{out}"
     );
     // The run that failed, not the one the snapshot has.

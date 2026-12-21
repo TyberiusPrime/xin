@@ -300,6 +300,16 @@ pub(crate) fn run_program_loaded(
     let r = std::env::current_exe()
         .pass()
         .and_then(|exe| xin_py::evaluate(program, &exe, &mut host, &ReadBuilds(&builds)));
+    // What its reads ran is in no snapshot (D-145): say how to find it (D-153), under the
+    // traceback. Not when it was stopped (Ctrl-C, a save under `xin watch`): it didn't fail.
+    let stopped =
+        crate::interrupt::interrupted() || builds.stopper.as_ref().is_some_and(|s| s.asked());
+    if r.is_err()
+        && !stopped
+        && let Some(note) = rounds.and_then(build::Rounds::ran_note)
+    {
+        eprintln!("{note}");
+    }
     if let Some(waited) = host.waited {
         println!(
             "{}",
@@ -309,16 +319,6 @@ pub(crate) fn run_program_loaded(
                 start.elapsed().as_secs_f64()
             ))
         );
-    }
-    // What its reads ran is in no snapshot (D-145): say how to find it (D-153). Not when it
-    // was stopped (Ctrl-C, a save under `xin watch`): it didn't fail.
-    let stopped =
-        crate::interrupt::interrupted() || builds.stopper.as_ref().is_some_and(|s| s.asked());
-    if r.is_err()
-        && !stopped
-        && let Some(summary) = rounds.and_then(build::Rounds::ran_summary)
-    {
-        println!("{summary}");
     }
     let mut loaded = host.loaded;
     if loaded.is_empty() {

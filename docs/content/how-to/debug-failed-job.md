@@ -31,11 +31,12 @@ earlier run; `xin job log`, `show` and `enter` take the ih (or any prefix of 4 o
 digits) and find this one.
 
 When the program itself fails after its reads ran jobs (a job built fine, but what it gave
-broke the program), the build lists those runs with their ih:
+broke the program), a note under the traceback lists those runs with their ih:
 
 ```text
---- the graph program failed: no snapshot has what its reads ran; their ih finds them
-built     assembly  (ih_c40a5fa76788)  "xin job log ih_c40a5fa76788"
+ValueError: not a valid id: 'GRCh38\n'
+note: no snapshot has what its reads ran: by job id, `xin job log` finds an older run
+  assembly  built   "xin job log ih_c40a5fa76788"
 ```
 
 ## Read the log
