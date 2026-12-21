@@ -202,8 +202,8 @@ impl Run {
 
 /// Take a new version while `old` runs (D-53). A node is kept if the old version evaluated a
 /// node of that job id with the same recipe, its dependencies are kept and its source didn't
-/// change: then a finished, successful status carries over (unless the new version wants the
-/// bytes of a job's outputs and they aren't here, D-146), and a running task finishes into
+/// change: then a finished, successful status carries over (unless a job's outputs aren't
+/// here any more: it is looked up again, D-146, D-151), and a running task finishes into
 /// the new version. Other running builds are cancelled; returned: the job ids.
 pub(super) fn supersede(
     store: &Store,
@@ -246,10 +246,13 @@ pub(super) fn supersede(
         if !kept.contains(id.as_str()) {
             continue;
         }
+        // Bytes gone since (GC, an ephemeral job's outputs removed, D-151): looked up again,
+        // so a job that needs them finds what makes them again (D-115, D-146), lazy or not.
         let bytes_missing = |s: &Status| match s {
-            Status::Cached { outputs, .. } | Status::Built { outputs, .. } => {
-                !new.lazy.contains(id) && !outputs.values().all(|oh| store.available(oh))
-            }
+            Status::Cached { outputs, .. }
+            | Status::Built { outputs, .. }
+            | Status::Placed { outputs, .. } => !outputs.values().all(|oh| store.available(oh)),
+            Status::Fetched { oh, .. } => !store.available(oh),
             _ => false,
         };
         if let Some(s) = old

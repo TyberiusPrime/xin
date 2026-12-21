@@ -156,7 +156,7 @@ fn base(dir: &std::path::Path) {
         bin.join("busybox"),
     )
     .unwrap();
-    for a in ["sh", "echo", "sleep"] {
+    for a in ["sh", "echo", "sleep", "cat"] {
         fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
     }
 }
@@ -336,4 +336,51 @@ async def main():
     w.until("--- IFD: building slow", 10);
     fs::write(dir.join("b.txt"), "b1").unwrap();
     w.until_result(&dir.join("results/seen/seen"), "b1", 60);
+}
+
+/// D-151 under `xin watch`: each version removes an ephemeral download once what uses it is
+/// done, and the next version that needs it downloads it again rather than carrying over a
+/// path that is gone.
+#[test]
+fn ephemeral_outputs_go_after_each_version() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    fs::write(dir.join("big.txt"), "data\n").unwrap();
+    let url = format!("file://{}", dir.join("big.txt").display());
+    let graph = |script: &str| {
+        fs::write(
+            dir.join("xin.json"),
+            format!(
+                r#"{{"xin": 1, "nodes": {{
+"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+"dl": {{"kind": "fetch", "drv": {{"url": "{url}"}}, "meta": {{"ephemeral": true}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "dl"}}, "script": "{script}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    graph("cat $in_r > f");
+    let mut w = Watching::start(dir);
+    let line = w.until("removed the outputs of ephemeral", 60);
+    assert!(line.contains(" dl ("), "{line}");
+    w.until("watching for changes", 10);
+    assert_eq!(
+        fs::read_to_string(dir.join("results/top/f")).unwrap(),
+        "data\n"
+    );
+
+    graph("cat $in_r $in_r > f");
+    w.until("new version", 10);
+    let line = w.until("fetched   dl ", 60);
+    assert!(line.contains("(downloaded"), "{line}");
+    w.until("removed the outputs of ephemeral", 60);
+    w.until("watching for changes", 10);
+    assert_eq!(
+        fs::read_to_string(dir.join("results/top/f")).unwrap(),
+        "data\ndata\n"
+    );
 }

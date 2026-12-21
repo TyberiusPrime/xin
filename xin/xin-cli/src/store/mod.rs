@@ -3,7 +3,7 @@
 //! check where results are (`locations.rs`), archive Nix paths (`nix.rs`).
 
 mod forget;
-mod gc;
+pub(crate) mod gc;
 pub(crate) mod locations;
 mod nix;
 mod prune;

@@ -3,6 +3,7 @@
 //! themselves (`prune.rs`), with `--failed` the kept failed attempts. And the retention rules
 //! (D-116) these share.
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::ArgGroup;
@@ -99,6 +100,36 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// What the result links keep alive (D-55): those of the project at `project` and of its
+/// clones (D-68). `warn` hears of a clone whose links can't be read.
+pub(crate) fn result_link_roots(
+    s: &Store,
+    project: Option<&Path>,
+    warn: &mut dyn FnMut(String),
+) -> Res<Vec<Oh>> {
+    let mut roots = Vec::new();
+    if let Some(root) = project {
+        roots.extend(xin_graph::results::linked_objects(root).pass()?);
+    }
+    for wt in s.worktrees().pass()? {
+        let here = wt.root.as_ref().filter(|r| {
+            fs::read_to_string(r.join(".xin").join(xin_store::history::WORKTREE_FILE))
+                .is_ok_and(|id| id.trim() == wt.id)
+        });
+        match here {
+            Some(root) => roots.extend(xin_graph::results::linked_objects(root).pass()?),
+            None => warn(format!(
+                "clone {} ({}) is gone: its HEAD and history are kept, its result links can't be read",
+                wt.id,
+                wt.root
+                    .as_deref()
+                    .map_or("no path recorded".into(), |p| p.display().to_string())
+            )),
+        }
+    }
+    Ok(roots)
+}
+
 /// The objects part of `xin store gc`.
 fn collect(
     cx: &Ctx,
@@ -109,31 +140,11 @@ fn collect(
     retention: &xin_store::Retention,
 ) -> Res<()> {
     let all = matches!(snapshots, Snapshots::All);
-    // Every working directory's result links (D-55): the project's and its clones' (D-68).
-    let mut extra_roots = Vec::new();
-    match xin_graph::results::project_root(&fs::canonicalize(&cx.store_path).pass()?) {
-        Some(root) => extra_roots.extend(xin_graph::results::linked_objects(&root).pass()?),
-        None if s.header().shared => {}
-        None => eprintln!(
-            "xin: not a project store (<project>/.xin/store): no result view to keep alive"
-        ),
+    let project = xin_graph::results::project_root(&fs::canonicalize(&cx.store_path).pass()?);
+    if project.is_none() && !s.header().shared {
+        eprintln!("xin: not a project store (<project>/.xin/store): no result view to keep alive");
     }
-    for wt in s.worktrees().pass()? {
-        let here = wt.root.as_ref().filter(|r| {
-            fs::read_to_string(r.join(".xin").join(xin_store::history::WORKTREE_FILE))
-                .is_ok_and(|id| id.trim() == wt.id)
-        });
-        match here {
-            Some(root) => extra_roots.extend(xin_graph::results::linked_objects(root).pass()?),
-            None => eprintln!(
-                "xin: clone {} ({}) is gone: its HEAD and history are kept, its result links can't be read",
-                wt.id,
-                wt.root
-                    .as_deref()
-                    .map_or("no path recorded".into(), |p| p.display().to_string())
-            ),
-        }
-    }
+    let extra_roots = result_link_roots(s, project.as_deref(), &mut |w| eprintln!("xin: {w}"))?;
     let r = s
         .gc(&xin_store::GcOptions {
             dry_run,

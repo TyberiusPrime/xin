@@ -3,11 +3,11 @@
 
 use crate::format::{Block, human, outs, short, status};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, RwLock, TryLockError, mpsc};
 use std::time::Duration;
 
 use clap_complete::engine::ArgValueCompleter;
@@ -16,7 +16,7 @@ use xin_graph::eval::{Carried, EvalError, Version};
 use xin_graph::results::Live;
 use xin_graph::snapshot::ProgramBuilds;
 use xin_graph::{Evaluation, Graph, Status};
-use xin_store::{Pass, Report, Snap, Store};
+use xin_store::{Oh, Pass, Report, Snap, Store};
 
 use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
@@ -167,6 +167,9 @@ pub(crate) struct Rounds<'a> {
     built: Mutex<ProgramBuilds>,
     /// …handed to that snapshot, until its version is done.
     built_for: Mutex<BTreeMap<Snap, ProgramBuilds>>,
+    /// Held (shared) while the program's builds evaluate: they may be using an ephemeral
+    /// job's outputs, which the build's versions then leave alone (D-151).
+    busy: RwLock<()>,
 }
 
 impl<'a> Rounds<'a> {
@@ -183,6 +186,7 @@ impl<'a> Rounds<'a> {
             budget,
             built: Mutex::default(),
             built_for: Mutex::default(),
+            busy: RwLock::default(),
         }
     }
 
@@ -191,6 +195,50 @@ impl<'a> Rounds<'a> {
     pub(crate) fn hand_builds_to(&self, snap: &Snap) {
         let built = std::mem::take(&mut *guard(&self.built));
         guard(&self.built_for).insert(*snap, built);
+    }
+
+    /// Remove the outputs of the ephemeral jobs `eval` is done with (D-151), unless anything
+    /// keeps them (as GC sees it: the result links, other snapshots, `refs`, other processes'
+    /// temp roots). Not while the program's builds run, nor while another process has the
+    /// store: GC collects them later then. Returns what went: job ids and bytes.
+    fn remove_spent(&self, graph: &Graph, eval: &Evaluation) -> Result<Vec<(String, u64)>, String> {
+        let spent = eval.spent_ephemeral(graph);
+        let store = self.store;
+        let present: BTreeSet<Oh> = spent
+            .values()
+            .flatten()
+            .filter(|oh| store.has_object(oh))
+            .copied()
+            .collect();
+        if present.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _quiet = match self.busy.try_write() {
+            Ok(g) => g,
+            Err(TryLockError::WouldBlock) => return Ok(Vec::new()),
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        let roots = crate::store::gc::result_link_roots(store, Some(&self.root), &mut |_| {})
+            .map_err(|e| e.to_string())?;
+        let r = match store.gc(&xin_store::GcOptions {
+            extra_roots: roots,
+            only: Some(present),
+            ..Default::default()
+        }) {
+            Ok(r) => r,
+            Err(e) if matches!(e.current_context(), xin_store::StoreError::InUse(_)) => {
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let gone: BTreeMap<Oh, u64> = r.deleted.into_iter().collect();
+        Ok(spent
+            .into_iter()
+            .filter_map(|(id, outs)| {
+                let bytes: Vec<u64> = outs.iter().filter_map(|o| gone.get(o).copied()).collect();
+                (!bytes.is_empty()).then(|| (id, bytes.iter().sum()))
+            })
+            .collect())
     }
 
     /// A new run of the program: what was built for the last one goes to no snapshot.
@@ -300,6 +348,7 @@ impl<'a> Rounds<'a> {
         watch: Option<&mut dyn xin_graph::eval::Watch>,
         tell: &dyn Fn(&str, &Status),
     ) -> Result<usize, String> {
+        let _busy = self.busy.read().unwrap_or_else(|e| e.into_inner());
         // The first final status: a later version (the next batch of reads) or build (the
         // editors') finds the job cached, but this run made it there (a read node can't
         // change in a run, D-67).
@@ -802,6 +851,17 @@ impl Progress<'_> {
             )
             .pass()?;
         }
+        // The main build only: the program's builds (D-139) write no snapshot of their own.
+        let removed = match self.rounds {
+            Some(r) => r.remove_spent(&version.graph, &eval).unwrap_or_else(|e| {
+                eprintln!(
+                    "xin: {} couldn't remove the outputs of ephemeral jobs (`xin store gc` will): {e}",
+                    style::warning()
+                );
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
         for (name, t) in &eval.transfers {
             let resumed = if t.resumed > 0 {
                 format!(", {} resumed", t.resumed)
@@ -864,6 +924,18 @@ impl Progress<'_> {
         );
         if let Some(v) = &view {
             view_summary(v);
+        }
+        if !removed.is_empty() {
+            let total: u64 = removed.iter().map(|(_, b)| b).sum();
+            let jobs: Vec<&str> = removed.iter().map(|(id, _)| id.as_str()).collect();
+            println!(
+                "{}",
+                style::quiet(&format!(
+                    "removed the outputs of ephemeral {} ({}): what uses them is done",
+                    jobs.join(" "),
+                    human(total)
+                ))
+            );
         }
         if self.how.watching {
             println!("{}", style::quiet("watching for changes"));

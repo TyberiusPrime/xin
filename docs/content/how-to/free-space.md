@@ -70,12 +70,17 @@ A snapshot is inside if any rule keeps it. `--days` on the command line override
 `-v` lists the snapshots inside, each with why.
 
 An intermediate too big to keep even for the latest build (an unpacked archive, an unsorted
-BAM): mark its job `ephemeral=True`. `xin store gc` then collects its outputs whenever no
-result view links them. A build doesn't make them again just because they're gone, only when
-a job that uses them has to run.
+BAM): mark its job `ephemeral=True`. The build removes its outputs as soon as every job
+that uses them has succeeded (`removed the outputs of ephemeral …`), and `xin store gc`
+collects any that are left. Either way, outputs a result view links stay. A build doesn't
+make them again just because they're gone, only when a job that uses them has to run.
+
+They stay while a job that uses them failed, so the fixed job doesn't have to wait for them
+again, and while another xin process has the project store open (then `xin store gc` collects
+them).
 
 The same goes for a download too big to keep, such as an archive a job only unpacks:
-`xin.fetch(…, ephemeral=True)`. Once collected, it is downloaded again (and checked against its
+`xin.fetch(…, ephemeral=True)`. Once removed, it is downloaded again (and checked against its
 pin) only when a job that uses it has to run; a netbuild's output likewise
 (`xin.netbuild(…, ephemeral=True)`). Any of them can be marked later, too:
 `node.set(ephemeral=True)`, or `xin.tree["downloads/*"].set(ephemeral=True)`.

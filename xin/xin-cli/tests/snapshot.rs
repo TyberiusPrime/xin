@@ -361,8 +361,8 @@ fn trim_deletes_the_outputs_of_snapshots_outside_the_window() {
     );
 }
 
-/// D-115: GC collects an ephemeral job's outputs even for HEAD; the next build doesn't make
-/// them again until a job that uses them has to run.
+/// D-115, D-151: an ephemeral job's outputs go once what uses them is done, even for HEAD;
+/// the next build doesn't make them again until a job that uses them has to run.
 #[test]
 fn ephemeral_outputs_are_made_again_only_when_needed() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
@@ -383,16 +383,21 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
     };
     graph("cat $in_r/big > f");
     let o = xin(dir, &["build"]);
-    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
 
-    // HEAD's own intermediate goes.
+    // HEAD's own intermediate goes: the build removes it once `top` is done (D-151),
+    // and GC finds nothing left.
+    assert!(
+        out.contains("removed the outputs of ephemeral mid ("),
+        "{out}"
+    );
     let o = xin(dir, &["store", "gc", "-n"]);
     assert!(
-        text(&o).contains(" live, 1 would be deleted"),
+        text(&o).contains(" live, 0 would be deleted"),
         "{}",
         text(&o)
     );
-    assert!(xin(dir, &["store", "gc"]).status.success());
     // Nothing needs it: it isn't made again. It is known (D-146).
     let o = xin(dir, &["build"]);
     let out = text(&o);
@@ -436,6 +441,62 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
     );
 }
 
+/// D-151: an ephemeral job's outputs stay while a job that uses them failed (it will want
+/// them again once fixed), and while the result view links them.
+#[test]
+fn ephemeral_outputs_stay_while_still_wanted() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let graph = |top: &str| {
+        let text = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let (head, _) = text.rsplit_once("}}").unwrap();
+        let nodes = format!(
+            r#",
+"mid": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "r1"}}, "script": "seq 1 3000 > big"}}, "meta": {{"ephemeral": true}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "mid"}}, "script": "{top}"}}}}"#
+        );
+        fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}")).unwrap();
+    };
+    let removed = |out: &str| out.contains("removed the outputs of ephemeral");
+
+    // `top` fails: `mid` stays for the fixed `top`, which then doesn't make it again.
+    graph("cat $in_r/big > f; exit 1");
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(!removed(&out), "{out}");
+    graph("cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        !out.lines()
+            .any(|l| l.starts_with("built") && l.contains("mid")),
+        "{out}"
+    );
+    assert!(
+        out.contains("removed the outputs of ephemeral mid ("),
+        "{out}"
+    );
+
+    // Built as a target, the view links it: made again, and it stays.
+    let o = xin(dir, &["build", "mid"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(!removed(&out), "{out}");
+    assert_eq!(
+        fs::read_to_string(dir.join("results-adhoc/mid/big"))
+            .unwrap()
+            .lines()
+            .count(),
+        3000
+    );
+}
+
 /// D-115 for a fetch: GC collects an ephemeral download even for HEAD; the next build
 /// downloads it again only when a job that uses it has to run.
 #[test]
@@ -461,16 +522,21 @@ fn ephemeral_fetches_are_downloaded_again_only_when_needed() {
     };
     graph("cat $in_r > f");
     let o = xin(dir, &["build"]);
-    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
 
-    // HEAD's own download goes.
+    // HEAD's own download goes: the build removes it once `top` is done (D-151),
+    // and GC finds nothing left.
+    assert!(
+        out.contains("removed the outputs of ephemeral dl ("),
+        "{out}"
+    );
     let o = xin(dir, &["store", "gc", "-n"]);
     assert!(
-        text(&o).contains(" live, 1 would be deleted"),
+        text(&o).contains(" live, 0 would be deleted"),
         "{}",
         text(&o)
     );
-    assert!(xin(dir, &["store", "gc"]).status.success());
     // Nothing needs it: it isn't downloaded again.
     let o = xin(dir, &["build"]);
     let out = text(&o);
@@ -522,16 +588,21 @@ fn ephemeral_netbuilds_are_made_again_only_when_needed() {
     };
     graph("cat $in_r/big > f");
     let o = xin(dir, &["build"]);
-    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
 
-    // HEAD's own netbuild output goes.
+    // HEAD's own netbuild output goes: the build removes it once `top` is done (D-151),
+    // and GC finds nothing left.
+    assert!(
+        out.contains("removed the outputs of ephemeral net ("),
+        "{out}"
+    );
     let o = xin(dir, &["store", "gc", "-n"]);
     assert!(
-        text(&o).contains(" live, 1 would be deleted"),
+        text(&o).contains(" live, 0 would be deleted"),
         "{}",
         text(&o)
     );
-    assert!(xin(dir, &["store", "gc"]).status.success());
     // Nothing needs it: it doesn't run again.
     let o = xin(dir, &["build"]);
     let out = text(&o);

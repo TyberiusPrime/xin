@@ -535,7 +535,7 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   (until pruned, D-105).
   However, in watch mode a snapshot is created for every change, and if all of them kept their outputs alive, GC
   could never delete anything. Only **HEAD, bookmarks, and a recent window of history** act as GC
-  roots for outputs. The window is user policy. **GC only runs on command, never automatically.**
+  roots for outputs. The window is user policy. **GC only runs on command, never automatically** (a build removes only the outputs of ephemeral jobs it is done with, D-151).
   The default window is activity-based (D-41, resolving Q-14). Older snapshots can still be rebuilt, since their recipes and
   realisations are kept.
 
@@ -3671,7 +3671,7 @@ not anything needs it, so the next `xin build` would run the job again.
   says why, with both outputs and what to do (make the job deterministic, or drop
   `ephemeral`); the ephemeral job is then `blocked`, as any conflict.
 - Removing the outputs as soon as every job that uses them has succeeded, without waiting for
-  GC, is for later: it needs care while `xin watch` may start a new version that wants them.
+  GC: D-151.
 
 **D-116. The project declares how long its history keeps results: `xin.retention`**
 (implemented: `Retention` in `xin-store/src/keep.rs`, `declared_retention` in
@@ -4167,6 +4167,33 @@ GC, for a step with nothing to decide.
   build job: an encoder's bytes depend on its implementation and version, so a fetch that
   encoded could give other bytes for the same IH after an xin upgrade, and the fetcher would
   become computation (D-39). Decoding is defined by the format alone.
+
+**D-151. A build removes an ephemeral job's outputs once it is done with them** (implemented:
+`Evaluation::spent_ephemeral` in `xin-graph/src/eval/mod.rs`, `Rounds::remove_spent` in
+`xin-cli/src/build.rs`; the tests `ephemeral_outputs_stay_while_still_wanted`,
+`ephemeral_outputs_go_after_each_version`; refines D-115). An ephemeral fetch plus a job that
+converts it (gzip → bgzip) kept the download until the next `xin store gc`, and running GC
+after every build would do far more than that (trim old snapshots' outputs, release Nix
+roots, clear partials), against "GC only runs on command" (§4.7).
+- **When:** a version that is done (not interrupted, not superseded), after its snapshot and
+  view are written. `xin build` and each version of `xin watch`; not the program's builds for
+  reads (D-139), which write no snapshot of their own.
+- **What:** the outputs of the version's ephemeral jobs in the project store, if every job of
+  the version that uses them succeeded. A failed (or skipped) user keeps them: once it is
+  fixed it needs them again. Outputs in attached stores are left to their GC.
+- **Unless something keeps them:** GC decides, restricted to these objects
+  (`GcOptions::only`, as `xin store locations makeitso --remove` does): the result links of the
+  project and its clones, every snapshot's roots, `refs`, other processes' temp roots. With
+  `only`, GC visits only those objects, not all of `o/`, and touches no Nix roots or partials.
+- **Skipped, not waited for,** while another process has the project store (GC's `InUse`) or
+  while the program's builds for reads evaluate in this process (they may be reading them):
+  `xin store gc` collects them later. An error is a warning; the build still succeeds.
+- **The next version under `xin watch`:** a status whose outputs are gone is not carried over
+  (D-53); the job is looked up again, so a job that has to run finds what makes them again
+  (D-115, D-146). Before, a lazy job's status was carried with its bytes gone, and a job that
+  needed them failed with nothing to make them.
+- Said in one line after the summary: `removed the outputs of ephemeral <jobs> (<size>): what
+  uses them is done`.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

@@ -513,9 +513,9 @@ def fetch(
     request headers: `headers={"Referer": "https://example.org/"}`. They don't change the pin.
     They are in the graph and the job log: no secrets.
 
-    `ephemeral`: a download too big to keep (a large archive only unpacked by a job):
-    `xin store gc` collects it even for the latest build, unless a result view links it, and it
-    is downloaded again (and checked against its pin) only when a job that uses it has to run.
+    `ephemeral`: a download too big to keep (a large archive only unpacked by a job): the
+    build removes it once every job that uses it has succeeded (`xin store gc` collects it
+    otherwise), unless a result view links it, and it is downloaded again (and checked against its pin) only when a job that uses it has to run.
     Changing it never downloads again; `node.set(ephemeral=True)` sets it later.
 
     `store`: which of the project's stores the download goes to (`xin.store`), as for `build`;
@@ -567,9 +567,9 @@ def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> 
       project store, or the one declared with `default=True`);
     - `group`: which jobs are alike, for time and memory estimates (default: the same template);
     - `trace`: record which inputs the job actually uses (`xin job accessed`);
-    - `ephemeral`: an intermediate too big to keep: `xin store gc` collects its outputs even for
-      the latest build, unless a result view links them, and a build makes them again only when
-      a job that uses them has to run.
+    - `ephemeral`: an intermediate too big to keep: the build removes its outputs once every job
+      that uses them has succeeded (`xin store gc` collects them otherwise), unless a result
+      view links them, and a build makes them again only when a job that uses them has to run.
 
     `export` adds the job to an export (`Export`, as every node's `export=` and `node.export()`):
     `True` its `out` to `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those
@@ -624,8 +624,8 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
     those written into the script (`{token}`) need not be named here. Their names are part of
     the recipe, their values aren't.
 
-    `ephemeral`: as for `build`, an output too big to keep: `xin store gc` collects it even for
-    the latest build, and it is made again (and checked against its pin) only when a job that
+    `ephemeral`: as for `build`, an output too big to keep: removed once every job that uses it
+    has succeeded (or by `xin store gc`), and made again (and checked against its pin) only when a job that
     uses it has to run.
     """
     _core.check_kwargs("netbuild", fields, NetbuildFields.__optional_keys__)

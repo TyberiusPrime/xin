@@ -282,6 +282,51 @@ impl Evaluation {
     pub fn ok(&self) -> bool {
         self.nodes.iter().all(|(_, s)| s.ok())
     }
+
+    /// The outputs of `graph`'s ephemeral jobs this evaluation is done with (D-151): in the
+    /// project store, and every job here that uses them succeeded. A job that failed or
+    /// didn't get to run may need them again soon. Whether something else still keeps them
+    /// (the view, another snapshot, `refs`) is for GC to say. Job id → its outputs.
+    pub fn spent_ephemeral(&self, graph: &Graph) -> BTreeMap<String, BTreeSet<Oh>> {
+        let ephemeral: BTreeSet<String> = graph.ephemeral_jobs().into_iter().collect();
+        if ephemeral.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut users_ok: BTreeMap<&str, bool> = BTreeMap::new();
+        for (id, st) in &self.nodes {
+            let Some(node) = graph.nodes.get(id) else {
+                continue;
+            };
+            for dep in node.deps() {
+                if ephemeral.contains(dep) {
+                    *users_ok.entry(dep).or_insert(true) &= st.ok();
+                }
+            }
+        }
+        self.nodes
+            .iter()
+            .filter(|(id, st)| {
+                ephemeral.contains(id)
+                    && st.store().is_none()
+                    && users_ok.get(id.as_str()).copied().unwrap_or(true)
+            })
+            .filter_map(|(id, st)| {
+                let outputs: BTreeSet<Oh> = match st {
+                    Status::Fetched { oh, .. } => [*oh].into(),
+                    Status::Built { outputs, claim, .. }
+                        if !matches!(claim, ClaimOutcome::Conflict { .. }) =>
+                    {
+                        outputs.values().copied().collect()
+                    }
+                    Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => {
+                        outputs.values().copied().collect()
+                    }
+                    _ => return None,
+                };
+                Some((id.clone(), outputs))
+            })
+            .collect()
+    }
 }
 
 impl<'a> Context<'a> {

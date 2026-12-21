@@ -231,11 +231,17 @@ impl Store {
         let live = sources.close(roots)?;
         report.live_objects = live.objects.iter().filter(|o| self.available(o)).count();
 
-        // Dead objects.
-        for oh in self.all_objects()? {
-            if live.objects.contains(&oh)
-                || opts.only.as_ref().is_some_and(|only| !only.contains(&oh))
-            {
+        // Dead objects: of `o/`, or only of those that may go (no need to list it all).
+        let candidates = match &opts.only {
+            Some(only) => only
+                .iter()
+                .filter(|oh| fs::symlink_metadata(self.object_path(oh)).is_ok())
+                .copied()
+                .collect(),
+            None => self.all_objects()?,
+        };
+        for oh in candidates {
+            if live.objects.contains(&oh) {
                 continue;
             }
             let bytes = if self.is_glue(&oh) {

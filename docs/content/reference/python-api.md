@@ -86,7 +86,7 @@ def fetch(
     url: str | Sequence[str] | None = None,
     git: str | None = None,
     sha256: str | None = None,
-    unpack: Literal['none', 'tar', 'zip'] | None = None,
+    unpack: Literal['none', 'tar', 'zip', 'decompress'] | None = None,
     strip: int | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
@@ -109,6 +109,10 @@ the first download is pinned in `xin.lock`, and later downloads must match it.
   xz, zstd: whatever the host's `tar` reads).
 - `"zip"`: a directory, the file unpacked as a zip archive (by xin itself: files,
   directories, symlinks and the executable bit).
+- `"decompress"`: a file, the download decompressed (by xin itself): gzip (bgzip and
+  concatenated members included), bzip2, xz or zstd, told apart by the file's first bytes.
+  For `genome.fa.gz` when only `genome.fa` is wanted; no job, and the `.gz` isn't kept.
+  Recompressing (to bgzip, say) is a job's work.
 
 `strip` (only with `"tar"` or `"zip"`) drops that many leading path components, as
 `tar --strip-components` does: `strip=1` for the usual `tool-1.2/` top directory of a
@@ -122,9 +126,9 @@ For servers that turn xin away, `user_agent` replaces `xin/<version>` and `heade
 request headers: `headers={"Referer": "https://example.org/"}`. They don't change the pin.
 They are in the graph and the job log: no secrets.
 
-`ephemeral`: a download too big to keep (a large archive only unpacked by a job):
-`xin store gc` collects it even for the latest build, unless a result view links it, and it
-is downloaded again (and checked against its pin) only when a job that uses it has to run.
+`ephemeral`: a download too big to keep (a large archive only unpacked by a job): the
+build removes it once every job that uses it has succeeded (`xin store gc` collects it
+otherwise), unless a result view links it, and it is downloaded again (and checked against its pin) only when a job that uses it has to run.
 Changing it never downloads again; `node.set(ephemeral=True)` sets it later.
 
 `store`: which of the project's stores the download goes to (`xin.store`), as for `build`;
@@ -426,9 +430,9 @@ Hints (changing them never rebuilds):
   project store, or the one declared with `default=True`);
 - `group`: which jobs are alike, for time and memory estimates (default: the same template);
 - `trace`: record which inputs the job actually uses (`xin job accessed`);
-- `ephemeral`: an intermediate too big to keep: `xin store gc` collects its outputs even for
-  the latest build, unless a result view links them, and a build makes them again only when
-  a job that uses them has to run.
+- `ephemeral`: an intermediate too big to keep: the build removes its outputs once every job
+  that uses them has succeeded (`xin store gc` collects them otherwise), unless a result
+  view links them, and a build makes them again only when a job that uses them has to run.
 
 `export` adds the job to an export (`Export`, as every node's `export=` and `node.export()`):
 `True` its `out` to `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those
@@ -484,8 +488,8 @@ more. Changing it never runs it again.
 those written into the script (`{token}`) need not be named here. Their names are part of
 the recipe, their values aren't.
 
-`ephemeral`: as for `build`, an output too big to keep: `xin store gc` collects it even for
-the latest build, and it is made again (and checked against its pin) only when a job that
+`ephemeral`: as for `build`, an output too big to keep: removed once every job that uses it
+has succeeded (or by `xin store gc`), and made again (and checked against its pin) only when a job that
 uses it has to run.
 
 ### `xin.with_base` {#with_base}

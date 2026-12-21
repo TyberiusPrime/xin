@@ -226,8 +226,9 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
   (trust on first use). Later downloads must match the pin: a mismatch is an error.
   `xin lock update <job id>` forgets the pin; `xin lock list` shows the pins.
 - `meta.ephemeral`: `true` for a download too big to keep (`{"kind": "fetch", "drv": {…},
-  "meta": {"ephemeral": true}}`): no snapshot keeps its output in `xin store gc` unless the
-  result view links it; once it is collected, a build counts the fetch as known and downloads
+  "meta": {"ephemeral": true}}`): the build removes its output once every job that uses it
+  has succeeded (D-151), and no snapshot keeps it in `xin store gc`, unless the result view
+  links it; once it is gone, a build counts the fetch as known and downloads
   it again (checked against its pin) only when a job that uses it has to run and no server has
   it (D-115, D-146). Not part of the identity.
 - `meta.store`: one of `stores`, where a download goes (default: `defaults.meta.store`, else
@@ -282,7 +283,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | `group` | optional | which jobs are alike (job id syntax), for time and memory estimates (D-53). Set it for the jobs one parameterized definition makes. Default: the job id's parent path plus the recipe's shape (base, script or command, input/output/env names), shown as `<parent>/*~<hex>` |
 | `trace` | optional | `true`: record which input objects the job uses and which files it opens (D-57), shown by `xin job accessed <job>`. A job already built runs once more to get a trace |
 | `hosts` | optional | a netbuild's servers, `["example.org"]` (not for a build): it waits for them as a fetch does, one fetch or netbuild per server at a time unless the top-level `fetch.hosts` allows more (D-121) |
-| `ephemeral` | optional | `true`: no snapshot keeps the outputs in `xin store gc` unless the result view links them; once they are collected, a build counts the job as known and runs it again only when a job that uses it has to run and no server has them (D-115, D-146). A netbuild run again must give its pin |
+| `ephemeral` | optional | `true`: the build removes the outputs once every job that uses them has succeeded (D-151), and no snapshot keeps them in `xin store gc`, unless the result view links them; once they are gone, a build counts the job as known and runs it again only when a job that uses it has to run and no server has them (D-115, D-146). A netbuild run again must give its pin |
 | `fork` | optional | the parts of a job with a prelude, so that it can run in a fork host (D-91): `{"host": <id>, "lang": "python", "interpreter": <shell path>, "prelude": [part, …], "body": part, "inputs": [<the prelude's inputs>], "env": [<the prelude's variables>]}`, where a part is `{"text": <code>}` or `{"file": <shell path, e.g. "$in_lib">}`. Written by `builder.prelude(…)`. The script rendered from it (its body followed by `"$@"` when the job has `args`) must be byte-identical to `drv.script` (an error otherwise); the host id can't be a job's. Not for a netbuild. Whenever a host isn't used, the job runs cold, with the same meaning |
 
 **Resources and parallel builds (D-46).** Builds run in parallel within a budget: the CPUs
