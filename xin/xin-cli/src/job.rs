@@ -23,7 +23,8 @@ use crate::{Res, accessed, complete, log, snapshot};
 pub(crate) enum JobCmd {
     /// What a job is and what happened to it, and its script.
     ///
-    /// State, exports, recipe, base, inputs (by job), arguments, env, outputs, its latest run and
+    /// State (and whether the job is ephemeral), exports, recipe, base, inputs (by job),
+    /// arguments, env, outputs (and whether they are still in the store), its latest run and
     /// what it used, and its script. Objects are shown as paths into the store. `xin job log
     /// <job> --list` lists all runs.
     Show {
@@ -303,23 +304,65 @@ fn producers(store: &Store, snap: &Snap) -> Res<BTreeMap<String, String>> {
     Ok(out)
 }
 
-/// The exports (D-61) of the snapshot's graph that have `job`. Empty when the graph can't be
-/// read: it is only said, not needed.
-fn exports_of(store: &Store, snap: &Snap, job: &str) -> Vec<String> {
-    let graph = || -> Option<xin_graph::Graph> {
-        let v = store.snapshot(snap).ok()?;
-        let Value::Object(m) = v else { return None };
-        let oh = Oh::parse(s(&m, "graph")).ok()?;
-        let text = fs_err::read_to_string(store.object_path(&oh)).ok()?;
-        xin_graph::parse(&text).ok()
-    };
-    graph().map_or_else(Vec::new, |g| {
+/// The snapshot's graph. `None` when it can't be read: what it tells is only said, not needed.
+fn graph_of(store: &Store, snap: &Snap) -> Option<xin_graph::Graph> {
+    let v = store.snapshot(snap).ok()?;
+    let Value::Object(m) = v else { return None };
+    let oh = Oh::parse(s(&m, "graph")).ok()?;
+    let text = fs_err::read_to_string(store.object_path(&oh)).ok()?;
+    xin_graph::parse(&text).ok()
+}
+
+/// The exports (D-61) of the graph that have `job`.
+fn exports_of(graph: Option<&xin_graph::Graph>, job: &str) -> Vec<String> {
+    graph.map_or_else(Vec::new, |g| {
         g.exports
             .iter()
             .filter(|(_, e)| e.contains_key(job))
             .map(|(n, _)| n.clone())
             .collect()
     })
+}
+
+/// Is `job` ephemeral (D-115) in the graph: no snapshot keeps its outputs.
+fn is_ephemeral(graph: Option<&xin_graph::Graph>, job: &str) -> bool {
+    graph.is_some_and(|g| g.ephemeral_jobs().iter().any(|e| e == job))
+}
+
+/// An output as JSON: its hash, its path, and whether it is in the store now.
+fn output_json(store: &Store, oh: &Oh) -> Value {
+    Value::object([
+        ("oh", Value::id(*oh)),
+        ("path", Value::str(abs_path(&store.object_path(oh)))),
+        ("present", Value::Bool(store.has_object(oh))),
+    ])
+}
+
+/// An output's path for a person, and whether it is gone from the store (D-115, D-151: an
+/// ephemeral job's are removed once used; `xin store gc` removes others).
+fn output_text(store: &Store, oh: &Oh) -> String {
+    let path = shown_path(&store.object_path(oh), "");
+    if store.has_object(oh) {
+        path
+    } else {
+        format!("{path}  (not in the store)")
+    }
+}
+
+/// The `state` line: the state, why, the snapshot, and whether the job is ephemeral.
+fn state_line(j: &Entry, snap: &Snap, ephemeral: bool) {
+    let why = s(j, "why").lines().next().unwrap_or("");
+    println!(
+        "state    {}{}  (snapshot {}{})",
+        s(j, "state"),
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {why}")
+        },
+        snap8(snap),
+        if ephemeral { ", ephemeral" } else { "" }
+    );
 }
 
 /// A path for a person: relative to the current directory when it is inside it, else absolute
@@ -575,7 +618,9 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     };
     let nix_path = s(j, "nix_path");
     let declared = crate::snapshot::declared_stack(store, snap, job);
-    let exports = exports_of(store, snap, job);
+    let graph = graph_of(store, snap);
+    let exports = exports_of(graph.as_ref(), job);
+    let ephemeral = is_ephemeral(graph.as_ref(), job);
     if how == ShowAs::Json {
         let strs = |v: &[String]| Value::Array(v.iter().map(Value::str).collect());
         let opt = |v: Option<String>| v.map_or(Value::Null, Value::str);
@@ -591,20 +636,15 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         put("snapshot", Value::str(snap.to_string()));
         put("declared", strs(&declared));
         put("exports", strs(&exports));
+        put("ephemeral", Value::Bool(ephemeral));
         put("ih", ih.map_or(Value::Null, Value::id));
         put("from", opt(from));
         if !nix_path.is_empty() {
             put("nix_path", Value::str(nix_path));
         }
-        let outputs = outs.iter().map(|(o, oh)| {
-            (
-                o.clone(),
-                Value::object([
-                    ("oh", Value::id(*oh)),
-                    ("path", Value::str(abs_path(&store.object_path(oh)))),
-                ]),
-            )
-        });
+        let outputs = outs
+            .iter()
+            .map(|(o, oh)| (o.clone(), output_json(store, oh)));
         put("outputs", Value::object(outputs));
         put("runs", Value::Int(runs.len() as i64));
         put(
@@ -614,17 +654,8 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         std::io::Write::write_all(&mut std::io::stdout(), &Value::Object(m).pretty()).pass()?;
         return Ok(());
     }
-    let why = s(j, "why").lines().next().unwrap_or("");
     println!("job      {job}");
-    println!(
-        "state    {state}{}  (snapshot {})",
-        if why.is_empty() {
-            String::new()
-        } else {
-            format!(": {why}")
-        },
-        snap8(snap)
-    );
+    state_line(j, snap, ephemeral);
     let mut col = Column::new();
     let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
     for l in xin_graph::format::trace_lines(&trace) {
@@ -650,7 +681,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     for (o, oh) in &outs {
         col.line(
             "outputs",
-            &format!("{o:<width$}  {}", shown_path(&store.object_path(oh), "")),
+            &format!("{o:<width$}  {}", output_text(store, oh)),
         );
     }
     if let Some(r) = runs.last() {
@@ -714,7 +745,9 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
         return Ok(());
     }
     let what = producers(store, &snap)?;
-    let exports = exports_of(store, &snap, job);
+    let graph = graph_of(store, &snap);
+    let exports = exports_of(graph.as_ref(), job);
+    let ephemeral = is_ephemeral(graph.as_ref(), job);
     let shown = |r: &Ref| Shown::new(store, &what, r);
     let base = shown(&recipe.base);
     let args = shown_args(store, &what, &recipe, &args);
@@ -739,6 +772,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
         put("snapshot", Value::str(snap.to_string()));
         put("declared", strs(&declared));
         put("exports", strs(&exports));
+        put("ephemeral", Value::Bool(ephemeral));
         put("ih", Value::id(ih));
         put("recipe", Value::str(abs_path(&store.recipe_path(&ih))));
         if !s(&j, "store").is_empty() {
@@ -792,13 +826,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
             .outputs
             .iter()
             .map(|o| {
-                let v = match outs.get(o) {
-                    Some(oh) => Value::object([
-                        ("oh", Value::id(*oh)),
-                        ("path", Value::str(abs_path(&store.object_path(oh)))),
-                    ]),
-                    None => Value::Null,
-                };
+                let v = outs.get(o).map_or(Value::Null, |oh| output_json(store, oh));
                 (o.clone(), v)
             })
             .collect();
@@ -840,18 +868,8 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
         return Ok(());
     }
 
-    let state = s(&j, "state");
-    let why = s(&j, "why").lines().next().unwrap_or("");
     println!("job      {job}");
-    println!(
-        "state    {state}{}  (snapshot {})",
-        if why.is_empty() {
-            String::new()
-        } else {
-            format!(": {why}")
-        },
-        snap8(&snap)
-    );
+    state_line(&j, &snap, ephemeral);
     let mut col = Column::new();
     let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
     for l in xin_graph::format::trace_lines(&trace) {
@@ -925,7 +943,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
     for o in &recipe.outputs {
         let at = outs
             .get(o)
-            .map_or("-".to_owned(), |oh| shown_path(&store.object_path(oh), ""));
+            .map_or("-".to_owned(), |oh| output_text(store, oh));
         col.line("outputs", &format!("{o:<width$}  {at}"));
     }
     match runs.last() {

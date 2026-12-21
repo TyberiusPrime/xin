@@ -392,6 +392,39 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
         out.contains("removed the outputs of ephemeral mid ("),
         "{out}"
     );
+    // `xin job show` says so: ephemeral, and its output gone; `top` neither.
+    let o = xin(dir, &["job", "show", "mid"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("state    ") && l.ends_with(", ephemeral)")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("outputs  ") && l.ends_with("  (not in the store)")),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "show", "top"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        !out.contains("ephemeral") && !out.contains("not in the store"),
+        "{out}"
+    );
+    // In JSON: `ephemeral`, and `present` for each output.
+    let show_json = |job: &str| {
+        let o = xin(dir, &["job", "show", "--json", job]);
+        assert!(o.status.success(), "{}", text(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let json = show_json("mid");
+    assert!(json.contains("\"ephemeral\": true"), "{json}");
+    assert!(json.contains("\"present\": false"), "{json}");
+    let json = show_json("top");
+    assert!(json.contains("\"ephemeral\": false"), "{json}");
+    assert!(json.contains("\"present\": true"), "{json}");
     let o = xin(dir, &["store", "gc", "-n"]);
     assert!(
         text(&o).contains(" live, 0 would be deleted"),

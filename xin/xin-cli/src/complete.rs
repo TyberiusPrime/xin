@@ -125,7 +125,7 @@ pub fn snapshots(current: &OsStr) -> Vec<CompletionCandidate> {
     let when = |ms: i64| {
         jiff::Timestamp::from_millisecond(ms)
             .map(|t| {
-                jiff::tz::TimeZone::system()
+                jiff::tz::TimeZone::UTC
                     .to_datetime(t)
                     .strftime("%Y-%m-%d %H:%M")
                     .to_string()

@@ -434,8 +434,8 @@ pub struct WindowEntry {
     pub changed: bool,
 }
 
-/// The activity-based window. `day` maps unix ms to a day number (local time in
-/// production, so "today" is the user's today).
+/// The activity-based window. `day` maps unix ms to a day number (UTC in
+/// production, so "today" is the UTC day, like the times `xin snapshot list` shows).
 pub fn select_window(
     entries: &[WindowEntry],
     now_ms: i64,
@@ -473,11 +473,11 @@ pub fn select_window(
     keep
 }
 
-/// The local calendar day of a unix ms time, as a number that sorts by date.
-pub fn local_day(ms: i64) -> i64 {
+/// The UTC calendar day of a unix ms time, as a number that sorts by date.
+pub fn utc_day(ms: i64) -> i64 {
     match jiff::Timestamp::from_millisecond(ms) {
         Ok(t) => {
-            let d = jiff::tz::TimeZone::system().to_datetime(t).date();
+            let d = jiff::tz::TimeZone::UTC.to_datetime(t).date();
             i64::from(d.year()) * 1000 + i64::from(d.day_of_year())
         }
         Err(_) => ms.div_euclid(86_400_000),
@@ -560,7 +560,7 @@ impl Store {
                 });
             }
             if let Some(days) = retention.days {
-                for (snap, why) in select_window(&entries, now_ms, days, local_day) {
+                for (snap, why) in select_window(&entries, now_ms, days, utc_day) {
                     keep.entry(snap).or_default().extend(why);
                 }
             }

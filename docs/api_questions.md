@@ -1173,3 +1173,17 @@ Format per entry:
 - **Refs:** D-22, D-93; `xin-graph/src/eval/lookup.rs` (`lookup_wave`), `xin-store/src/store.rs`
   (`has_object`, `claim`), `xin-graph/src/eval/check.rs` (`result`), `xin-graph/src/eval/mod.rs`
   (`Status::ok`), `xin-cli/tests/prune.rs`.
+
+## Is `xin store gc --before` in UTC, like the snapshot list?
+
+- **Q:** `xin snapshot list` shows `TIME (UTC)`. Is the time given to `xin store gc --before`
+  read in UTC too?
+- **A:** Yes, since 2026-12-21. `--before 2026-11-30` (or `2026-11-30 14:00`) is a UTC time (a
+  date alone means 00:00 UTC), so a time copied from `snapshot list` cuts where it shows. The
+  retention window's days (today, the last active day, …) are UTC calendar days too, and shell
+  completion shows snapshot times in UTC. Until then all three used the local time zone while
+  every listing showed UTC, so away from UTC a cut-off copied from the list was off by the
+  UTC offset.
+- **Refs:** `xin-cli/src/store/gc.rs` (`GcArgs::before`), `xin-cli/src/store/prune.rs`
+  (`utc_time_ms`), `xin-store/src/keep.rs` (`utc_day`), `xin-cli/src/complete.rs`
+  (`snapshots`).

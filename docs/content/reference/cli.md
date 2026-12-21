@@ -304,9 +304,9 @@ Options:
 ```text
 What a job is and what happened to it, and its script.
 
-State, exports, recipe, base, inputs (by job), arguments, env, outputs, its latest run and what it
-used, and its script. Objects are shown as paths into the store. `xin job log <job> --list` lists
-all runs.
+State (and whether the job is ephemeral), exports, recipe, base, inputs (by job), arguments, env,
+outputs (and whether they are still in the store), its latest run and what it used, and its script.
+Objects are shown as paths into the store. `xin job log <job> --list` lists all runs.
 
 Usage: xin job show [OPTIONS] <JOB>
 
@@ -1290,7 +1290,7 @@ Options:
           earliest and median build (default: the program's `xin.retention`, else 30)
 
       --before <DATE>
-          Instead of the retention window: the snapshots made before this local date or time
+          Instead of the retention window: the snapshots made before this UTC date or time
           (`2026-11-30`, `2026-11-30 14:00`) are outside it
 
       --keep-pins

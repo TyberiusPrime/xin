@@ -248,7 +248,7 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    let cut = jiff::tz::TimeZone::system()
+    let cut = jiff::tz::TimeZone::UTC
         .to_datetime(jiff::Timestamp::now())
         .strftime("%Y-%m-%d %H:%M:%S")
         .to_string();
@@ -340,7 +340,8 @@ fn output_of(dir: &Path, job: &str) -> PathBuf {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     let line = out.lines().find(|l| l.starts_with("outputs ")).expect(&out);
-    dir.join(line.split_whitespace().last().unwrap())
+    // `outputs  out  <path>`, maybe followed by `(not in the store)`.
+    dir.join(line.split_whitespace().nth(2).unwrap())
 }
 
 /// Its manifest, next to where the object would be.

@@ -43,7 +43,7 @@ pub(crate) struct GcArgs {
     /// their earliest and median build (default: the program's `xin.retention`, else 30).
     #[arg(long, requires = "window", conflicts_with = "before")]
     days: Option<usize>,
-    /// Instead of the retention window: the snapshots made before this local date or time
+    /// Instead of the retention window: the snapshots made before this UTC date or time
     /// (`2026-11-30`, `2026-11-30 14:00`) are outside it.
     #[arg(long, value_name = "DATE", requires = "window")]
     before: Option<String>,
@@ -69,11 +69,11 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
     let policy = if a.trim || a.prune {
         let p = Policy {
             retention,
-            before_ms: a.before.as_deref().map(prune::local_time_ms).transpose()?,
+            before_ms: a.before.as_deref().map(prune::utc_time_ms).transpose()?,
             views: prune::view_snapshots(cx, s)?,
         };
         match &a.before {
-            Some(b) => println!("retention: the snapshots made since {b}"),
+            Some(b) => println!("retention: the snapshots made since {b} UTC"),
             None => println!("retention: {}", retention_words(&retention)),
         }
         Some(p)

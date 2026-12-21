@@ -1165,7 +1165,7 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 - **Kept snapshots (resolves Q-14):** HEAD and bookmarks; *all* snapshots of today; *all* of the
   last earlier day with changes; and for each of the 30 (`--days`) earlier days with changes,
   that day's earliest and median changing snapshot (the upper median of an even count, since
-  D-105: so a day thinned to those two keeps both). Days are local calendar days, but only days
+  D-105: so a day thinned to those two keeps both). Days are UTC calendar days, but only days
   with changes count, so a month of holiday doesn't empty the window. A snapshot *changes*
   something if the graph or the lock differ from the previous snapshot, or if a job's success,
   outputs or Nix path differ from what that job last had.
@@ -2214,7 +2214,9 @@ nothing showed its script. Now:
 - `xin job show <job> [--snap S] [--script]`: state, IH, outputs, store, base, `path`, every
   input by name with the job (and output) it comes from, env, salt, the latest run (when,
   how long, how it ended), and the script as it ran (`$in_…` names). `--script` prints only
-  the script, for piping.
+  the script, for piping. Since 2026-12 the state line ends in `, ephemeral` for an ephemeral
+  job (D-115), and an output no longer in the store (removed by D-151 or GC) is marked
+  `(not in the store)`; `--json` has `ephemeral` and each output's `present`.
 - `xin job log`, `xin job accessed`, `xin job history <job|glob>`: what `xin log`,
   `xin accessed` and `xin history <job>` were. `xin history` (snapshots) stays top-level (until D-72).
 - `xin job enter <job>`: a shell in the job's sandbox for any job with a recipe here. A
@@ -3339,7 +3341,7 @@ forever, and `xin watch` makes a snapshot per change. A pruned clone (D-100) dro
 but only as a new store.
 - **Which snapshots.** By default those whose outputs GC doesn't keep (D-41's window, same
   `--days`), so that after a prune and a GC every snapshot left still has its outputs. Or, with
-  `--before <local date or time>`, every snapshot made before it. Always kept: every working
+  `--before <UTC date or time>`, every snapshot made before it. Always kept: every working
   directory's HEAD, bookmarks, and snapshots a result view in the project or a clone is named
   after (`xin-results@<8 hex>/`, D-55). A snapshot is kept in all histories if it is kept in
   one.

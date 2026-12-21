@@ -11,8 +11,8 @@ use crate::context::Ctx;
 use crate::format::human;
 use crate::{Res, err};
 
-/// A local date or date and time (`2026-11-30`, `2026-11-30 14:00`) as Unix ms.
-pub(super) fn local_time_ms(s: &str) -> Res<i64> {
+/// A UTC date or date and time (`2026-11-30`, `2026-11-30 14:00`) as Unix ms.
+pub(super) fn utc_time_ms(s: &str) -> Res<i64> {
     let t = s.trim().replace(' ', "T");
     let dt = match t.parse::<jiff::civil::DateTime>() {
         Ok(dt) => dt,
@@ -23,7 +23,7 @@ pub(super) fn local_time_ms(s: &str) -> Res<i64> {
             })?
             .to_datetime(jiff::civil::Time::midnight()),
     };
-    Ok(jiff::tz::TimeZone::system()
+    Ok(jiff::tz::TimeZone::UTC
         .to_timestamp(dt)
         .pass()?
         .as_millisecond())
