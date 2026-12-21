@@ -5,7 +5,7 @@
 use crate::err;
 use crate::error::Wrap;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -24,8 +24,9 @@ pub(crate) enum JobCmd {
     /// What a job is and what happened to it, and its script.
     ///
     /// State (and whether the job is ephemeral), exports, recipe, base, inputs (by job),
-    /// arguments, env, outputs (and whether they are still in the store), its latest run and
-    /// what it used, and its script. Objects are shown as paths into the store. `xin job log
+    /// arguments, env, the store its outputs are in (when not the project's: its name and
+    /// path), outputs (and whether they are still in the store), its latest run and what it
+    /// used, and its script. Objects are shown as paths into the store. `xin job log
     /// <job> --list` lists all runs.
     Show {
         /// A job id; a path into the store (in `results/` or any other result view) or an
@@ -329,23 +330,114 @@ fn is_ephemeral(graph: Option<&xin_graph::Graph>, job: &str) -> bool {
     graph.is_some_and(|g| g.ephemeral_jobs().iter().any(|e| e == job))
 }
 
-/// An output as JSON: its hash, its path, and whether it is in the store now.
-fn output_json(store: &Store, oh: &Oh) -> Value {
+/// The store a placed job's outputs are in (D-43): its name in the snapshot, its path from
+/// the snapshot's graph, and the store there, opened to read only (no lease, D-147).
+struct Placed {
+    name: String,
+    path: Option<PathBuf>,
+    /// The store, or why it couldn't be opened.
+    opened: Result<Store, String>,
+}
+
+impl Placed {
+    /// `None` for a job whose outputs are in the project store.
+    fn of(store: &Store, graph: Option<&xin_graph::Graph>, j: &Entry) -> Option<Placed> {
+        let name = s(j, "store");
+        if name.is_empty() {
+            return None;
+        }
+        let decl = graph.and_then(|g| {
+            g.stores
+                .iter()
+                .find(|d| d.name == name || d.aliases.iter().any(|a| a == name))
+        });
+        let root = crate::context::project_of(store.root());
+        let path = decl.zip(root.as_ref()).map(|(d, root)| root.join(&d.path));
+        let opened = match (decl, &path) {
+            (Some(d), Some(path)) => {
+                let at = xin_store::Attachment {
+                    name: d.name.clone(),
+                    store_id: d.id.clone(),
+                    path: path.clone(),
+                };
+                xin_store::open_attached_unleased(store, &[at])
+                    .map_err(|e| e.to_string())
+                    .and_then(|v| {
+                        v.into_iter()
+                            .next()
+                            .map(|(_, st)| st)
+                            .ok_or_else(|| "not opened".to_owned())
+                    })
+            }
+            _ => Err("not declared in the snapshot's graph".to_owned()),
+        };
+        Some(Placed {
+            name: name.to_owned(),
+            path,
+            opened,
+        })
+    }
+
+    /// The `store` line's text: its name and path, and why it can't be read.
+    fn text(&self) -> String {
+        let mut t = self.name.clone();
+        if let Some(p) = &self.path {
+            t.push_str(&format!("  {}", shown_path(p, "")));
+        }
+        if let Err(e) = &self.opened {
+            t.push_str(&format!("  ({e})"));
+        }
+        t
+    }
+}
+
+/// Where an output is, and whether it is there now: in the store the job is placed in, else
+/// in the project store (through its glue stub, D-10, for a placed job whose store can't be
+/// opened).
+fn output_at(store: &Store, placed: Option<&Placed>, oh: &Oh) -> (PathBuf, bool) {
+    match placed.map(|p| &p.opened) {
+        Some(Ok(other)) => (other.object_path(oh), other.has_object(oh)),
+        _ => {
+            let at = store.object_path(oh);
+            // `exists` follows a stub to the object it stands for.
+            let present = store.has_object(oh) && at.exists();
+            (at, present)
+        }
+    }
+}
+
+/// An output as JSON: its hash, its path, and whether it is in its store now.
+fn output_json(store: &Store, placed: Option<&Placed>, oh: &Oh) -> Value {
+    let (at, present) = output_at(store, placed, oh);
     Value::object([
         ("oh", Value::id(*oh)),
-        ("path", Value::str(abs_path(&store.object_path(oh)))),
-        ("present", Value::Bool(store.has_object(oh))),
+        ("path", Value::str(abs_path(&at))),
+        ("present", Value::Bool(present)),
     ])
 }
 
-/// An output's path for a person, and whether it is gone from the store (D-115, D-151: an
+/// An output's path for a person, and whether it is gone from its store (D-115, D-151: an
 /// ephemeral job's are removed once used; `xin store gc` removes others).
-fn output_text(store: &Store, oh: &Oh) -> String {
-    let path = shown_path(&store.object_path(oh), "");
-    if store.has_object(oh) {
+fn output_text(store: &Store, placed: Option<&Placed>, oh: &Oh) -> String {
+    let (at, present) = output_at(store, placed, oh);
+    let path = shown_path(&at, "");
+    if present {
         path
     } else {
         format!("{path}  (not in the store)")
+    }
+}
+
+/// The JSON of where a job's outputs are: `store` (its name) and `store_path`.
+fn put_store(m: &mut BTreeMap<String, Value>, placed: Option<&Placed>) {
+    if let Some(p) = placed {
+        m.insert("store".to_owned(), Value::str(&p.name));
+        m.insert(
+            "store_path".to_owned(),
+            p.path
+                .as_deref()
+                .map_or(Value::Null, |p| Value::str(abs_path(p))),
+        );
     }
 }
 
@@ -621,6 +713,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     let graph = graph_of(store, snap);
     let exports = exports_of(graph.as_ref(), job);
     let ephemeral = is_ephemeral(graph.as_ref(), job);
+    let placed = Placed::of(store, graph.as_ref(), j);
     if how == ShowAs::Json {
         let strs = |v: &[String]| Value::Array(v.iter().map(Value::str).collect());
         let opt = |v: Option<String>| v.map_or(Value::Null, Value::str);
@@ -644,13 +737,14 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         }
         let outputs = outs
             .iter()
-            .map(|(o, oh)| (o.clone(), output_json(store, oh)));
+            .map(|(o, oh)| (o.clone(), output_json(store, placed.as_ref(), oh)));
         put("outputs", Value::object(outputs));
         put("runs", Value::Int(runs.len() as i64));
         put(
             "latest_run",
             runs.last().cloned().map_or(Value::Null, Value::Object),
         );
+        put_store(&mut m, placed.as_ref());
         std::io::Write::write_all(&mut std::io::stdout(), &Value::Object(m).pretty()).pass()?;
         return Ok(());
     }
@@ -676,12 +770,15 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     if !nix_path.is_empty() {
         println!("nix      {nix_path}");
     }
+    if let Some(p) = &placed {
+        println!("store    {}", p.text());
+    }
     let mut col = Column::new();
     let width = outs.keys().map(String::len).max().unwrap_or(0);
     for (o, oh) in &outs {
         col.line(
             "outputs",
-            &format!("{o:<width$}  {}", output_text(store, oh)),
+            &format!("{o:<width$}  {}", output_text(store, placed.as_ref(), oh)),
         );
     }
     if let Some(r) = runs.last() {
@@ -748,6 +845,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
     let graph = graph_of(store, &snap);
     let exports = exports_of(graph.as_ref(), job);
     let ephemeral = is_ephemeral(graph.as_ref(), job);
+    let placed = Placed::of(store, graph.as_ref(), &j);
     let shown = |r: &Ref| Shown::new(store, &what, r);
     let base = shown(&recipe.base);
     let args = shown_args(store, &what, &recipe, &args);
@@ -775,9 +873,6 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
         put("ephemeral", Value::Bool(ephemeral));
         put("ih", Value::id(ih));
         put("recipe", Value::str(abs_path(&store.recipe_path(&ih))));
-        if !s(&j, "store").is_empty() {
-            put("store", Value::str(s(&j, "store")));
-        }
         put("base", base.json());
         put("path", strs(&recipe.path));
         let inputs = recipe
@@ -826,7 +921,9 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
             .outputs
             .iter()
             .map(|o| {
-                let v = outs.get(o).map_or(Value::Null, |oh| output_json(store, oh));
+                let v = outs
+                    .get(o)
+                    .map_or(Value::Null, |oh| output_json(store, placed.as_ref(), oh));
                 (o.clone(), v)
             })
             .collect();
@@ -864,6 +961,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
             "argv",
             Value::Array(recipe.argv.iter().map(|a| Value::str(lossy(a))).collect()),
         );
+        put_store(&mut m, placed.as_ref());
         std::io::Write::write_all(&mut std::io::stdout(), &Value::Object(m).pretty()).pass()?;
         return Ok(());
     }
@@ -880,8 +978,8 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
     }
     println!("ih       {ih}");
     println!("recipe   {}", shown_path(&store.recipe_path(&ih), ""));
-    if !s(&j, "store").is_empty() {
-        println!("store    {}", s(&j, "store"));
+    if let Some(p) = &placed {
+        println!("store    {}", p.text());
     }
     println!("base     {}", base.text());
     let mut col = Column::new();
@@ -943,7 +1041,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
     for o in &recipe.outputs {
         let at = outs
             .get(o)
-            .map_or("-".to_owned(), |oh| output_text(store, oh));
+            .map_or("-".to_owned(), |oh| output_text(store, placed.as_ref(), oh));
         col.line("outputs", &format!("{o:<width$}  {at}"));
     }
     match runs.last() {

@@ -2216,7 +2216,9 @@ nothing showed its script. Now:
   how long, how it ended), and the script as it ran (`$in_…` names). `--script` prints only
   the script, for piping. Since 2026-12 the state line ends in `, ephemeral` for an ephemeral
   job (D-115), and an output no longer in the store (removed by D-151 or GC) is marked
-  `(not in the store)`; `--json` has `ephemeral` and each output's `present`.
+  `(not in the store)`; `--json` has `ephemeral` and each output's `present`. For a job placed in
+  another store (D-43) the `store` line has the store's path too (from the snapshot's graph),
+  and its outputs are shown and checked there (`store_path` in `--json`).
 - `xin job log`, `xin job accessed`, `xin job history <job|glob>`: what `xin log`,
   `xin accessed` and `xin history <job>` were. `xin history` (snapshots) stays top-level (until D-72).
 - `xin job enter <job>`: a shell in the job's sandbox for any job with a recipe here. A

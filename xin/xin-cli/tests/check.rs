@@ -57,6 +57,27 @@ fn placed_fetches() {
         out.contains("(downloaded into store lab, pinned in xin.lock;"),
         "{out}"
     );
+    // `xin job show` names the store and where it is; the output is there.
+    let o = xin(dir, &["job", "show", "src"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let lab_line = format!("store    lab  {}", lab.display());
+    assert!(out.lines().any(|l| l == lab_line), "{out}");
+    let at = format!("{}/o/", lab.display());
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("outputs  ") && l.contains(&at) && !l.contains("not in")),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "show", "--json", "src"]);
+    let json = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        json.contains(&format!("\"store_path\": \"{}\"", lab.display()))
+            && json.contains("\"present\": true"),
+        "{json}"
+    );
+    let o = xin(dir, &["job", "show", "here"]);
+    assert!(!text(&o).contains("store    "), "{}", text(&o));
     let o = xin(dir, &["store", "locations", "verify"]);
     assert!(
         text(&o).contains("every job is where the graph wants it"),
@@ -436,6 +457,18 @@ fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
     );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
+    // `xin job show` of a placed build: the store's name and path, the output in it.
+    let o = xin(dir, &["job", "show", "lab/det"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let lab_line = format!("store    lab  {}", lab.display());
+    assert!(out.lines().any(|l| l == lab_line), "{out}");
+    let at = format!("{}/o/", lab.display());
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("outputs  ") && l.contains(&at) && !l.contains("not in")),
+        "{out}"
+    );
 
     // By default: builds, placed ones too (compared with the claim in their store); not
     // fetches and netbuilds.

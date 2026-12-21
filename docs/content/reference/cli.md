@@ -305,8 +305,9 @@ Options:
 What a job is and what happened to it, and its script.
 
 State (and whether the job is ephemeral), exports, recipe, base, inputs (by job), arguments, env,
-outputs (and whether they are still in the store), its latest run and what it used, and its script.
-Objects are shown as paths into the store. `xin job log <job> --list` lists all runs.
+the store its outputs are in (when not the project's: its name and path), outputs (and whether they
+are still in the store), its latest run and what it used, and its script. Objects are shown as paths
+into the store. `xin job log <job> --list` lists all runs.
 
 Usage: xin job show [OPTIONS] <JOB>
 
