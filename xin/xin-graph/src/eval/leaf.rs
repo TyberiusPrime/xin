@@ -148,7 +148,7 @@ pub(super) fn eval_leaf(
                 Err(e) => failed(e.to_string()),
             }
         }
-        Node::Fetch(spec) => {
+        Node::Fetch { spec, .. } => {
             if let Some(found) = from_remotes(cx, lock, spec)? {
                 return Ok(found);
             }
@@ -281,7 +281,7 @@ fn plan_leaf(
                 Err(e) => failed(e.to_string()),
             }
         }
-        Node::Fetch(spec) => plan_fetch(cx, plan, lock, id, spec),
+        Node::Fetch { spec, .. } => plan_fetch(cx, plan, lock, id, spec),
         Node::Build(_) => unreachable!("builds are not leaves"),
     }
 }

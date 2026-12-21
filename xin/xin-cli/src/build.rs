@@ -1001,10 +1001,10 @@ impl Progress<'_> {
                 // D-111: a git fetch without a commit was just frozen at one: say which, and how
                 // to move on.
                 let frozen = match self.current.borrow().nodes.get(id) {
-                    Some(xin_graph::Node::Fetch(xin_sandbox::fetch::FetchSpec::Git {
-                        rev,
+                    Some(xin_graph::Node::Fetch {
+                        spec: xin_sandbox::fetch::FetchSpec::Git { rev, .. },
                         ..
-                    })) if pinned_now => {
+                    }) if pinned_now => {
                         let what = rev.as_ref().map_or_else(
                             || "the default branch's head now".to_owned(),
                             |r| format!("what {r} names now"),

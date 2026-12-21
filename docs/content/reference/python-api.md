@@ -92,6 +92,7 @@ def fetch(
     submodules: bool | None = None,
     user_agent: str | None = None,
     headers: Mapping[str, str] | None = None,
+    ephemeral: bool | None = None,
     export: Export = False,
 ) -> Node
 ```
@@ -119,6 +120,11 @@ all of them.
 For servers that turn xin away, `user_agent` replaces `xin/<version>` and `headers` adds
 request headers: `headers={"Referer": "https://example.org/"}`. They don't change the pin.
 They are in the graph and the job log: no secrets.
+
+`ephemeral`: a download too big to keep (a large archive only unpacked by a job):
+`xin store gc` collects it even for the latest build, unless a result view links it, and it
+is downloaded again (and checked against its pin) only when a job that uses it has to run.
+Changing it never downloads again; `node.set(ephemeral=True)` sets it later.
 
 ### `xin.literal` {#literal}
 
@@ -1119,7 +1125,8 @@ def Node.set(
 ) -> Node
 ```
 
-Change fields of this node; takes the keyword arguments of `build`.
+Change fields of this node; takes the keyword arguments of `build` (of a fetch:
+`ephemeral`).
 
 A field that was already given (in `build` or another `set`) can only be changed with
 `override=True`; otherwise it is an error naming both lines. A node whose output was
@@ -1315,7 +1322,8 @@ def Selection.set(
 ) -> None
 ```
 
-Change fields of every matching node; takes the keyword arguments of `build`.
+Change fields of every matching node; takes the keyword arguments of `build` (of a
+fetch: `ephemeral`).
 
 The pattern is matched when the graph is written, so nodes declared later are included.
 A pattern that matches nothing is an error. As for `Node.set`, changing a field that is

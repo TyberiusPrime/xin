@@ -225,8 +225,14 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 - Without `sha256` (or with a branch or tag), the first build pins what it got in `xin.lock`
   (trust on first use). Later downloads must match the pin: a mismatch is an error.
   `xin lock update <job id>` forgets the pin; `xin lock list` shows the pins.
+- `meta.ephemeral`: `true` for a download too big to keep (`{"kind": "fetch", "drv": {…},
+  "meta": {"ephemeral": true}}`): no snapshot keeps its output in `xin store gc` unless the
+  result view links it; once it is collected, a build counts the fetch as known and downloads
+  it again (checked against its pin) only when a job that uses it has to run and no server has
+  it (D-115, D-146). Not part of the identity.
 
-The fields in this section's tables are those of `drv`. These kinds have no `meta` fields yet.
+The fields in this section's tables are those of `drv`. Of these kinds only `fetch` has a
+`meta` field, `ephemeral`.
 
 ### `netbuild`: a computation with network (D-83)
 ```json

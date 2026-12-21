@@ -54,7 +54,7 @@ impl Run {
         let lazy = order
             .iter()
             .filter(|id| {
-                matches!(&graph.nodes[*id], Node::Build(_) | Node::Fetch(_))
+                matches!(&graph.nodes[*id], Node::Build(_) | Node::Fetch { .. })
                     && !wanted.contains(*id)
             })
             .filter(|id| {

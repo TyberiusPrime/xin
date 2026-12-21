@@ -364,7 +364,7 @@ impl Kinds {
                 if b.net { Kind::Netbuilds } else { Kind::Builds },
                 b.store.is_some(),
             ),
-            Node::Fetch(_) => (Kind::Fetches, false),
+            Node::Fetch { .. } => (Kind::Fetches, false),
             Node::Ingest { .. } => (Kind::Ingests, false),
             Node::Reference { .. } => (Kind::References, false),
             _ => return None,
@@ -1132,7 +1132,7 @@ fn run(
         differing
             .into_iter()
             .partition(|id| match &sc.graph.nodes[id.as_str()] {
-                Node::Fetch(_) => true,
+                Node::Fetch { .. } => true,
                 Node::Build(b) => b.net,
                 _ => false,
             });

@@ -486,7 +486,7 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// The servers a queued fetch or netbuild asks (D-121).
     fn hosts_of(&self, id: &str) -> BTreeSet<String> {
         match &self.run.graph().nodes[id] {
-            Node::Fetch(spec) => spec.hosts(),
+            Node::Fetch { spec, .. } => spec.hosts(),
             Node::Build(b) => b.hosts.clone(),
             _ => BTreeSet::new(),
         }
@@ -581,7 +581,7 @@ impl<'a, 'f> Engine<'a, 'f> {
     fn queue_leaves(&mut self) {
         while let Some(id) = self.run.sched.leaves.pop_front() {
             let reserve = match &self.run.graph().nodes[&id] {
-                Node::Fetch(spec) => {
+                Node::Fetch { spec, .. } => {
                     let spec = spec.clone();
                     match self.known_fetch(&id, &spec) {
                         Ok(Some((s, v))) => self.finish(id, s, v),
@@ -1546,7 +1546,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let Some(f) = self.cx.load else { return };
         let run = &self.run;
         let graph = run.graph();
-        let is_fetch = |id: &String| matches!(graph.nodes.get(id), Some(Node::Fetch(_)));
+        let is_fetch = |id: &String| matches!(graph.nodes.get(id), Some(Node::Fetch { .. }));
         let is_netbuild =
             |id: &String| matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.net);
         let fetching = run.tasks.values().filter(|id| is_fetch(id)).count();

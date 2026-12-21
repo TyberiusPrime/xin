@@ -1562,6 +1562,47 @@ xin.follow("nixpkgs", "github:NixOS/nixpkgs/ccc")
     }
 }
 
+/// D-115: a fetch can be ephemeral, where it is declared or later with `set` (as a build can);
+/// it takes no build hints.
+#[test]
+fn ephemeral_fetches() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+xin.fetch("a", url="https://example.org/a", ephemeral=True)
+b = xin.fetch("b", url="https://example.org/b")
+b.set(ephemeral=True)
+xin.fetch("c/d", url="https://example.org/d")
+xin.tree["c/*"].set(ephemeral=True)
+xin.fetch("e", url="https://example.org/e")
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let json = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let graph = xin_graph::parse(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
+    assert_eq!(graph.ephemeral_jobs(), ["a", "b", "c/d"], "{json}");
+
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.fetch(\"f\", url=\"https://example.org/f\").set(cpus=2)\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(
+        !o.status.success() && text(&o).contains("unknown field 'cpus' for a node of kind fetch"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// A plain-string script is used as written: no substitution, no de-indenting; in a builder's
 /// language too. A node in an f-string is still caught.
 #[test]

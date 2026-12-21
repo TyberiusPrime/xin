@@ -244,7 +244,7 @@ pub(super) fn leaf(
 /// A fetch a check (D-93) downloads again, its pin from the snapshot's lock. Past the check's
 /// deadline it is answered as usual (from the store).
 fn refetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &Node) -> NodeResult {
-    let Node::Fetch(spec) = node else {
+    let Node::Fetch { spec, .. } = node else {
         return eval_leaf(cx, lock, id, node, None);
     };
     if c.deadline.is_some_and(|d| std::time::Instant::now() >= d) {

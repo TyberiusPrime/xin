@@ -436,6 +436,70 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
     );
 }
 
+/// D-115 for a fetch: GC collects an ephemeral download even for HEAD; the next build
+/// downloads it again only when a job that uses it has to run.
+#[test]
+fn ephemeral_fetches_are_downloaded_again_only_when_needed() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let data: String = (1..=3000).map(|i| format!("{i}\n")).collect();
+    fs::write(dir.join("big.txt"), data).unwrap();
+    let url = format!("file://{}", dir.join("big.txt").display());
+    let graph = |top: &str| {
+        let text = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let (head, _) = text.rsplit_once("}}").unwrap();
+        let nodes = format!(
+            r#",
+"dl": {{"kind": "fetch", "drv": {{"url": "{url}"}}, "meta": {{"ephemeral": true}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "dl"}}, "script": "{top}"}}}}"#
+        );
+        fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}")).unwrap();
+    };
+    graph("cat $in_r > f");
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // HEAD's own download goes.
+    let o = xin(dir, &["store", "gc", "-n"]);
+    assert!(
+        text(&o).contains(" live, 1 would be deleted"),
+        "{}",
+        text(&o)
+    );
+    assert!(xin(dir, &["store", "gc"]).status.success());
+    // Nothing needs it: it isn't downloaded again.
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("known     dl ") && l.ends_with("(its bytes collected)")),
+        "{out}"
+    );
+
+    // `top` changes and has to run: `dl` is downloaded first, and `top` reads it.
+    graph("echo v2; cat $in_r > f");
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("fetched   dl ") && l.contains("(downloaded")),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("results/top/f"))
+            .unwrap()
+            .lines()
+            .count(),
+        3000
+    );
+}
+
 /// Whether the project store has a manifest for the object whose short hash is `short`.
 fn has_manifest(dir: &Path, short: &str) -> bool {
     fn find(p: &Path, short: &str) -> bool {

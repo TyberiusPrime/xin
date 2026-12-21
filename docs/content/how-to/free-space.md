@@ -74,6 +74,11 @@ BAM): mark its job `ephemeral=True`. `xin store gc` then collects its outputs wh
 result view links them. A build doesn't make them again just because they're gone, only when
 a job that uses them has to run.
 
+The same goes for a download too big to keep, such as an archive a job only unpacks:
+`xin.fetch(…, ephemeral=True)`. Once collected, it is downloaded again (and checked against its
+pin) only when a job that uses it has to run. Either kind can be marked later, too:
+`node.set(ephemeral=True)`, or `xin.tree["downloads/*"].set(ephemeral=True)`.
+
 ## Ingested data
 
 Ingested data that nothing uses any more is deleted when its source is still there and unchanged

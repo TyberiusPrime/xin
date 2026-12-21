@@ -258,7 +258,8 @@ class Node:
         return export_as(self, export)
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
-        """Change fields of this node; takes the keyword arguments of `build`.
+        """Change fields of this node; takes the keyword arguments of `build` (of a fetch:
+        `ephemeral`).
 
         A field that was already given (in `build` or another `set`) can only be changed with
         `override=True`; otherwise it is an error naming both lines. A node whose output was
@@ -853,6 +854,8 @@ def check_kwargs(fn: str, given: Mapping[str, object], known: frozenset[str]) ->
 _NODE_FIELDS: dict[str, Any] = json.loads(_xin.node_fields())
 KIND_FIELDS: dict[str, tuple[str, ...]] = {k: tuple(f["drv"]) for k, f in _NODE_FIELDS["kinds"].items()}
 """The fields of each kind's `drv`."""
+KIND_META: dict[str, tuple[str, ...]] = {k: tuple(f["meta"]) for k, f in _NODE_FIELDS["kinds"].items()}
+"""The fields of each kind's `meta` (a fetch's `ephemeral`; a build's, see `META`)."""
 DRV = KIND_FIELDS["build"]
 NET_DRV = KIND_FIELDS["netbuild"]  # D-83: one output; `oh` pins it
 BUILDS = ("build", "netbuild")
@@ -1201,7 +1204,7 @@ class State:
             )
         conv = convert_fields(fields, f"{pattern}: ")
         op = SetOp(pattern, conv, override, stack)
-        recipe = [k for k in conv if k in DRV + NET_DRV or (pattern in self.nodes and self.nodes[pattern].kind not in BUILDS)]
+        recipe = [k for k in conv if k in DRV + NET_DRV or ((n := self.nodes.get(pattern)) is not None and n.kind not in BUILDS and k not in KIND_META[n.kind])]
         if exact and pattern in self.frozen and recipe:
             raise XinError(
                 f"{pattern} can't be changed: the program read it before, and what it read came from the recipe as it was\n"
@@ -1251,7 +1254,7 @@ class State:
         if n.kind in BUILDS:
             bad = [k for k in vals if k not in _drv(n.kind) + RESOURCES + META]
         else:
-            bad = [k for k in vals if k not in KIND_FIELDS[n.kind]]
+            bad = [k for k in vals if k not in KIND_FIELDS[n.kind] + KIND_META[n.kind]]
         try:
             if bad:
                 raise ValueError(f"unknown field {bad[0]!r} for a node of kind {n.kind}")
@@ -1389,10 +1392,14 @@ def _drv(kind: str) -> tuple[str, ...]:
 
 def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
     if n.kind not in BUILDS:
-        drv = {k: STATE.flake_url(v) if isinstance(v, Flake) else v for k, v in sorted(vals.items())}
+        kmeta = KIND_META[n.kind]
+        drv = {k: STATE.flake_url(v) if isinstance(v, Flake) else v for k, v in sorted(vals.items()) if k not in kmeta}
         if isinstance(f := vals.get("flake"), Flake) and f.override_inputs:
             drv["override_inputs"] = STATE.flake_overrides(f)
-        return {"kind": n.kind, "drv": drv}
+        node: dict[str, Any] = {"kind": n.kind, "drv": drv}
+        if meta := {k: vals[k] for k in kmeta if k in vals}:
+            node["meta"] = meta
+        return node
     drv = {k: vals[k] for k in _drv(n.kind) if k in vals}
     meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
     if isinstance(meta.get("store"), (Store, Remote)):
@@ -1554,7 +1561,8 @@ class Selection:
         self.pattern = pattern
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> None:
-        """Change fields of every matching node; takes the keyword arguments of `build`.
+        """Change fields of every matching node; takes the keyword arguments of `build` (of a
+        fetch: `ephemeral`).
 
         The pattern is matched when the graph is written, so nodes declared later are included.
         A pattern that matches nothing is an error. As for `Node.set`, changing a field that is

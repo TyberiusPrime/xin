@@ -237,7 +237,12 @@ pub enum Node {
         inputs: BTreeMap<String, RefExpr>,
     },
     /// A download or git checkout (D-39). Output: `out`.
-    Fetch(FetchSpec),
+    Fetch {
+        spec: FetchSpec,
+        /// `meta.ephemeral` (D-115): no snapshot keeps its output; downloaded again (and
+        /// checked against its pin) only when needed. Not hashed.
+        ephemeral: bool,
+    },
     Build(Box<BuildNode>),
 }
 
@@ -422,7 +427,7 @@ impl Graph {
             Some(Node::Build(b)) => b.group(id),
             n => {
                 let kind = match n {
-                    Some(Node::Fetch(_)) => "fetch",
+                    Some(Node::Fetch { .. }) => "fetch",
                     _ => "leaf",
                 };
                 match id.rsplit_once('/') {
@@ -494,7 +499,11 @@ impl Graph {
         let mut v: Vec<String> = self
             .nodes
             .iter()
-            .filter(|(_, n)| matches!(n, Node::Build(b) if b.ephemeral))
+            .filter(|(_, n)| match n {
+                Node::Build(b) => b.ephemeral,
+                Node::Fetch { ephemeral, .. } => *ephemeral,
+                _ => false,
+            })
             .map(|(id, _)| id.clone())
             .collect();
         v.sort();
@@ -886,6 +895,15 @@ struct ArgInputRaw {
     path: Option<String>,
 }
 
+/// A fetch's `meta`.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FetchMeta {
+    /// D-115: its output is downloaded again when needed, so GC needn't keep it.
+    #[serde(default)]
+    ephemeral: bool,
+}
+
 /// The `meta` of the kinds that have no hints.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1009,7 +1027,10 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
         "ingest" | "reference" => (fields_of::<PathDrv>().to_vec(), vec![]),
         "literal" => (fields_of::<LiteralDrv>().to_vec(), vec![]),
         "nix" => (fields_of::<NixDrv>().to_vec(), vec![]),
-        "fetch" => (fields_of::<FetchDrv>().to_vec(), vec![]),
+        "fetch" => (
+            fields_of::<FetchDrv>().to_vec(),
+            fields_of::<FetchMeta>().to_vec(),
+        ),
         _ => return None,
     };
     Some(KindFields { drv, meta })
@@ -1550,8 +1571,11 @@ fn parse_node(
             }
         }
         "fetch" => {
-            let (d, NoMeta {}) = node_parts(id, drv, raw.meta)?;
-            Node::Fetch(parse_fetch(id, d)?)
+            let (d, m): (FetchDrv, FetchMeta) = node_parts(id, drv, raw.meta)?;
+            Node::Fetch {
+                spec: parse_fetch(id, d)?,
+                ephemeral: m.ephemeral,
+            }
         }
         "build" => {
             let (d, m): (BuildDrv, BuildMeta) = node_parts(id, drv, raw.meta)?;
@@ -2417,7 +2441,7 @@ mod tests {
             .collect();
         insta::assert_snapshot!(table.join("\n"), @r"
         build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
-        fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta 
+        fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta ephemeral
         ingest: drv path | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace hosts
@@ -2599,7 +2623,10 @@ mod tests {
             r#""f":{"kind":"fetch","drv":{"url":["https://a/x","https://b/x"]}}"#,
         ))
         .unwrap();
-        let Node::Fetch(xin_sandbox::fetch::FetchSpec::Url { url, mirrors, .. }) = &g.nodes["f"]
+        let Node::Fetch {
+            spec: xin_sandbox::fetch::FetchSpec::Url { url, mirrors, .. },
+            ..
+        } = &g.nodes["f"]
         else {
             panic!()
         };
@@ -2612,7 +2639,11 @@ mod tests {
             r#""f":{"kind":"fetch","drv":{"git":"https://a/r","user_agent":"Mozilla/5.0","headers":{"Referer":"https://a/"}}}"#,
         ))
         .unwrap();
-        let Node::Fetch(xin_sandbox::fetch::FetchSpec::Git { http, .. }) = &g.nodes["f"] else {
+        let Node::Fetch {
+            spec: xin_sandbox::fetch::FetchSpec::Git { http, .. },
+            ..
+        } = &g.nodes["f"]
+        else {
             panic!()
         };
         assert_eq!(http.user_agent.as_deref(), Some("Mozilla/5.0"));

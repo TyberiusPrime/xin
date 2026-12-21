@@ -510,7 +510,7 @@ impl World {
         let lock = xin_store::LockFile::load(lock).pass()?;
         let mut out = BTreeMap::new();
         for (id, node) in &graph.nodes {
-            let crate::format::Node::Fetch(spec) = node else {
+            let crate::format::Node::Fetch { spec, .. } = node else {
                 continue;
             };
             let Some(pin) = xin_sandbox::fetch::pin_of(&lock, spec).ok().flatten() else {

@@ -256,7 +256,7 @@ impl Report {
             }
         }
         for (id, st) in &eval.nodes {
-            let fetch = matches!(graph.nodes.get(id), Some(xin_graph::Node::Fetch(_)));
+            let fetch = matches!(graph.nodes.get(id), Some(xin_graph::Node::Fetch { .. }));
             if let Some((what, text)) = r.node(store, id, fetch, st, sources, walls) {
                 r.lines.push(status(what, &text));
             }
