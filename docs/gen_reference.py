@@ -6,18 +6,19 @@
 
 Run it from anywhere after changing the CLI or the package:
 
-    python3 docs/gen_reference.py [path/to/xin]
+    python3 docs/gen_reference.py
 
-The `xin` binary defaults to the one on PATH. The package is read with `ast`, not imported:
-it needs the embedded interpreter's `_xin` module.
+It builds `xin` first (`cargo build`, in `xin/`) and asks cargo where the binary is, so the
+pages never come from a stale one (wherever `CARGO_TARGET_DIR` points). The package is read
+with `ast`, not imported: it needs the embedded interpreter's `_xin` module.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -277,15 +278,31 @@ def python_api() -> str:
     return "\n".join(parts)
 
 
+def build_xin() -> str:
+    """Build the `xin` binary and return its path, as cargo reports it."""
+    out = subprocess.run(
+        ["cargo", "build", "-p", "xin-cli", "--bin", "xin", "--message-format=json-render-diagnostics"],
+        cwd=REPO / "xin",
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    if out.returncode != 0:
+        raise SystemExit("cargo build failed")
+    for line in out.stdout.splitlines():
+        msg = json.loads(line)
+        if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "xin" and msg.get("executable"):
+            return msg["executable"]
+    raise SystemExit("cargo build reported no `xin` binary")
+
+
 def main() -> None:
-    xin = sys.argv[1] if len(sys.argv) > 1 else "xin"
+    if len(sys.argv) > 1:
+        raise SystemExit("usage: python3 docs/gen_reference.py (it builds xin itself)")
+    exe = build_xin()
     OUT.mkdir(parents=True, exist_ok=True)
-    exe = str(Path(xin).resolve()) if "/" in xin else shutil.which(xin)
-    if exe is None:
-        raise SystemExit(f"{xin}: not found; give the path to the binary")
     (OUT / "cli.md").write_text(cli(exe))
     (OUT / "python-api.md").write_text(python_api())
-    print(f"wrote {OUT / 'cli.md'} and {OUT / 'python-api.md'}")
+    print(f"wrote {OUT / 'cli.md'} and {OUT / 'python-api.md'} (with {exe})")
 
 
 if __name__ == "__main__":

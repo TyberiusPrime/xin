@@ -13,7 +13,7 @@ Building `xin-py` needs `PYO3_PYTHON` pointing at a Python 3.14 (the dev shell s
 Overviews: `docs/content/reference/store-layout.md`, `docs/content/reference/graph-format.md`.
 User docs: `docs/content/` (a Hugo site, `hugo` in `docs/`), organised by Diátaxis: tutorials,
 how-to, reference, explanation. After changing the CLI or the `xin` package, regenerate the two
-generated reference pages: `python3 docs/gen_reference.py target_claude/debug/xin`.
+generated reference pages: `python3 docs/gen_reference.py` (it builds `xin` first).
 `examples/` has small projects for manual testing (each with a README).
 
 ## Ground rules for the crates
