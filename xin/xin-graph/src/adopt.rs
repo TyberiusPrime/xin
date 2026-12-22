@@ -19,6 +19,14 @@ use crate::eval::{netbuild_key, netbuild_pin, netbuild_pin_value};
 pub enum AdoptError {
     #[error(transparent)]
     Store(#[from] Passed<StoreError>),
+    #[error(transparent)]
+    Io(#[from] Passed<std::io::Error>),
+    /// A netbuild's output is a directory (its script runs in it): a file can't be one.
+    #[error(
+        "{0}: not a directory: a netbuild's output is a directory, the one its script writes \
+         into; put the data into one, with the names the netbuild gives it"
+    )]
+    NotADirectory(std::path::PathBuf),
     /// The store claims other outputs for the identity of `oh`: a damaged claim.
     #[error("{ih} names output {oh}, but its claim in the store names {canonical:?}")]
     Conflict {
@@ -53,12 +61,16 @@ pub struct Adopted {
     pub claimed_before: bool,
 }
 
-/// Take the data at `src` (a file or directory) as the output of netbuild `job` (D-159):
-/// ingest it, write the identity and an execution record, claim it, and pin it in the lock
+/// Take the directory `src` as the output of netbuild `job` (D-159), laid out as the
+/// netbuild would leave it (a file is refused: no netbuild's output is one): ingest it, write the identity and an execution record, claim it, and pin it in the lock
 /// (`pin`; the caller saves the lock). Pins nothing when the graph pins the netbuild.
 pub fn adopt_netbuild(store: &Store, job: &str, src: &Path, pin: Pin) -> Result<Adopted> {
     let start = jiff::Timestamp::now();
     let t0 = Instant::now();
+    // Followed if a symlink, as the ingest does.
+    if !fs_err::metadata(src).pass()?.is_dir() {
+        Err(AdoptError::NotADirectory(src.to_owned()))?;
+    }
     let (oh, how) = store.ingest(src).pass()?;
     let ih = store
         .put_recipe(&xin_sandbox::exec::netbuild_identity(&oh))
@@ -199,12 +211,35 @@ mod tests {
     fn a_netbuild_the_graph_pins_keeps_the_lock() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
-        let src = tmp.path().join("a.fq.gz");
-        fs::write(&src, "the right bytes").unwrap();
+        let src = tmp.path().join("repaired");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.fq.gz"), "the right bytes").unwrap();
         let damaged = Value::str("damaged").encode_with_id::<Oh>().1;
         let a = adopt_netbuild(&store, "raw/a", &src, Pin::Graph(damaged)).unwrap();
         assert_eq!(a.previous, Some(damaged));
         assert!(store.lookup(&a.ih).unwrap().is_some());
         assert_eq!(records(&store, &a.ih)[0]["recipe"], Value::Null);
+    }
+
+    #[test]
+    fn a_file_is_no_netbuilds_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let src = tmp.path().join("a.fq.gz");
+        fs::write(&src, "the right bytes").unwrap();
+        let damaged = Value::str("damaged").encode_with_id::<Oh>().1;
+        let e = adopt_netbuild(&store, "raw/a", &src, Pin::Graph(damaged)).unwrap_err();
+        assert!(matches!(e.current_context(), AdoptError::NotADirectory(_)));
+        // Nothing came into the store.
+        assert!(
+            store
+                .exec_records(&xin_sandbox::exec::netbuild_ih(&damaged))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            fs::read_dir(store.root().join("r")).map_or(0, |d| d.count()),
+            0
+        );
     }
 }

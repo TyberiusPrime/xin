@@ -4450,7 +4450,10 @@ source is fixed. Repairing the data downstream (a patch job) keeps both copies, 
 netbuild pinned to what is wrong; rewriting the object in place breaks its OH (D-7) and keeps
 every result made from the damaged data, as their IHs don't change. Since a netbuild is
 identified by its output (D-83), its result needs no run:
-- **`xin lock adopt <job> <path>`** ingests the path (a reflink where the file system can), writes the identity `{v, kind: netbuild, outputs: {out}}` to `d/`,
+- **`xin lock adopt <job> <path>`** takes a directory, laid out as the netbuild's output (its
+  script writes into it, so every netbuild's output is one); a file is refused, since as a
+  single-file object it would break its users' paths (`$in_n/<name>`) and no later run could
+  match it. It ingests the path (a reflink where the file system can), writes the identity `{v, kind: netbuild, outputs: {out}}` to `d/`,
   an execution record, and the claim under that IH; then pins the OH for the netbuild's recipe
   hash. The next build finds the result like any pinned netbuild's: nothing runs, and what used
   the old output builds again (new input OH).

@@ -50,7 +50,11 @@ so the answer doesn't change because a server's did.
 
 When a server gave a netbuild damaged data (an error page in the middle of a download, say),
 its pin holds the damaged output, and running it again may not help while the server is
-broken. Repair the data yourself, as the netbuild should have made it, and adopt it:
+broken. Repair the data yourself, as the netbuild should have made it, and adopt it.
+
+What you adopt is a directory, like every netbuild's output (its script writes into it), with
+the same names the netbuild gives its files: `/scratch/run7-repaired/run7.fq.gz`, not the file
+on its own. `xin job show raw/run7` names the old output, to compare with.
 
 ```console
 $ xin lock adopt raw/run7 /scratch/run7-repaired

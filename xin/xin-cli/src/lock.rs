@@ -46,10 +46,11 @@ pub(crate) enum LockCmd {
         #[arg(long, default_value = "xin.lock")]
         lock: PathBuf,
     },
-    /// Take a file or directory as a netbuild's output, in place of what it downloaded.
+    /// Take a directory as a netbuild's output, in place of what it downloaded.
     ///
     /// For data a source served damaged and that you repaired yourself, while the source can't
-    /// give it again. The data is copied into the store (a reflink where the file system can),
+    /// give it again. The directory holds the output as the netbuild would have left it, file
+    /// names included (`xin job show <job>` names the old output, to compare). The data is copied into the store (a reflink where the file system can),
     /// becomes the netbuild's result and its pin in the lock, without running it. The next
     /// build uses it, and builds again what used the old output. Its runs say `adopted` and
     /// where the data came from (`xin job log`); `xin check` still runs the netbuild against
@@ -59,7 +60,9 @@ pub(crate) enum LockCmd {
         /// The netbuild's job id.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
-        /// The data: its output, as the netbuild would have made it.
+        /// A directory: the output as the netbuild would have left it, with the same file
+        /// names (its script writes into its output directory). A single file is refused: put
+        /// it into a directory under the name the netbuild gives it.
         path: PathBuf,
     },
 }
@@ -151,7 +154,7 @@ fn adopt(cx: &Ctx, job: &str, path: &Path) -> Res<ExitCode> {
         ));
     }
     if !path.exists() {
-        return Err(err!("{}: no such file or directory", path.display()));
+        return Err(err!("{}: no such directory", path.display()));
     }
     let store = cx.open()?;
     let lock_path = project.lock();

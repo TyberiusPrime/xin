@@ -100,6 +100,25 @@ fn adopted_data_replaces_a_netbuilds_pin() {
         "{out}"
     );
 
+    // A netbuild's output is a directory: a file is refused, and nothing changes.
+    let o = xin(
+        dir,
+        &[
+            "lock",
+            "adopt",
+            "net",
+            fixed.join("noise").to_str().unwrap(),
+        ],
+    );
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("not a directory: a netbuild's output is a directory"),
+        "{}",
+        text(&o)
+    );
+    let o = xin(dir, &["lock", "show", "net"]);
+    assert!(text(&o).contains(&adopted), "{}", text(&o));
+
     // Only netbuilds.
     let o = xin(dir, &["lock", "adopt", "job", fixed.to_str().unwrap()]);
     assert!(!o.status.success());

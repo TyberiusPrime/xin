@@ -1,0 +1,762 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ I can't query for the inputs to runnig jobs (which haven't suceeded once yet) 
+  'xin log show <trivial name> says the ih_ is not in this store...             
+  so it can find the ih_, but then...                                           
+
+  Searched for 2 patterns, ran 3 shell commands (ctrl+o to expand)
+
+● Looking at where the snapshot entry for an unfinished job gets its ih vs.
+  where the recipe is written to d/.
+
+  Searched for 4 patterns, ran 2 shell commands (ctrl+o to expand)
+
+● Hypothesis forming: the entry comes from an earlier snapshot where the job was
+  superseded/interrupted, whose ih never had its recipe written. Checking.
+
+  Searched for 4 patterns, ran 4 shell commands (ctrl+o to expand)
+
+● xin job show reads the newest finished snapshot, which for a never-succeeded
+  job holds an ih that points at no recipe in d/. I'm fixing it to write the
+  recipe as soon as the ih is computed at lookup. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  xin-graph/src/eval/engine.rs:20:use super::lookup::{lookup_wave, pin_n
+     etbuilds, put_recipe};
+     xin-graph/src/eval/engine.rs:673:            cx.store.put_recipe(&spec
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +10 -1
+      17  use super::build::{Built, Ready, build_task, job_objects, netbu
+          ild_pin_value};
+      18  use super::check::{self, CHECKED_COLD};
+      19  use super::estimates::{Estimates, reservation};
+      20 -use super::lookup::{lookup_wave, pin_netbuilds};               
+      20 +use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};   
+      21  use super::run::{Run, supersede};
+      22  use super::transfers::{After, Maker, Transfers, again, remake_f
+          ailure, remake_of};
+      23  use super::{
+     ...
+      757          let mut wave = std::mem::take(&mut self.run.sched.look
+           ups);
+      758          self.report_load(wave.len());
+      759          let unpinned = pin_netbuilds(&mut self.lock, &mut wave
+           , &mut self.run.sched.ihs);
+      760 +        // After pinning: a pinned netbuild's IH names its ide
+          +ntity, not its recipe (D-83).                                 
+      761 +        let put = wave                                        
+      762 +            .iter()                                           
+      763 +            .chain(unpinned.iter().map(|(r, _)| r))           
+      764 +            .try_for_each(|r| put_recipe(self.cx, r));        
+      765 +        if let Err(e) = put {                                 
+      766 +            self.fatal = Some(e);                             
+      767 +            return;                                           
+      768 +        }                                                     
+      769          let results = match lookup_wave(self.cx, wave, &mut se
+           lf.transfers) {
+      770              Ok(r) => r,
+      771              Err(e) => {
+  ⎿  Updated xin/xin-graph/src/eval/lookup.rs +4 -5
+      159                      };
+      160                      match found {
+      161                          AttachedHit::Glued { from, outputs } =
+           > {
+      162 -                            put_recipe(cx, &r)?;              
+      162                              hit(&r, outputs, Some(from.clone()
+           ), Some(from))
+      163                          }
+      164                          // The attached store's GC took the by
+           tes, not the realisation (D-146).
+      165                          AttachedHit::Known { from, outputs } =
+           > {
+      167 -                            put_recipe(cx, &r)?;              
+      166                              hit(&r, outputs, Some(from), None)
+      167                          }
+      168                          AttachedHit::Blocked => Some((Status::
+           Blocked { ih: r.ih }, None)),
+     ...
+      172                  _ => match remote_hits.get(&r.ih) {
+      173                      Some((_, h)) if h.conflicted => Some((Stat
+           us::Blocked { ih: r.ih }, None)),
+      174                      Some((i, h)) if h.outputs.keys().eq(r.job.
+           outputs.iter()) => {
+      177 -                        put_recipe(cx, &r)?;                  
+      175                          let from = Some(cx.remotes[*i].name().
+           to_owned());
+      176                          used.push((r.ih, h.outputs.clone(), r.
+           store.clone()));
+      177                          hit(&r, h.outputs.clone(), from, None)
+     ...
+      188      out
+      189  }
+      190 
+      194 -/// Keep the recipe of a hit found elsewhere in `d/` (not in a
+          - dry run, D-147).                                             
+      195 -fn put_recipe(cx: &Context, r: &Ready) -> Result<(), Report<Ev
+          -alError>> {                                                   
+      191 +/// Keep the recipe of a job whose IH is known in `d/`, before
+          + it is looked up (not in a dry                                
+      192 +/// run, D-147): every IH a snapshot names has its recipe, als
+          +o that of a job superseded,                                   
+      193 +/// interrupted or blocked before it ran (D-157).             
+      194 +pub(super) fn put_recipe(cx: &Context, r: &Ready) -> Result<()
+          +, Report<EvalError>> {                                        
+      195      if cx.plan.is_none() {
+      196          cx.store.put_recipe(&r.identity()).pass()?;
+      197      }
+
+● Now a regression test. Looking for an existing test that leaves a job
+  superseded/interrupted.
+
+  Searched for 2 patterns, listed 2 directories, ran 3 shell commands (ctrl+o to expand)
+
+● Adding a check to the simulator's property checker: every IH an evaluation
+  names must have its recipe in d/ (this runs across all sim tests and the
+  fuzzer).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/sim/mod.rs'…)
+  ⎿   xin/xin-graph/src/eval/engine.rs | 11 ++++++++++-
+      xin/xin-graph/src/eval/lookup.rs | 13 +++++--------
+      xin/xin-graph/src/sim/mod.rs     | 21 +++++++++++++++++++++
+      3 files changed, 36 insertions(+), 9 deletions(-)
+  ⎿  Updated xin/xin-graph/src/sim/mod.rs +21
+  ⎿  Updated xin/xin-graph/src/eval/lookup.rs +1 -3
+  ⎿  (a git step in this command can move the working tree, so these may be
+     its changes, not edits) (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The check catches real gaps (e.g. a job that failed before it ever ran, x 
+  (failed)). Now with the fix in place, the full suite:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Unrelated stale build-script output for xin-py (doubled xin/xin path). Forcing
+  the build script to run again:
+
+● Bash(touch xin-py/build.rs && cargo nextest run 2>&1 | tail -8)
+  ⎿          PASS [  19.008s] (330/366) xin-graph::sim scenarios
+             PASS [  29.161s] (331/366) xin-graph::sim fuzz_small_worlds
+     ────────────
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      73  {"run_id":"7f1c8cd3-c14e-4c60-a151-8b07b33682d8","line":2451,"n
+          ew":null,"old":null}
+      74  {"run_id":"7f1c8cd3-c14e-4c60-a151-8b07b33682d8","line":3094,"n
+          ew":null,"old":null}
+      75  {"run_id":"7f1c8cd3-c14e-4c60-a151-8b07b33682d8","line":2902,"n
+          ew":null,"old":null}
+      76 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":2792,"n
+         +ew":null,"old":null}                                           
+      77 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":3047,"n
+         +ew":null,"old":null}                                           
+      78 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":3134,"n
+         +ew":null,"old":null}                                           
+      79 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":3169,"n
+         +ew":null,"old":null}                                           
+      80 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":2472,"n
+         +ew":null,"old":null}                                           
+      81 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":2630,"n
+         +ew":null,"old":null}                                           
+      82 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":2966,"n
+         +ew":null,"old":null}                                           
+      83 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":3231,"n
+         +ew":null,"old":null}                                           
+      84 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":3199,"n
+         +ew":null,"old":null}                                           
+      85 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":2451,"n
+         +ew":null,"old":null}                                           
+      86 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":3094,"n
+         +ew":null,"old":null}                                           
+      87 +{"run_id":"92b504d6-1b06-4b01-9c07-9a21c65b7a43","line":2902,"n
+         +ew":null,"old":null}                                           
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The golden tests pass when run alone. The .pending-snap file is an insta
+  leftover that a test wrote, so I'll restore it and run the whole suite again:
+
+● Bash(git checkout xin-graph/src/.format.rs.pending-snap && cargo nextest run
+      --no-fail-fast 2>&1 | grep -E "FAIL|Summary" | head; git checkout
+      xin-graph/src/.format.…)
+  ⎿  Updated 1 path from the index
+             FAIL [   0.003s] (301/366) xin-store::golden golden_vectors
+         test golden_vectors ... FAILED
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -12
+  ⎿  (a git step in this command can move the working tree, so these may be
+     its changes, not edits) (ctrl+o to expand)
+
+● Bash(cargo nextest run --no-fail-fast 2>&1 | grep -A15 "golden golden_vectors"
+      | head -30)
+  ⎿          FAIL [   0.003s] (298/366) xin-store::golden golden_vectors
+       stdout ───
+     … +19 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      73  {"run_id":"7f1c8cd3-c14e-4c60-a151-8b07b33682d8","line":2451,"n
+          ew":null,"old":null}
+      74  {"run_id":"7f1c8cd3-c14e-4c60-a151-8b07b33682d8","line":3094,"n
+          ew":null,"old":null}
+      75  {"run_id":"7f1c8cd3-c14e-4c60-a151-8b07b33682d8","line":2902,"n
+          ew":null,"old":null}
+      76 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2792,"n
+         +ew":null,"old":null}                                           
+      77 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":3047,"n
+         +ew":null,"old":null}                                           
+      78 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":3134,"n
+         +ew":null,"old":null}                                           
+      79 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":3169,"n
+         +ew":null,"old":null}                                           
+      80 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2472,"n
+         +ew":null,"old":null}                                           
+      81 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2630,"n
+         +ew":null,"old":null}                                           
+      82 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2966,"n
+         +ew":null,"old":null}                                           
+      83 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":3199,"n
+         +ew":null,"old":null}                                           
+      84 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":3231,"n
+         +ew":null,"old":null}                                           
+      85 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2451,"n
+         +ew":null,"old":null}                                           
+      86 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":3094,"n
+         +ew":null,"old":null}                                           
+      87 +{"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2902,"n
+         +ew":null,"old":null}                                           
+
+● Bash(sed -n 100,115p xin-store/tests/golden.rs; cargo nextest run
+      --no-fail-fast 2>&1 | grep -A2 "panicked" | head)
+  ⎿          })
+             .collect();
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      85  {"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2451,"n
+          ew":null,"old":null}
+      86  {"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":3094,"n
+          ew":null,"old":null}
+      87  {"run_id":"a7b178ee-05d5-4cb5-acf1-7ce3734f48ab","line":2902,"n
+          ew":null,"old":null}
+      88 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2792,"n
+         +ew":null,"old":null}                                           
+      89 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":3047,"n
+         +ew":null,"old":null}                                           
+      90 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":3134,"n
+         +ew":null,"old":null}                                           
+      91 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":3169,"n
+         +ew":null,"old":null}                                           
+      92 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2472,"n
+         +ew":null,"old":null}                                           
+      93 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2966,"n
+         +ew":null,"old":null}                                           
+      94 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2630,"n
+         +ew":null,"old":null}                                           
+      95 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":3199,"n
+         +ew":null,"old":null}                                           
+      96 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":3231,"n
+         +ew":null,"old":null}                                           
+      97 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2451,"n
+         +ew":null,"old":null}                                           
+      98 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2902,"n
+         +ew":null,"old":null}                                           
+      99 +{"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":3094,"n
+         +ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● CARGO_MANIFEST_DIR got baked in with a doubled path, the same stale-build
+  quirk as xin-py. Rebuilding that test binary:
+
+● Bash(touch xin-store/tests/golden.rs && cargo nextest run --no-fail-fast 2>&1
+      | grep -E "FAIL|Summary" | head -5; git status --short)
+  ⎿       Summary [  31.614s] 366 tests run: 366 passed, 2 skipped
+      M xin-graph/src/.format.rs.pending-snap
+      M xin-graph/src/eval/engine.rs
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+       97  {"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2451,"
+           new":null,"old":null}
+       98  {"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":2902,"
+           new":null,"old":null}
+       99  {"run_id":"aabb3cbb-c1b3-4f5e-bef2-6f6fd1727f44","line":3094,"
+           new":null,"old":null}
+      100 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":2792,"
+          +new":null,"old":null}                                         
+      101 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":3047,"
+          +new":null,"old":null}                                         
+      102 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":3134,"
+          +new":null,"old":null}                                         
+      103 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":3169,"
+          +new":null,"old":null}                                         
+      104 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":2472,"
+          +new":null,"old":null}                                         
+      105 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":2630,"
+          +new":null,"old":null}                                         
+      106 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":2966,"
+          +new":null,"old":null}                                         
+      107 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":3199,"
+          +new":null,"old":null}                                         
+      108 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":2451,"
+          +new":null,"old":null}                                         
+      109 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":3231,"
+          +new":null,"old":null}                                         
+      110 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":2902,"
+          +new":null,"old":null}                                         
+      111 +{"run_id":"08a7ee5f-5b36-4924-b43a-cf082e154e3d","line":3094,"
+          +new":null,"old":null}                                         
+
+● All 366 pass, clippy is clean. Now recording D-157 and committing.
+
+● Bash(git checkout xin-graph/src/.format.rs.pending-snap && python3 - <<'EOF'
+      p='../docs/design.md'…)
+  ⎿  Updated 1 path from the index
+       jj config set --user user.name "Some One"
+       jj config set --user user.email "someone@example.com"
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -36
+  ⎿  Updated docs/design.md +12
+  ⎿  (a git step in this command can move the working tree, so these may be
+     its changes, not edits) (ctrl+o to expand)
+
+● I fixed and committed this as D-157.
+
+  Cause: xin job show <name> reads the newest finished snapshot that contains
+  the job. A running build has no result yet, so that is an earlier build. In
+  that build, a job that has never succeeded ended superseded, interrupted or
+  failed, for example after a Ctrl-C while it was still queued. Its entry has an
+  ih, computed when the job was looked up. But xin only wrote the recipe to d/
+  when the job actually started or a cached result was found elsewhere. So the
+  ih in the snapshot pointed at nothing, and you got "its recipe ih_… is not in
+  this store".
+
+  Fix: each batch of lookups now writes its jobs' recipes to d/ as soon as their
+  ih is known. This happens after netbuilds are pinned, so a pinned netbuild's
+  ih matches what is written. Dry runs skip it, and the cost is one file check
+  per job.
+  - The change is in xin-graph/src/eval/engine.rs (look_up) and
+    xin-graph/src/eval/lookup.rs (put_recipe, which now covers every job rather
+    than only results found elsewhere).
+  - I added a check to the simulator's property checker in
+    xin-graph/src/sim/mod.rs: every ih in every status of every build must have
+    its recipe in d/. All the sim tests and the fuzzer run it. Without the fix
+    it fails, including for a job that failed before it ever ran.
+  - The full test suite passes (366 tests, 2 skipped) and clippy reports no
+    warnings. D-157 is recorded in docs/design.md.
+
+  Limitations:
+  - Existing stores: the fix applies from the next build that looks the job up.
+    Builds already in the history keep their recipe-less ihs. Starting a new
+    build of that job (or restarting the current one) writes the recipe.
+  - Old entry is shown: xin job show still shows the job as the newest finished
+    snapshot recorded it, with its old state (e.g. superseded), not "running".
+    If the job's recipe changed since then, you see the old inputs. Showing the
+    live build's version would need a separate change.
+
+  Test-environment issues, not caused by this change: two leftover build outputs
+  had a doubled /project/xin/xin/ path baked in, which broke the xin-py build
+  and the xin-store golden tests. Rebuilding them fixed it. A test also rewrites
+  the tracked file xin-graph/src/.format.rs.pending-snap; I restored it each
+  time.
+✻ Crunched for 6m 18s · done 11:20 AM
+
+❯ hmpf... that showing of the old entry is going to trip somebody...            
+
+● Agreed. Let me see what a running build leaves on disk that job show could
+  use.
+
+  Listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+
+● Nothing on disk records a build in flight, and a running job's ih can't be
+  recomputed from the graph, so it comes down to two options; which one do you
+  want? · summary
+
+● Answered Claude's questions:
+  ⎿  · `xin job show <job>` falls back to an older finished snapshot while a 
+     build is running, so it shows a stale entry (e.g. 'superseded', possibly 
+     old inputs). A running build records nothing per job on disk until it 
+     finishes. How should this be fixed? → Just say so
+
+● Going with the warning. Checking how the CLI already tells a running build
+  from a killed one:
+
+  Searched for 2 patterns, ran 4 shell commands (ctrl+o to expand)
+
+● I'm writing the warning now: it appears only when an unfinished build has the
+  job, and the shown entry wouldn't match, either because the old entry failed
+  or because the job or its dependencies differ in the running build's graph. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/snapshot.rs'…)
+  ⎿  299:fn s<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +74
+      1551      Ok(None)
+      1552  }
+      1553 
+      1554 +/// A build without a result yet (still running, or killed) t
+           +hat has `job`, newer than `shown`,                           
+      1555 +/// the snapshot whose entry for it is shown (`None`: none ha
+           +s one): its snapshot, and whether                            
+      1556 +/// that entry may not be what it builds (D-158). It may not 
+           +when the entry didn't succeed                                
+      1557 +/// (superseded, interrupted, failed: the build may run it wi
+           +th other inputs), or when the job                            
+      1558 +/// or a job it depends on is another in that build's graph. 
+           +Data the graph only names (an                                
+      1559 +/// ingest's files) isn't compared.                          
+      1560 +pub fn unfinished_with(                                      
+      1561 +    store: &Store,                                           
+      1562 +    job: &str,                                               
+      1563 +    shown: Option<(&Snap, &BTreeMap<String, Value>)>,        
+      1564 +) -> Option<(Snap, bool)> {                                  
+      1565 +    let history = store.history().ok()?;                     
+      1566 +    let newer = history                                      
+      1567 +        .iter()                                              
+      1568 +        .rev()                                               
+      1569 +        .take_while(|e| shown.is_none_or(|(s, _)| e.snap != *
+           +s));                                                         
+      1570 +    for e in newer {                                         
+      1571 +        let finished = store                                 
+      1572 +            .snapshot_result(&e.snap)                        
+      1573 +            .ok()                                            
+      1574 +            .is_some_and(|r| r.is_some());                   
+      1575 +        if finished {                                        
+      1576 +            continue;                                        
+      1577 +        }                                                    
+      1578 +        let Some(now) = graph_of(store, &e.snap) else {      
+      1579 +            continue;                                        
+      1580 +        };                                                   
+      1581 +        if !now.nodes.contains_key(job) {                    
+      1582 +            continue;                                        
+      1583 +        }                                                    
+      1584 +        let Some((snap, entry)) = shown else {               
+      1585 +            return Some((e.snap, true));                     
+      1586 +        };                                                   
+      1587 +        let ok = matches!(                                   
+      1588 +            s(entry, "state"),                               
+      1589 +            "built" | "cached" | "known" | "placed" | "fetche
+           +d" | "ingested" | "written"                                  
+      1590 +                | "referenced" | "resolved"                  
+     … +40 lines (ctrl+o to expand)
+
+● Hooking it into job show/enter (via entry) and job log (via log::find), and
+  into the "not built yet" error:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/job.rs'…)
+  ⎿  Updated xin/xin-cli/src/job.rs +20 -6
+      274                  crate::snapshot::did_you_mean(store, job, Some
+           (snap))
+      275              )),
+      276          },
+      277 -        None => latest_job(store, job)?.ok_or_else(|| {       
+      278 -            err!(                                             
+      279 -                "{job}: not a job of any snapshot in the histo
+          -ry (built yet?){}",                                           
+      280 -                crate::snapshot::did_you_mean(store, job, None
+          -)                                                             
+      281 -            )                                                 
+      282 -        }),                                                   
+      277 +        None => match latest_job(store, job)? {               
+      278 +            Some(found) => {                                  
+      279 +                crate::snapshot::warn_unfinished(store, job, (
+          +&found.0, &found.1));                                         
+      280 +                Ok(found)                                     
+      281 +            }                                                 
+      282 +            None => Err(match crate::snapshot::unfinished_with
+          +(store, job, None) {                                          
+      283 +                Some((running, _)) => err!(                   
+      284 +                    "{job}: in no finished build yet; build {}
+          + has it but no result yet \                                   
+      285 +                     (still running, or killed)",             
+      286 +                    snap8(&running)                           
+      287 +                ),                                            
+      288 +                None => err!(                                 
+      289 +                    "{job}: not a job of any snapshot in the h
+          +istory (built yet?){}",                                       
+      290 +                    crate::snapshot::did_you_mean(store, job, 
+          +None)                                                         
+      291 +                ),                                            
+      292 +            }),                                               
+      293 +        },                                                    
+      294      }
+      295  }
+      296 
+     ...
+      1306          Some(_) => Some(entry(store, what, snap)?),
+      1307          None => latest_job(store, what)?,
+      1308      };
+      1309 +    if let (None, Some((sn, j))) = (snap, &found) {          
+      1310 +        crate::snapshot::warn_unfinished(store, what, (sn, j)
+           +);                                                           
+      1311 +    }                                                        
+      1312      let status = match found {
+      1313          Some((_, j)) => {
+      1314              let (ih, _) = the_recipe(store, &j, what)?;
+  ⎿  Updated xin/xin-cli/src/log.rs +7 -1
+      54      // A job id: its latest appearance in the history (failed r
+          uns included), or its entry in
+      55      // the snapshot asked for.
+      56      let found = match snap {
+      57 -        None => crate::snapshot::latest_job(store, job)?,      
+      57 +        None => {                                              
+      58 +            let found = crate::snapshot::latest_job(store, job)
+         +?;                                                             
+      59 +            if let Some((sn, j)) = &found {                    
+      60 +                crate::snapshot::warn_unfinished(store, job, (s
+         +n, j));                                                        
+      61 +            }                                                  
+      62 +            found                                              
+      63 +        }                                                      
+      64          Some(snap) => match crate::snapshot::jobs(store, snap)?
+          .1.remove(job) {
+      65              Some(j) => Some((*snap, j)),
+      66              None => {
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +9 -2
+      1586          };
+      1587          let ok = matches!(
+      1588              s(entry, "state"),
+      1589 -            "built" | "cached" | "known" | "placed" | "fetche
+           -d" | "ingested" | "written"                                  
+      1590 -                | "referenced" | "resolved"                  
+      1589 +            "built"                                          
+      1590 +                | "cached"                                   
+      1591 +                | "known"                                    
+      1592 +                | "placed"                                   
+      1593 +                | "fetched"                                  
+      1594 +                | "ingested"                                 
+      1595 +                | "written"                                  
+      1596 +                | "referenced"                               
+      1597 +                | "resolved"                                 
+      1598          );
+      1599          let same = ok
+      1600              && graph_of(store, snap).is_some_and(|then| {
+
+● It builds. Now a CLI test of the real scenario: a build running in the
+  background while xin job show is asked. Looking for an existing test that does
+  something like that:
+
+  Listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+
+● Bash(cat >> xin-cli/tests/failed.rs <<'EOF'…)
+  ⎿          PASS [   0.269s] (1/6) xin-cli::failed deleting_failed_attempt
+     s_needs_yes
+             PASS [   0.297s] (2/6) xin-cli::failed a_path_into_the_store_n
+     … +25 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/failed.rs +63
+      337      assert!(o.status.success(), "{}", text(&o));
+      338      assert!(!store.exists());
+      339  }
+      340 +                                                              
+      341 +/// D-158: while a build runs, `xin job show` of a job that bu
+          +ild has says what it shows is an                              
+      342 +/// earlier build's entry when that may not be what runs: one 
+          +that failed there, or that is                                 
+      343 +/// another job now. A job the earlier build left as it is now
+          + shows without a word; one in                                 
+      344 +/// no finished build is said to be in the running one.       
+      345 +#[test]                                                       
+      346 +fn a_running_build_is_named_when_an_older_entry_is_shown() {  
+      347 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() { 
+      348 +        return;                                               
+      349 +    }                                                         
+      350 +    let tmp = tempfile::tempdir().unwrap();                   
+      351 +    let dir = tmp.path();                                     
+      352 +    project(                                                  
+      353 +        dir,                                                  
+      354 +        &[("fine", "r1", "echo ok > out"), ("slow", "r1", "exi
+          +t 1")],                                                       
+      355 +    );                                                        
+      356 +    assert!(!xin(dir, &["build"]).status.success());          
+      357 +    project(                                                  
+      358 +        dir,                                                  
+      359 +        &[                                                    
+      360 +            ("fine", "r1", "echo ok > out"),                  
+      361 +            ("slow", "r1", "sleep 60"),                       
+      362 +            ("fresh", "r2", "sleep 60"),                      
+      363 +        ],                                                    
+      364 +    );                                                        
+      365 +    let mut build = std::process::Command::new(common::XIN)   
+      366 +        .args(["--no-status", "build"])                       
+      367 +        .current_dir(dir)                                     
+      368 +        .stdout(std::process::Stdio::null())                  
+      369 +        .stderr(std::process::Stdio::null())                  
+      370 +        .spawn()                                              
+      371 +        .unwrap();                                            
+      372 +    let end = std::time::Instant::now() + std::time::Duration:
+          +:from_secs(30);                                               
+      373 +    let slow = loop {                                         
+      374 +        let o = xin(dir, &["job", "show", "slow"]);           
+      375 +        if text(&o).contains("no result yet") || std::time::In
+          +stant::now() > end {                                          
+      376 +            break o;                                          
+     … +26 lines (ctrl+o to expand)
+
+● It works; snap8 just prints the bare hex. Fixing the assertion:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/failed.rs'…)
+  ⎿       Summary [  28.945s] 367 tests run: 367 passed, 2 skipped
+      M xin-cli/src/job.rs
+      M xin-cli/src/log.rs
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/failed.rs +2 -1
+  ⎿  (a git step in this command can move the working tree, so these may be
+     its changes, not edits) (ctrl+o to expand)
+
+● All 367 pass, clippy is clean. Checking that killing the test's build didn't
+  leave a sandboxed sleep 60 behind:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Nothing left over. Now D-158 in the design doc, the CLI how-to/reference if it
+  mentions this, then commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  Updated docs/design.md +15
+      4414  project doesn't have yet. Named as a target (`xin build data/
+            run7`), or exported, a data node
+      4415  is built as before.
+      4416 
+      4417 +**D-158. `xin job show` names a running build its entry may n
+           +ot be** (implemented:                                        
+      4418 +`unfinished_with` and `warn_unfinished` in `xin-cli/src/snaps
+           +hot.rs`, used by `entry` and                                 
+      4419 +`enter` in `xin-cli/src/job.rs` and `find` in `xin-cli/src/lo
+           +g.rs`; the test                                              
+      4420 +`a_running_build_is_named_when_an_older_entry_is_shown`). A b
+           +uild writes its jobs' entries                                
+      4421 +when it ends (D-53), so while one runs, `xin job show`, `job 
+           +log` and `job enter` of a job                                
+      4422 +show its entry in an earlier build: a job that hadn't succeed
+           +ed showed as `superseded` or                                 
+      4423 +`failed` there, perhaps with inputs no longer the ones it run
+           +s with. Now a newer build with                               
+      4424 +no result yet (still running, or killed: the history can't te
+           +ll them apart) whose graph has                               
+      4425 +the job gets a warning on stderr. It names that build and the
+           + one shown, and the state there.                             
+      4426 +It is left out when the entry succeeded and the job and every
+           +thing it depends on have the                                 
+      4427 +same recipe in both graphs (the files an ingest names aren't 
+           +compared). A job in no finished                              
+      4428 +build is said to be in the unfinished one, not "built yet?". 
+           +With a snapshot given (`--snapshot`) nothing                 
+      4429 +is said. Not done: recording the running build's jobs as they
+           + go, so `job show` could                                     
+      4430 +show the job as it runs; the warning was enough for now.     
+      4431 +                                                             
+      4432  **D-157. A job's recipe is in `d/` once its IH is known** (im
+            plemented: `look_up` in
+      4433  `xin-graph/src/eval/engine.rs`, `put_recipe` in `xin-graph/sr
+            c/eval/lookup.rs`; checked by
+      4434  the simulator's `check` for every status of every version; re
+            fines D-24, D-53). `d/` got a
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project && python3 docs/gen_reference.py target_claude/debug/xin
+      >/dev/null 2>&1; git status --short; jj describe -m "xin job show names a
+      running build its…)
+  ⎿   M docs/content/reference/cli.md
+      M docs/design.md
+      M xin/xin-cli/src/job.rs
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +2 -3
+      185  Arguments:
+      186    [TARGETS]...
+      187            Exports, job ids or globs (quoted: `'align/*'`, `'qc
+           /**'`, as in `xin.tree`) to build,
+      188 -          with what they need. Default: the `default` export (
+          -without one, every node nothing uses,                         
+      189 -          but not ingests and references), in `results/`. One 
+          -export: `results-<name>/`; else their                         
+      190 -          union, in `results-adhoc/`                          
+      188 +          with what they need. Default: the `default` export (
+          +without one, every node nothing uses),                        
+      189 +          in `results/`. One export: `results-<name>/`; else t
+          +heir union, in `results-adhoc/`                               
+      190 
+      191  Options:
+      192    -f, --file <FILE>
+
+● The regenerated cli.md changed, though no help text did. Checking what:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The generator read a stale binary (/project/target_claude, from before D-156)
+  and wrote outdated text. Restoring the file from the parent commit:
+
+● Bash(jj restore --from @-- --into @- docs/content/reference/cli.md 2>&1 | tail
+      -1; jj diff -r @- --stat)
+  ⎿    jj config set --user user.email "someone@example.com"
+     docs/design.md              | 15 ++++++++
+     xin/xin-cli/src/job.rs      | 26 +++++++++++----
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +3 -2
+      185  Arguments:
+      186    [TARGETS]...
+      187            Exports, job ids or globs (quoted: `'align/*'`, `'qc
+           /**'`, as in `xin.tree`) to build,
+      188 -          with what they need. Default: the `default` export (
+          -without one, every node nothing uses),                        
+      189 -          in `results/`. One export: `results-<name>/`; else t
+          -heir union, in `results-adhoc/`                               
+      188 +          with what they need. Default: the `default` export (
+          +without one, every node nothing uses,                         
+      189 +          but not ingests and references), in `results/`. One 
+          +export: `results-<name>/`; else their                         
+      190 +          union, in `results-adhoc/`                          
+      191 
+      192  Options:
+      193    -f, --file <FILE>
+
+● I went with the warning and committed it as D-158. While a build is running,
+  xin job show, xin job log and xin job enter now print this on stderr:
+
+  xin: warning: build 8699ca6b has slow but no result yet (still running, or 
+  killed); shown is slow as build 3f1c… left it (failed): what it runs and reads
+  may have changed since
+
+  - When it shows: a newer build has no result yet, its graph contains the job,
+    and the old entry might not match what's running now. That means the old
+    entry didn't succeed, or the job or something it depends on has a different
+    recipe in the running build's graph.
+  - When it stays quiet: the old entry succeeded and nothing the job depends on
+    changed. Without this, every job show during a long build would warn. One
+    gap: an ingest's files aren't compared, only the graph.
+  - Job in no finished build: instead of "not a job of any snapshot (built
+    yet?)", the error now says "in no finished build yet; build X has it but no
+    result yet".
+  - With --snap: nothing is printed, since you asked for that snapshot.
+  - Running or killed: the history can't tell a running build from one that was
+    killed, so the message says "still running, or killed".
+
+  The new test (in xin-cli/tests/failed.rs) first runs a build where slow fails.
+  It then starts a second build in the background and checks three things: slow
+  warns, an unchanged fine job doesn't, and a new fresh job gets the new error.
+  All 367 tests pass and clippy reports no warnings.
+
+  The docs regeneration script read an old binary (from before D-156) at
+  /project/target_claude/debug/xin and wrote outdated text into
+  docs/content/reference/cli.md. I restored that file, and no help text changed
+  in this commit. Pass xin/target_claude/debug/xin to the generator next time,
+  or delete the stale binary.
+
+  Showing the running job itself, with its real inputs, would need the running
+  build to save its jobs' state as it goes. D-158 notes that as not done.
+
+✻ Cooked for 3m 23s · done 11:31 AM
