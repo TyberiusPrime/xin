@@ -575,6 +575,9 @@ xin.build("b", base=data, script=script)
 /// `xin.ingest` and `xin.reference` take an `os.PathLike` path, as id or as path; the id is a str.
 #[test]
 fn data_paths_are_path_like() {
+    if !sandbox_tests() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     fs::create_dir(dir.join("data")).unwrap();
@@ -621,6 +624,96 @@ xin.reference(Path("data"))
         assert!(
             !o.status.success() && text(&o).contains(want),
             "{program}: {}",
+            text(&o)
+        );
+    }
+}
+
+/// `xin.here` (D-162): a path next to the code. In a project file it is the project's path;
+/// in code from a node, a path in that node's output, which `xin.ingest` gives as `node / sub`.
+#[test]
+fn here_is_next_to_the_code() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // The same library twice: in `lib/` (project files) and in `kit/` (used as a node).
+    let lib = r#"import xin
+
+helper = __import__(xin.use(xin.here("helper.py"), name=f"{__name__}_helper").name)
+
+
+def qc(name: str) -> xin.Node:
+    adapters = xin.ingest(xin.here("adapters.fa"))
+    db = xin.reference("db", xin.here() / "db")
+    return xin.build(name, base=xin.node("base"), script=t"cat {adapters} {db} > out # {helper.N}")
+"#;
+    for d in ["lib", "kit"] {
+        fs::create_dir_all(dir.join(d).join("db")).unwrap();
+        fs::write(dir.join(d).join("adapters.fa"), ">a\nAC\n").unwrap();
+        fs::write(dir.join(d).join("helper.py"), "N = 7\n").unwrap();
+    }
+    fs::write(dir.join("lib/qc.py"), lib).unwrap();
+    fs::write(dir.join("kit/__init__.py"), lib).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+xin.literal("base", "x")
+xin.use("lib/qc.py")
+xin.use(xin.ingest("kit"))
+import kit  # noqa: E402
+import qc  # noqa: E402
+
+qc.qc("in-project")
+kit.qc("in-node")
+assert str(xin.here("lib")) == "lib"
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    // In the project: nodes of the project's paths.
+    assert!(graph.contains(r#""lib/adapters.fa": {"#), "{graph}");
+    assert!(graph.contains(r#""path": "lib/db""#), "{graph}");
+    assert!(
+        graph.contains(r#""script": "cat $in_adapters $in_db > out # 7\n""#),
+        "{graph}"
+    );
+    // In the node: paths in its output, no nodes of their own.
+    assert!(
+        graph.contains(r#""script": "cat $in_adapters/adapters.fa $in_db/db > out # 7\n""#),
+        "{graph}"
+    );
+    assert!(!graph.contains(r#""kit/adapters.fa""#), "{graph}");
+
+    for (code, want) in [
+        (
+            "xin.ingest(xin.here(\"../x\"))",
+            "xin.here('../x') leaves the output of Node('kit'), which the code is in",
+        ),
+        (
+            "xin.ingest(xin.here(\"adapters.fa\"), export=True)",
+            "export that node, not a path in it",
+        ),
+        (
+            "print(str(xin.here(\"x\")))",
+            "is in the output of Node('kit'), not a file of the project",
+        ),
+        ("xin.here(\"/abs\")", "want a path relative to this file"),
+    ] {
+        fs::write(dir.join("kit/__init__.py"), format!("import xin\n{code}\n")).unwrap();
+        fs::write(
+            dir.join("xinfile.py"),
+            "import xin\nxin.use(xin.ingest(\"kit\"))\nimport kit\n",
+        )
+        .unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{code}: {}",
             text(&o)
         );
     }

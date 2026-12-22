@@ -45,6 +45,8 @@ class XinError(Exception):
 USED_NODES: dict[str, str] = {}
 """Code loaded with `xin.use(<node>)`: the output's path (in a store) → its name for people, the
 job id (`<job>:<output>` for another output than `out`). Its frames are the user's too."""
+USED_OUTPUTS: dict[str, Node | Output] = {}
+"""The same paths → the node or output itself, for `xin.here` in its code (D-162)."""
 
 
 def _used_node(filename: str) -> tuple[str, str] | None:
@@ -163,6 +165,24 @@ def _is_user(filename: str) -> bool:
     if not PROJECT or not filename.startswith(PROJECT + "/"):
         return False
     return not filename[len(PROJECT) :].startswith("/.xin/")
+
+
+def here_of(filename: str, sub: str) -> Here:
+    """`xin.here(sub)` written in `filename` (D-162)."""
+    if not isinstance(sub, str) or sub.startswith("/"):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"xin.here: want a path relative to this file, not {sub!r}\n{where(user_stack(), 'asked')}")
+    if (hit := _used_node(filename)) is not None:
+        root, name = hit
+        at = USED_OUTPUTS[root]
+        if filename == root:
+            raise XinError(f"xin.here({sub!r}): the code is {name}, one file: nothing is next to it\n{where(user_stack(), 'asked')}")
+        rel = os.path.normpath(os.path.join(os.path.dirname(filename[len(root) + 1 :]), sub))
+        if rel == ".." or rel.startswith("../"):
+            raise XinError(f"xin.here({sub!r}) leaves the output of {at!r}, which the code is in\n{where(user_stack(), 'asked')}")
+        return Here(at, "" if rel == "." else rel)
+    if not is_user(filename):
+        raise XinError(f"xin.here: {filename} is neither a file of the project nor code from a node\n{where(user_stack(), 'asked')}")
+    return Here(None, os.path.normpath(os.path.join(os.path.relpath(os.path.dirname(filename), PROJECT), sub)))
 
 
 def show_path(filename: str) -> str:
@@ -349,6 +369,42 @@ class SubPath:
         raise XinError(f"{self!r} can't be formatted: an f-string? Use a t-string (t\"…\")")
 
 
+class Here(os.PathLike[str]):
+    """A path next to the code that wrote it: `xin.here("adapters.fa")` (D-162). In a project
+    file it is the project's path (relative to its root, what `os.fspath` gives); in code from
+    a node (`xin.use(<node>)`) it is a path in that node's output (`at`), as `xin.ingest` and
+    `xin.reference` take it."""
+
+    __slots__ = ("at", "sub")
+    at: Node | Output | None
+    """The node or output the code came from, or None for a project file."""
+    sub: str
+    """The path: relative to the project's root, or inside `at` ("" for all of it)."""
+
+    def __init__(self, at: Node | Output | None, sub: str) -> None:
+        self.at, self.sub = at, sub
+
+    def __fspath__(self) -> str:
+        if self.at is not None:
+            raise XinError(
+                f"{self!r} is in the output of {self.at!r}, not a file of the project: pass it to "
+                "xin.ingest (the path in that output, for scripts) or use the node itself"
+            )
+        return self.sub
+
+    def __truediv__(self, sub: str) -> Here:
+        """A path further down: `xin.here("data") / "a.fq"`."""
+        if not isinstance(sub, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            return NotImplemented
+        return Here(self.at, f"{self.sub}/{sub}" if self.sub else sub)
+
+    def __repr__(self) -> str:
+        return f"xin.here({self.sub!r})" if self.at is None else f"xin.here({self.at!r}, {self.sub!r})"
+
+    def __str__(self) -> str:
+        return self.__fspath__()
+
+
 class Caller:
     """The type of `xin.CALLER`: `xin.with_base(xin.CALLER)` is a builder whose jobs take
     the base of the enclosing `xin.under(prefix, base=…)`, the caller's."""
@@ -484,10 +540,16 @@ class Code:
     name: str
     """The module name to `import`."""
 
-    def __init__(self, name: str, source: str | Output) -> None:
+    def __init__(self, name: str, source: str | Output | Here) -> None:
         self.name, self.source = name, source
 
     def _graph_ref(self) -> str:
+        if isinstance(self.source, Here):
+            # D-162: a file in another node's output; a job would get all of it, not the file.
+            raise XinError(
+                f"{self!r} is code in the output of {self.source.at!r}: a job takes that node as its input\n"
+                f"{where(user_stack(), 'used')}"
+            )
         if isinstance(self.source, Output):
             return _ref(self.source)
         id = f"code/{self.name}"

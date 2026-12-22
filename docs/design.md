@@ -4501,6 +4501,34 @@ the value written in `secrets.toml` itself, and only adds a second file to make 
   redacted from logs, refused in outputs. A password manager (`command`) stays the advice for
   values that should be encrypted at rest.
 
+**D-162. `xin.here`: a path relative to the file it is written in** (implemented: `here` in
+`xin-py/py/xin/__init__.py`, `Here` and `here_of` in `_core.py`; the test
+`here_is_next_to_the_code` in `xin-cli/tests/program.rs`). Every path in the graph program is
+relative to the project's root (D-137), wherever it is written, so a library could not name
+its own files (adapter sequences, helper code) without knowing where it sits, and a library
+fetched as a node could not name them at all. Nix resolves `./x` where it is written; that is
+what libraries need, so xin has it too, but as an explicit opt-in: root-relative stays the rule.
+- **Resolved where it is written, not where the path is used:** `xin.here` takes the file of
+  its direct caller (`sys._getframe(1)`). A helper that passes a path on (`def load(p):
+  xin.ingest(p)`) doesn't change it; making `xin.ingest` look at its caller would, which is why
+  `ingest` itself stays root-relative.
+- **In a project file** it is the project's path (`lib/qc.py`: `xin.here("a.fa")` is
+  `lib/a.fa`), an `os.PathLike`, which `ingest`, `reference` and `use` take (as they take a
+  `pathlib.Path`). With one argument it is also the job id, so it is one node from wherever
+  it is used. A path leaving the project needs an id, as any other.
+- **In code from a node** (`xin.use(<node>)`, `USED_OUTPUTS`) it is a path in that node's
+  output. `xin.ingest`/`xin.reference` of it give `node / sub` (a `SubPath`; the node itself
+  for `xin.here()` at the top), no node of their own: the node pins its content already. An id
+  given is not used. `xin.use` of it loads that file of the output, whose source came along
+  with the node; as a job's input such a `Code` is refused (the job would get the whole
+  output). `os.fspath` of it, `export=` and a path leaving the output are errors.
+- So a library reads the same in the project (during development, `xin.use("lib/qc")`) and
+  fetched (`xin.use(xin.fetch(…))`).
+- Not checked when declared (unlike D-137): a path in a node's output is only seen by the
+  build. The program has only the node's `.py` files.
+- `ingest` and `reference` return `Node | Output | SubPath` for a `Here` (`@overload`s keep
+  `Node` for everything else); the reference generator shows the implementation's signature.
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project

@@ -39,9 +39,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from string.templatelib import Template
-from typing import TYPE_CHECKING, Any, Literal, Unpack
+from typing import TYPE_CHECKING, Any, Literal, Unpack, overload
 
 if TYPE_CHECKING:
     import asyncio
@@ -58,6 +59,7 @@ from ._core import (
     Caller,
     Code,
     Export,
+    Here,
     Exportable,
     ExportMap,
     ExportRef,
@@ -97,6 +99,7 @@ __all__ = [
     "ExportMap",
     "ExportRef",
     "Export",
+    "Here",
     "Exportable",
     "Exports",
     "Flake",
@@ -123,6 +126,7 @@ __all__ = [
     "fetch",
     "flake",
     "follow",
+    "here",
     "ingest",
     "lines",
     "literal",
@@ -420,7 +424,23 @@ def literal(
     return _core.export_as(STATE.declare(id, "literal", fields, stack), export)
 
 
-def _data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None) -> Node:
+def _data(
+    kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None, export: Export
+) -> Node | Output | SubPath:
+    if isinstance(h := id if path is None else path, Here) and h.at is not None:
+        # D-162: the data is in the output the code came from, which pins it: no node of its own.
+        if path is not None and not isinstance(id, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"xin.{kind}: the job id is a str, not {type(id).__name__}\n{where(user_stack(), 'declared')}")
+        if export is not False:
+            raise XinError(
+                f"xin.{kind}({h!r}): the path is in {h.at!r}, which the code came from: "
+                f"export that node, not a path in it\n{where(user_stack(), 'declared')}"
+            )
+        return SubPath(h.at, h.sub) if h.sub else h.at
+    return _core.export_as(_project_data(kind, id, path), export)
+
+
+def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None) -> Node:
     if path is not None:
         if not isinstance(id, str):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(
@@ -453,9 +473,15 @@ def _there(kind: str, args: str, path: str, stack: _core.Stack) -> None:
         raise XinError(f"xin.{kind}({args}): {reply['err']}\n{where(stack, 'declared')}")
 
 
+@overload
+def ingest(id: Here, path: None = None, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+@overload
+def ingest(id: str, path: Here, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+@overload
+def ingest(id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False) -> Node: ...
 def ingest(
     id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False
-) -> Node:
+) -> Node | Output | SubPath:
     """A file or directory of the project (relative to its root, or absolute), copied into the
     store. Its identity is its content: editing the data rebuilds what uses it.
 
@@ -463,21 +489,44 @@ def ingest(
     `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
     "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
 
+    A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
+    file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output
+    (`node / "adapters.fa"`), which needs no node of its own; any id given is then not used.
+
     The path must exist when the node is declared (`xin watch` runs the program again once it
     does); the build looks again."""
-    return _core.export_as(_data("ingest", id, path), export)
+    return _data("ingest", id, path, export)
 
 
+@overload
+def reference(id: Here, path: None = None, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+@overload
+def reference(id: str, path: Here, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+@overload
+def reference(id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False) -> Node: ...
 def reference(
     id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False
-) -> Node:
+) -> Node | Output | SubPath:
     """A file or directory of the project (relative to its root, or absolute) used where it is,
     not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
     the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
     The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
-    when the node is declared, as for `ingest`."""
-    return _core.export_as(_data("reference", id, path), export)
+    when the node is declared, as for `ingest`; `xin.here` works as for `ingest`."""
+    return _data("reference", id, path, export)
+
+
+def here(sub: str = "") -> Here:
+    """A path relative to the file this is written in, not to the project's root (D-162), for a
+    library to find its own files wherever it is: `xin.ingest(xin.here("adapters.fa"))`.
+
+    In a project file (`lib/qc.py`) it is the project's path, `lib/adapters.fa`, which every
+    path argument takes (`xin.ingest`, `xin.reference`, `xin.use`; `os.fspath` gives it). In
+    code from a node (`xin.use(xin.fetch(...))`), it is a path in that node's output, which only
+    `xin.ingest` and `xin.reference` take: they give `node / "adapters.fa"`, for scripts. So
+    the library reads the same in both places. `xin.here()` is the file's directory;
+    `xin.here("data") / "a.fq"` goes further down."""
+    return _core.here_of(sys._getframe(1).f_code.co_filename, sub)  # pyright: ignore[reportPrivateUsage]
 
 
 def fetch(
@@ -743,7 +792,7 @@ def _check(loop: asyncio.AbstractEventLoop) -> None:
 # ---------------------------------------------------------------- code
 
 
-def use(source: str | Node | Output, *, name: str | None = None) -> Code:
+def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = None) -> Code:
     """Make Python code importable, then `import` it as usual:
 
         xin.use("lib/qc.py")
@@ -756,6 +805,10 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
     segment), unless `name` is given. Editors find these modules through `.xin/py/`.
     """
     stack = user_stack()
+    if isinstance(source, Here) and source.at is not None:
+        return _use_here(source, name, stack)
+    if isinstance(source, os.PathLike):
+        source = os.fspath(source)  # a project file (`xin.here("qc.py")`, D-162) or a `Path`
     if isinstance(source, str):
         loc = os.path.normpath(os.path.join(_core.PROJECT, source))
         if os.path.commonpath([loc, _core.PROJECT]) != _core.PROJECT:
@@ -786,6 +839,7 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
         loc = reply["path"]
         kind = _code.take(loc, reply)  # the output's code, sent along (D-75)
         _core.USED_NODES[loc] = job if out == "out" else f"{job}:{out}"  # its frames are the user's
+        _core.USED_OUTPUTS[loc] = source
         nm = name or job.rsplit("/", 1)[-1].replace("-", "_").replace(".", "_")
         if kind is None:
             raise XinError(f"xin.use: nothing to import from {job}:{out}: it has nothing at {loc}\n{where(stack, 'used')}")
@@ -804,6 +858,21 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
                     f"neither __init__.py nor {nm}.py; {has}\n{where(stack, 'used')}"
                 )
         code = Code(nm, Output(job, out))
+    return _module(nm, loc, code, stack)
+
+
+def _use_here(source: Here, name: str | None, stack: _core.Stack) -> Code:
+    """`xin.use(xin.here("helper.py"))` in code from a node (D-162): code in the same output,
+    whose files came along with it."""
+    root = next(r for r, o in _core.USED_OUTPUTS.items() if o is source.at)
+    loc = os.path.join(root, source.sub) if source.sub else root
+    if loc not in _code.SOURCES and (loc not in _code.DIRS or os.path.join(loc, "__init__.py") not in _code.SOURCES):
+        raise XinError(f"xin.use: {source!r}: no .py file or package there\n{where(stack, 'used')}")
+    nm = name or os.path.basename(loc).removesuffix(".py")
+    return _module(nm, loc, Code(nm, source), stack)
+
+
+def _module(nm: str, loc: str, code: Code, stack: _core.Stack) -> Code:
     if not nm.isidentifier():
         raise XinError(f"xin.use: {nm!r} is not a module name; pass name=\n{where(stack, 'used')}")
     old = STATE.modules.get(nm)

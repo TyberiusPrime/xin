@@ -108,3 +108,25 @@ xin.unexport("default", xin.tree["qc/*/plot"])  # take out what you don't want
 xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit", rev="main"))
 from xinkit import UV2Nix
 ```
+
+## A library's own files
+
+Paths are relative to the project's root, wherever they are written. A library that ships
+files of its own (adapter sequences, a config, helper code) names them with `xin.here`,
+relative to the file it is written in:
+
+```python
+# lib/qc.py
+adapters = xin.ingest(xin.here("adapters.fa"))   # the node lib/adapters.fa
+xin.use(xin.here("helper.py"), name="qc_helper")  # its own name: modules are global
+import qc_helper
+
+
+def trim(reads: Node) -> Node:
+    return sh.build("trim", script=t"cutadapt -a file:{adapters} {reads} > out.fq")
+```
+
+The same code works when the library comes from a node (`xin.use(xin.fetch(…))`): there
+`xin.here("adapters.fa")` is a path in that node's output, and `xin.ingest` gives it as
+`node / "adapters.fa"`, with no node of its own: the fetch pins it already. Such a path is
+for scripts; it can't be exported, and `os.fspath` of it is an error.

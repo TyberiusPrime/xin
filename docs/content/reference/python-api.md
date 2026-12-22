@@ -57,7 +57,7 @@ def ingest(
     path: str | os.PathLike[str] | None = None,
     *,
     export: Export = False,
-) -> Node
+) -> Node | Output | SubPath
 ```
 
 A file or directory of the project (relative to its root, or absolute), copied into the
@@ -66,6 +66,10 @@ store. Its identity is its content: editing the data rebuilds what uses it.
 With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
 `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
 "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
+
+A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
+file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output
+(`node / "adapters.fa"`), which needs no node of its own; any id given is then not used.
 
 The path must exist when the node is declared (`xin watch` runs the program again once it
 does); the build looks again.
@@ -78,7 +82,7 @@ def reference(
     path: str | os.PathLike[str] | None = None,
     *,
     export: Export = False,
-) -> Node
+) -> Node | Output | SubPath
 ```
 
 A file or directory of the project (relative to its root, or absolute) used where it is,
@@ -86,7 +90,7 @@ not copied: for data too big to copy. Its content is pinned in `xin.lock` on fir
 the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
 The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
-when the node is declared, as for `ingest`.
+when the node is declared, as for `ingest`; `xin.here` works as for `ingest`.
 
 ### `xin.fetch` {#fetch}
 
@@ -635,7 +639,11 @@ when the graph is written.
 ### `xin.use` {#use}
 
 ```python
-def use(source: str | Node | Output, *, name: str | None = None) -> Code
+def use(
+    source: str | os.PathLike[str] | Node | Output,
+    *,
+    name: str | None = None,
+) -> Code
 ```
 
 Make Python code importable, then `import` it as usual:
@@ -648,6 +656,22 @@ output is one; a node is built first. Code from outside the project comes in thr
 symlink in the project (snapshots keep it, and `xin snapshot clone` restores it), or as a
 pinned node: `xin.use(xin.fetch("kit", git=..., rev=...))`. The module's name is the file's (or the job's last
 segment), unless `name` is given. Editors find these modules through `.xin/py/`.
+
+### `xin.here` {#here}
+
+```python
+def here(sub: str = '') -> Here
+```
+
+A path relative to the file this is written in, not to the project's root (D-162), for a
+library to find its own files wherever it is: `xin.ingest(xin.here("adapters.fa"))`.
+
+In a project file (`lib/qc.py`) it is the project's path, `lib/adapters.fa`, which every
+path argument takes (`xin.ingest`, `xin.reference`, `xin.use`; `os.fspath` gives it). In
+code from a node (`xin.use(xin.fetch(...))`), it is a path in that node's output, which only
+`xin.ingest` and `xin.reference` take: they give `node / "adapters.fa"`, for scripts. So
+the library reads the same in both places. `xin.here()` is the file's directory;
+`xin.here("data") / "a.fq"` goes further down.
 
 ### `xin.store` {#store}
 
@@ -969,6 +993,16 @@ exactly the files the graph program loaded.
 
 An export, to take into another (`xin.export("default", xin.exports["qc"])`) or take out
 of one (`xin.unexport`). Use `xin.exports[name]`.
+
+### `xin.Here` {#Here}
+
+A path next to the code that wrote it: `xin.here("adapters.fa")` (D-162). In a project
+file it is the project's path (relative to its root, what `os.fspath` gives); in code from
+a node (`xin.use(<node>)`) it is a path in that node's output (`at`), as `xin.ingest` and
+`xin.reference` take it.
+
+- `at: Node | Output | None`: The node or output the code came from, or None for a project file.
+- `sub: str`: The path: relative to the project's root, or inside `at` ("" for all of it).
 
 ### `xin.Exports` {#Exports}
 

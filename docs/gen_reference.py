@@ -100,11 +100,19 @@ def all_names(init: ast.Module) -> list[str]:
     raise SystemExit("xin/__init__.py has no __all__")
 
 
+def is_overload(node: ast.AST) -> bool:
+    """An `@overload` stub: no docstring; its function's implementation follows it."""
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+        isinstance(d, ast.Name) and d.id == "overload" for d in node.decorator_list
+    )
+
+
 def find(mods: dict[str, ast.Module], name: str) -> ast.AST | None:
     for mod in ("__init__", "_core", "_nix", "_io", "_write"):
         for node in mods[mod].body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
-                return node
+                if not is_overload(node):  # the implementation, with the docstring
+                    return node
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
                 return node
             if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
@@ -187,7 +195,7 @@ def is_public_method(node: ast.AST) -> bool:
 
 GROUPS: list[tuple[str, str, list[str]]] = [
     ("Nodes", "Each declares one node of the graph and returns it.", ["ingest", "reference", "fetch", "literal", "build_text", "symlink_join", "nix", "flake", "follow", "build", "netbuild", "with_base", "node"]),
-    ("Structure", "Prefixes, changing many nodes at once, exports, code, stores.", ["under", "tree", "export", "unexport", "exports", "use", "store", "remote", "CALLER"]),
+    ("Structure", "Prefixes, changing many nodes at once, exports, code, stores.", ["under", "tree", "export", "unexport", "exports", "use", "here", "store", "remote", "CALLER"]),
     ("Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ["read", "read_text", "read_tsv", "read_csv", "read_json", "read_toml", "ls", "lines"]),
 ]
 
