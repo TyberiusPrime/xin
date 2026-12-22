@@ -1,0 +1,155 @@
+//! `xin lock adopt` (D-159) through the `xin` binary: data taken as a netbuild's output, used
+//! by the next build without running the netbuild, with what used the old output built again.
+//!
+//! Needs bubblewrap, a delegated cgroup scope and `XIN_BOOTSTRAP` (a static busybox), as the
+//! sandbox tests do: set `XIN_SKIP_SANDBOX_TESTS=1` where that's not available.
+
+mod common;
+
+use std::path::Path;
+
+use common::{project, text, xin};
+use fs_err as fs;
+
+/// A project with a netbuild `net` that gives other bytes on every run (a source that can't
+/// give the same download again), a job `use` that reads it, and a build job `job`.
+fn netbuild_project(dir: &Path, oh: Option<&str>) {
+    project(dir, &[("job", "r1", "cat $in_r > f")]);
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let pinned = oh.map_or_else(String::new, |oh| format!(r#", "oh": "{oh}""#));
+    let more = format!(
+        r#""net": {{"kind": "netbuild", "drv": {{"base": "base", "script": "head -c 8 /dev/urandom > noise"{pinned}}}}},
+"use": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"n": "net"}}, "script": "cat $in_n/noise > f"}}}},
+"#
+    );
+    let graph = graph.replacen(r#""base": {"#, &format!(r#"{more}"base": {{"#), 1);
+    fs::write(dir.join("xin.json"), graph).unwrap();
+}
+
+/// The `oh_…` after `prefix` in `out`.
+fn oh_after(out: &str, prefix: &str) -> String {
+    let at = out
+        .find(prefix)
+        .unwrap_or_else(|| panic!("{prefix} in {out}"))
+        + prefix.len();
+    out[at..].chars().take(67).collect()
+}
+
+#[test]
+fn adopted_data_replaces_a_netbuilds_pin() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    netbuild_project(dir, None);
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["lock", "show", "net"]);
+    let damaged = oh_after(&text(&o), r#""oh": ""#);
+    assert!(damaged.starts_with("oh_"), "{}", text(&o));
+
+    // The repaired data, as the netbuild would have made it.
+    let fixed = tmp.path().join("fixed");
+    fs::create_dir(&fixed).unwrap();
+    fs::write(fixed.join("noise"), "repaired\n").unwrap();
+    let o = xin(dir, &["lock", "adopt", "net", fixed.to_str().unwrap()]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let adopted = oh_after(&out, "net: pinned ");
+    assert_ne!(adopted, damaged);
+    assert!(
+        out.contains(&format!(
+            "(was {damaged}) in xin.lock, copied into the store"
+        )),
+        "{out}"
+    );
+    assert!(out.contains(&format!("oh=\"{adopted}\"")), "{out}");
+    assert!(out.contains("xin store forget oh_"), "{out}");
+    let o = xin(dir, &["lock", "show", "net"]);
+    let pins = text(&o);
+    assert!(
+        pins.contains(&adopted) && !pins.contains(&damaged),
+        "{pins}"
+    );
+
+    // The next build finds the result: the netbuild doesn't run (it would give other bytes
+    // than the pin, and fail), what read the old output builds again.
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("cached    net"), "{out}");
+    assert_eq!(
+        fs::read_to_string(dir.join("results/use/f")).unwrap(),
+        "repaired\n"
+    );
+    // Its runs say where the data came from.
+    let o = xin(dir, &["job", "log", "net"]);
+    let out = text(&o);
+    assert!(
+        out.contains(&format!("adopted ({})", fixed.display())),
+        "{out}"
+    );
+
+    // Again: nothing to do.
+    let o = xin(dir, &["lock", "adopt", "net", fixed.to_str().unwrap()]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains(&format!("net: already pinned to {adopted}: nothing to do")),
+        "{out}"
+    );
+
+    // Only netbuilds.
+    let o = xin(dir, &["lock", "adopt", "job", fixed.to_str().unwrap()]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("job is not a netbuild"), "{}", text(&o));
+    let o = xin(dir, &["lock", "adopt", "nett", fixed.to_str().unwrap()]);
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("nett is not a job of the graph"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// A netbuild the program pins (`oh=`): the result is there, the program has to name it.
+#[test]
+fn a_netbuild_the_program_pins_is_told_its_new_oh() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    netbuild_project(dir, None);
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["lock", "show", "net"]);
+    let damaged = oh_after(&text(&o), r#""oh": ""#);
+    netbuild_project(dir, Some(&damaged));
+    fs::remove_file(dir.join("xin.lock")).unwrap();
+
+    let fixed = tmp.path().join("fixed");
+    fs::create_dir(&fixed).unwrap();
+    fs::write(fixed.join("noise"), "repaired\n").unwrap();
+    let o = xin(dir, &["lock", "adopt", "net", fixed.to_str().unwrap()]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let adopted = oh_after(&out, "net: adopted ");
+    assert!(out.contains(&format!("(was {damaged})")), "{out}");
+    assert!(
+        out.contains(&format!("set oh=\"{adopted}\" there")),
+        "{out}"
+    );
+    assert!(!dir.join("xin.lock").exists());
+
+    netbuild_project(dir, Some(&adopted));
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("cached    net"), "{out}");
+    assert_eq!(
+        fs::read_to_string(dir.join("results/use/f")).unwrap(),
+        "repaired\n"
+    );
+}

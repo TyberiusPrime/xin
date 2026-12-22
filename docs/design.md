@@ -4441,6 +4441,37 @@ Now each wave writes the recipes of its jobs before the lookup (after netbuilds 
 so a pinned one's identity is written, D-83), skipped in a dry run (D-147). It costs a stat
 per job looked up; a recipe already there is not written again.
 
+**D-159. `xin lock adopt`: data the user supplies as a netbuild's output** (implemented:
+`adopt_netbuild` in `xin-graph/src/adopt.rs`, `adopt` in `xin-cli/src/lock.rs`; the tests
+`adopted_data_is_the_netbuilds_result_and_pin`, `adopted_data_replaces_a_netbuilds_pin`;
+refines D-83, D-23). A source that served damaged data (an S3 error page in the middle of a
+gzip) got that data pinned, and can't serve it again: the netbuild doesn't reproduce until the
+source is fixed. Repairing the data downstream (a patch job) keeps both copies, and leaves the
+netbuild pinned to what is wrong; rewriting the object in place breaks its OH (D-7) and keeps
+every result made from the damaged data, as their IHs don't change. Since a netbuild is
+identified by its output (D-83), its result needs no run:
+- **`xin lock adopt <job> <path>`** ingests the path (a reflink where the file system can), writes the identity `{v, kind: netbuild, outputs: {out}}` to `d/`,
+  an execution record, and the claim under that IH; then pins the OH for the netbuild's recipe
+  hash. The next build finds the result like any pinned netbuild's: nothing runs, and what used
+  the old output builds again (new input OH).
+- **The record says what it is:** `status: adopted`, `detail` the absolute source path,
+  `replaces` the old pin (or `null`), `recipe` the lock key's recipe hash, and no logs.
+  `xin job log` and `job show` show it as a run's status; `xin check` counts only `ok` runs as
+  agreeing, so an adopted result is never evidence that the netbuild reproduces, and a check
+  still runs it against the pin (D-93). History pruning keeps it as it keeps successful runs.
+- **Which lock entry:** the netbuild pin the job's latest snapshot entry lists (D-100), else
+  the one netbuild pin whose `used_by` names it (several: an error, build first), else a failed
+  unpinned run's recipe hash (its entry's IH, D-83). A netbuild the graph pins (`drv.oh`) gets
+  the result but no lock entry: the message gives the `oh=` to write, since the program can't be
+  rewritten (D-23).
+- **Only netbuilds.** A fetch's pin is the hash of the download, which other data can't have.
+  A placed netbuild (`meta.store`, D-43) is refused for now.
+- **Not rooted until a build uses it:** the object is a copied ingest no snapshot names, which
+  GC removes while its source still holds it. The message says to build next; adopting again
+  is idempotent (a second adoption of the current pin writes nothing).
+- Not: removing the old output (`xin store forget` does, the message names it), adopting into
+  remotes (push does that like any result).
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project

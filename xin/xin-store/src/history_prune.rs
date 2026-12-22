@@ -71,10 +71,10 @@ pub struct PruneMarker {
     pub at_ms: i64,
 }
 
-/// Statuses of a run that count as failed: anything but a success or a differing download
-/// (that one is evidence for `xin check`).
+/// Statuses of a run that count as failed: anything but a success, a differing download
+/// (that one is evidence for `xin check`) or data adopted as a netbuild's output (D-159).
 fn failed(rec: &BTreeMap<String, Value>) -> bool {
-    !matches!(str_of(rec, "status"), Some("ok" | "mismatch"))
+    !matches!(str_of(rec, "status"), Some("ok" | "mismatch" | "adopted"))
 }
 
 fn int(m: &BTreeMap<String, Value>, k: &str) -> i64 {

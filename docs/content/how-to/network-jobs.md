@@ -46,6 +46,29 @@ so the answer doesn't change because a server's did.
   something other than the pin, it fails; updating the lock accepts the new output.
 - To put the expected output into the graph, pass `oh="oh_…"` (from `xin lock list`).
 
+## Replace a damaged result
+
+When a server gave a netbuild damaged data (an error page in the middle of a download, say),
+its pin holds the damaged output, and running it again may not help while the server is
+broken. Repair the data yourself, as the netbuild should have made it, and adopt it:
+
+```console
+$ xin lock adopt raw/run7 /scratch/run7-repaired
+raw/run7: pinned oh_9c1e… (was oh_47ad…) in xin.lock, copied into the store
+$ xin build
+$ xin store forget oh_47ad…
+```
+
+The data is copied into the store (a reflink where the file system can, which costs no space)
+and becomes the netbuild's result and pin, without running it. The build uses it and builds
+again what used the damaged output; `xin store forget` then frees the old one. Build right
+after adopting: until a build uses it, `xin store gc` may remove it again.
+
+`xin job log raw/run7` says the result was adopted, and from where. `xin check --include
+netbuilds` still runs the netbuild and compares, so it tells you once the server gives the
+same data again. If the program pins the netbuild (`oh=`), adopt writes no pin: set the `oh=`
+it prints.
+
 ## Use a token or password
 
 A netbuild can read secrets that are in neither the program nor the graph: see

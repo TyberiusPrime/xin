@@ -34,7 +34,7 @@ use xin_store::{
     Store, StoreError,
 };
 
-pub use build::describe_failure;
+pub use build::{describe_failure, netbuild_key, netbuild_pin, netbuild_pin_value};
 pub use check::{CHECKED_COLD, Check, CheckJob};
 pub use plan::{Plan, Source};
 

@@ -2,6 +2,7 @@
 //! (ingest and resolve the leaves, then build what isn't realised yet), and the
 //! result views (D-60).
 
+pub mod adopt;
 pub mod eval;
 pub mod format;
 pub mod glob;

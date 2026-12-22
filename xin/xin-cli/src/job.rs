@@ -866,7 +866,8 @@ fn show_run(store: &Store, ih: &Ih, how: ShowAs) -> Res<()> {
         "" => format!("ih_{}", crate::format::short(ih)),
         id => id.to_owned(),
     };
-    let ok = s(r, "status") == "ok";
+    // Data adopted as a netbuild's output (D-159) is its result, as a run's would be.
+    let ok = matches!(s(r, "status"), "ok" | "adopted");
     let mut j = Entry::from([
         ("ih".to_owned(), Value::id(*ih)),
         (

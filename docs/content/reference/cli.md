@@ -34,6 +34,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin lock list`](#xin-lock-list)
   - [`xin lock show`](#xin-lock-show)
   - [`xin lock update`](#xin-lock-update)
+  - [`xin lock adopt`](#xin-lock-adopt)
 - [`xin store`](#xin-store)
   - [`xin store receive`](#xin-store-receive)
   - [`xin store init`](#xin-store-init)
@@ -959,6 +960,7 @@ Commands:
   list    List the pins
   show    Show the pins used by a job
   update  Forget the pins used by these jobs (or `--all`), to refresh them
+  adopt   Take a file or directory as a netbuild's output, in place of what it downloaded
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1036,6 +1038,45 @@ Options:
 
       --lock <LOCK>
           [default: xin.lock]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin lock adopt {#xin-lock-adopt}
+
+```text
+Take a file or directory as a netbuild's output, in place of what it downloaded.
+
+For data a source served damaged and that you repaired yourself, while the source can't give it
+again. The data is copied into the store (a reflink where the file system can), becomes the
+netbuild's result and its pin in the lock, without running it. The next build uses it, and builds
+again what used the old output. Its runs say `adopted` and where the data came from (`xin job log`);
+`xin check` still runs the netbuild against the pin. A netbuild the program pins (`oh=`) gets its
+result here, and the program the new `oh=`.
+
+Usage: xin lock adopt [OPTIONS] <JOB> <PATH>
+
+Arguments:
+  <JOB>
+          The netbuild's job id
+
+  <PATH>
+          The data: its output, as the netbuild would have made it
+
+Options:
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

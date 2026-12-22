@@ -200,7 +200,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Job(c) => job::run(&cx, c),
         Cmd::Check(c) => check::cmd(&cx, *c, show_status),
         Cmd::Snapshot(c) => snapshot::run(&cx, c),
-        Cmd::Lock(c) => lock::run(c),
+        Cmd::Lock(c) => lock::run(&cx, c),
         Cmd::Store(c) => store::run(&cx, c),
         Cmd::Failed(c) => failed::run(&cx, c),
         Cmd::Serve(a) => remote::serve(a),

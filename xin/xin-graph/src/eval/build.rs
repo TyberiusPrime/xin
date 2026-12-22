@@ -51,19 +51,20 @@ impl Ready {
 }
 
 /// The lock key of a netbuild (D-83): its recipe hash.
-pub(super) fn netbuild_key(recipe: &Ih) -> Value {
+pub fn netbuild_key(recipe: &Ih) -> Value {
     Value::object([
         ("kind", Value::str("netbuild")),
         ("recipe", Value::id(*recipe)),
     ])
 }
 
-pub(super) fn netbuild_pin_value(oh: &Oh) -> Value {
+/// A netbuild's pin as the lock holds it: `{oh}` (D-83).
+pub fn netbuild_pin_value(oh: &Oh) -> Value {
     Value::object([("oh", Value::id(*oh))])
 }
 
 /// A netbuild's pin in `lock`, if any.
-pub(super) fn netbuild_pin(lock: &LockFile, recipe: &Ih) -> Option<Oh> {
+pub fn netbuild_pin(lock: &LockFile, recipe: &Ih) -> Option<Oh> {
     match &lock.get(&netbuild_key(recipe))?.pin {
         Value::Object(m) => match m.get("oh") {
             Some(Value::Str(s)) => Oh::parse(s).ok(),
