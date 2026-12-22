@@ -145,7 +145,8 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
    "inputs":{"reads":"oh_…",                       // one
              "samples":["oh_…","oh_…"],            // list (order matters)
              "lab":{"s1":"oh_…"},                  // labelled
-             "tool":"oh_…/tool.py",                // a path inside an object (D-163)
+             "lib":"oh_…/lib/x.py",                // a path inside an object (D-163)
+             "tool":"oh_…@tool.py",                // a file seen as …/<hex>.d/tool.py (D-163)
              "py":"/nix/store/…-python3-env"},     // Nix path
    "path":["py"],                                  // inputs whose bin/ goes on PATH
    "outputs":["out"],"salt":""}

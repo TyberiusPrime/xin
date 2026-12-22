@@ -450,7 +450,7 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
         path = os.fspath(path)
         stack = user_stack()
         file = _there(kind, f"{id!r}, {path!r}", path, stack)
-        return STATE.declare(id, kind, _drv(kind, path, file), stack)
+        return _named(STATE.declare(id, kind, {"path": path}, stack), path, file)
     # One argument: the path, which is also the job id. Not under the current prefix: the data
     # is the same wherever it is used, so it is one node.
     path = os.fspath(id)
@@ -463,14 +463,14 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
     path = "/".join(parts)
     stack = user_stack()
     file = _there(kind, repr(os.fspath(id)), path, stack)
-    return STATE.declare("/" + path, kind, _drv(kind, path, file), stack)
+    return _named(STATE.declare("/" + path, kind, {"path": path}, stack), path, file)
 
 
-def _drv(kind: str, path: str, file: bool) -> dict[str, str]:
-    """An ingest of a file holds it under its name (D-163): jobs get `<object>/<name>`."""
-    if kind == "ingest" and file:
-        return {"path": path, "name": os.path.basename(path)}
-    return {"path": path}
+def _named(node: Node, path: str, file: bool) -> Node:
+    """A file is seen by jobs under its name (D-163)."""
+    if file:
+        _core.name_file(node, path)
+    return node
 
 
 def _there(kind: str, args: str, path: str, stack: _core.Stack) -> bool:
@@ -498,9 +498,9 @@ def ingest(
     `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
     "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
 
-    A file keeps its name (D-163): the object is a directory holding it, and a job gets the
-    file in it, alone there (`{tool}`, `inputs=`, `args=`, `script=`, Nix inputs):
-    `…/tool.py`, so `PYTHONPATH=$(dirname {tool})` imports it as `tool`.
+    A file keeps its name in jobs (D-163): they see it as `…/tool.py`, alone in its directory
+    (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
+    `tool`. The object is the file; a Nix expression gets just that.
 
     A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
     file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output
@@ -525,7 +525,8 @@ def reference(
     the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
     The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
-    when the node is declared, as for `ingest`; `xin.here` works as for `ingest`."""
+    when the node is declared, as for `ingest`; a file keeps its name in jobs, and `xin.here`
+    works, as for `ingest`."""
     return _data("reference", id, path, export)
 
 

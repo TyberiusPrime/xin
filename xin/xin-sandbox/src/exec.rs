@@ -152,6 +152,16 @@ pub enum Ref {
     /// ingest holds under its name). The path is relative, `/`-separated, without empty, `.` or
     /// `..` segments ([`inside_ok`]).
     Inside(Oh, String),
+    /// An object that is a file, seen under a name, alone in its directory (an ingested or
+    /// referenced file, D-163): the job sees `<sh>/<hex>.d/<name>`. The name is a file name
+    /// (no `/`).
+    Named(Oh, String),
+}
+
+/// Where a [`Ref::Named`] is, below `/xin-<nonce>/o/`: `<sh>/<hex>.d/<name>`, beside the object
+/// (a `.d` is never an object's name).
+fn named_path(oh: &Oh, name: &str) -> String {
+    format!("{}.d/{name}", oh.digest.sharded_path())
 }
 
 /// Whether `sub` can be the path of a [`Ref::Inside`]: relative, `/`-separated, without empty,
@@ -183,6 +193,7 @@ impl Serialize for Ref {
             Ref::Object(id) => id.serialize(s),
             Ref::Nix(p) => p.serialize(s),
             Ref::Inside(id, sub) => format!("{id}/{sub}").serialize(s),
+            Ref::Named(id, name) => format!("{id}@{name}").serialize(s),
         }
     }
 }
@@ -193,6 +204,12 @@ impl<'de> Deserialize<'de> for Ref {
         let s = String::deserialize(d)?;
         if s.starts_with('/') {
             NixPath::new(&s).map(Ref::Nix).map_err(D::Error::custom)
+        } else if let Some((id, name)) = s.split_once('@') {
+            if name.contains('/') || !inside_ok(name) {
+                return Err(D::Error::custom(format!("{s:?}: a bad name after `@`")));
+            }
+            let id = Oh::parse(id).map_err(D::Error::custom)?;
+            Ok(Ref::Named(id, name.to_owned()))
         } else if let Some((id, sub)) = s.split_once('/') {
             if !inside_ok(sub) {
                 return Err(D::Error::custom(format!(
@@ -211,7 +228,7 @@ impl Ref {
     /// The xin object it binds.
     pub fn object(&self) -> Option<Oh> {
         match self {
-            Ref::Object(oh) | Ref::Inside(oh, _) => Some(*oh),
+            Ref::Object(oh) | Ref::Inside(oh, _) | Ref::Named(oh, _) => Some(*oh),
             Ref::Nix(_) => None,
         }
     }
@@ -220,7 +237,7 @@ impl Ref {
     pub fn nix(&self) -> Option<&NixPath> {
         match self {
             Ref::Nix(p) => Some(p),
-            Ref::Object(_) | Ref::Inside(..) => None,
+            Ref::Object(_) | Ref::Inside(..) | Ref::Named(..) => None,
         }
     }
 
@@ -235,6 +252,7 @@ impl Ref {
                 p.push(sub);
                 p
             }
+            Ref::Named(id, name) => bwrap::relative_object_path(&named_path(id, name)),
             Ref::Nix(p) => p.as_str().into(),
         }
     }
@@ -246,13 +264,24 @@ impl Ref {
             Ref::Inside(id, sub) => {
                 format!("/xin-{nonce}/o/{}/{sub}/bin", id.digest.sharded_path())
             }
+            Ref::Named(id, name) => format!("/xin-{nonce}/o/{}/bin", named_path(id, name)),
             Ref::Nix(p) => format!("{p}/bin"),
+        }
+    }
+
+    /// As in a recipe.
+    fn describe_short(&self) -> String {
+        match self {
+            Ref::Object(id) => id.to_string(),
+            Ref::Nix(p) => p.as_str().to_owned(),
+            Ref::Inside(id, sub) => format!("{id}/{sub}"),
+            Ref::Named(id, name) => format!("{id}@{name}"),
         }
     }
 
     fn describe(&self) -> Described {
         let kind = match self {
-            Ref::Object(_) | Ref::Inside(..) => "xin",
+            Ref::Object(_) | Ref::Inside(..) | Ref::Named(..) => "xin",
             Ref::Nix(_) => "nix",
         };
         Described {
@@ -695,7 +724,8 @@ pub(crate) fn prepare(
                 }
                 objects.push(oh)
             }
-            Ref::Inside(oh, _) => {
+            Ref::Named(oh, _) if store.available(&oh) => objects.push(oh),
+            Ref::Inside(oh, _) | Ref::Named(oh, _) => {
                 return Err(Report::new(ExecError::Invalid(format!(
                     "{oh} is not available in this store"
                 ))));
@@ -801,10 +831,19 @@ pub(crate) fn prepare(
     }
     check_sizes(&env, &argv)?;
 
-    let objects = closure
+    let mut objects: Vec<(PathBuf, String)> = closure
         .iter()
         .map(|oh| Ok((store.mount_source(oh).pass()?, oh.digest.sharded_path())))
         .collect::<Result<_>>()?;
+    // D-163: a file seen under a name is bound once more, there.
+    for r in job.inputs.values().flat_map(Input::refs) {
+        if let Ref::Named(oh, name) = &r {
+            let at = named_path(oh, name);
+            if !objects.iter().any(|(_, a)| *a == at) {
+                objects.push((store.mount_source(oh).pass()?, at));
+            }
+        }
+    }
     let nix = nix_closure
         .iter()
         .map(|p| Ok((store.nix_mount_source(p).pass()?, p.as_str().to_owned())))
@@ -827,9 +866,10 @@ pub(crate) fn prepare(
             path.push(format!("{p}/bin"));
             (None, format!("{p}/bin/sh"))
         }
-        Ref::Inside(oh, sub) => {
+        Ref::Inside(..) | Ref::Named(..) => {
             return Err(Report::new(ExecError::Invalid(format!(
-                "the base is a path inside an object ({oh}/{sub}): a base is a whole object"
+                "the base is {}: a base is a whole object",
+                job.base.describe_short()
             ))));
         }
     };
@@ -1889,8 +1929,10 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
     }
     let locate = |p: &'_ [u8]| -> Option<String> {
         if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
-            // <sh>/<hex>[/…]; `_out/…` (the outputs) is no input and doesn't parse.
+            // <sh>/<hex>[/…], or a named file <sh>/<hex>.d/<name> (D-163); `_out/…` (the
+            // outputs) is no input and doesn't parse.
             let hex = rest.split(|&b| b == b'/').nth(1)?;
+            let hex = hex.strip_suffix(b".d").unwrap_or(hex);
             let oh = Oh::new(Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?);
             prep.closure.contains(&oh).then(|| oh.to_string())
         } else if let (Some(rest), Ref::Object(base)) = (p.strip_prefix(b"/xin-base"), &job.base) {
@@ -2176,6 +2218,10 @@ mod tests {
                 (
                     "file".to_string(),
                     Input::one(Ref::Inside(oh(b"4"), "a/b.txt".into())),
+                ),
+                (
+                    "named".to_string(),
+                    Input::one(Ref::Named(oh(b"5"), "tool@1.py".into())),
                 ),
             ]
             .into(),

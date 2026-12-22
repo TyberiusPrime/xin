@@ -151,7 +151,7 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
 /// The key of a ref in `accessed.objects`.
 fn ref_key(r: &Ref) -> String {
     match r {
-        Ref::Object(id) | Ref::Inside(id, _) => id.to_string(),
+        Ref::Object(id) | Ref::Inside(id, _) | Ref::Named(id, _) => id.to_string(),
         Ref::Nix(p) => p.as_str().to_owned(),
     }
 }

@@ -568,7 +568,7 @@ struct Shown {
 impl Shown {
     fn new(store: &Store, what: &BTreeMap<String, String>, r: &Ref) -> Shown {
         let (key, path) = match r {
-            Ref::Object(oh) => (oh.to_string(), store.object_path(oh)),
+            Ref::Object(oh) | Ref::Named(oh, _) => (oh.to_string(), store.object_path(oh)),
             Ref::Inside(oh, sub) => (oh.to_string(), store.object_path(oh).join(sub)),
             Ref::Nix(p) => (p.as_str().to_owned(), p.as_path().to_path_buf()),
         };
@@ -595,6 +595,7 @@ impl Shown {
             match &self.r {
                 Ref::Object(oh) => Value::id(*oh),
                 Ref::Inside(oh, sub) => Value::str(format!("{oh}/{sub}")),
+                Ref::Named(oh, name) => Value::str(format!("{oh}@{name}")),
                 Ref::Nix(p) => Value::str(p.as_str()),
             },
         );
@@ -664,7 +665,9 @@ fn script_file<'a>(script: &'a str, recipe: &BuildJob) -> Option<(&'a str, Optio
     };
     matches!(
         recipe.inputs.get(name),
-        Some(Input::One(Ref::Object(_) | Ref::Inside(..)))
+        Some(Input::One(
+            Ref::Object(_) | Ref::Inside(..) | Ref::Named(..)
+        ))
     )
     .then_some((name, sub))
 }

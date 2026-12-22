@@ -4532,41 +4532,39 @@ what libraries need, so xin has it too, but as an explicit opt-in: root-relative
 - `ingest` and `reference` return `Node | Output | SubPath` for a `Here` (`@overload`s keep
   `Node` for everything else); the reference generator shows the implementation's signature.
 
-**D-163. An ingested file keeps its name; an input may be a path inside an object**
-(implemented: `scan_named`, `Store::ingest_named` in `xin-store/src/ingest.rs`; `Ref::Inside`
-in `xin-sandbox/src/exec.rs`, `ExprInput::Inside` in `nix/mod.rs`; `parse_input_ref` and
-`Node::Ingest { name }` in `xin-graph/src/format.rs`; `_in_ref` and `_drv` in `xin-py`; the
-tests `an_ingested_file_keeps_its_name` in `xin-cli/tests/program.rs`,
-`a_file_ingested_under_a_name` in `xin-store/tests/store.rs`, `paths_inside_outputs`). A store
-object's own name is its hash, so an ingested file lost its name: a job got `…/o/<sh>/<hex>`,
-which Python can't import, a tool that looks at extensions can't read, and which differed from
-the same file in code from a node (`node / "x.py"`, D-162). D-85 made a literal a directory for
-this reason; an ingest of a file now is one too, and a job gets the file in it everywhere.
-- **The graph says so:** an ingest's `drv.name` (a file name) makes `out` a directory holding the
-  file under it. `xin.ingest` sets it for a file (the parent says, with the `source` answer,
-  whether it is one), to the name as written: a link `tool.py -> v3.py` is `tool.py`. Without a
-  name an ingest is as before, so hand-written graphs keep their meaning; and snapshot restore
-  (`xin snapshot clone`) links the path to the file inside the object, which it couldn't tell
-  from the object alone (a directory holding one file of the same name).
-- **An input may be a path inside an object:** `"<job>:<output>/<path>"` in the graph, as a
-  build's or a Nix expression's input (not a base, a `path=`, nor into a Nix node's output, which
-  is a whole store path). In the recipe it is `"oh_…/<path>"` (`Ref::Inside`): the job binds the
-  object, and `$in_<name>`, `$XIN_INPUTS` and `args` give that path; a Nix expression gets
-  `(fetchTree {…}).outPath + "/<path>"`. Recipes without one are as before: their hashes hold.
-  The path must be in the object, or the job is refused before it runs.
-- **Python makes every input of a named ingest its file** (`_in_ref`): `{x}` in a script,
-  `inputs=`, `args=`, `script=x`, a list of them, a `Code` of a project file (`xin.use("lib/x.py")`
-  as a job's input), Nix inputs. So `$in_x` stays what it was, a file, but now `…/tool.py` alone in
-  its directory: `PYTHONPATH=$(dirname {x})` imports it. A `.path()` into it is an error (it is
-  one file). Reads and `xin.use` of an ingest are served from the project, unchanged.
-- **The store** hashes a named file as `dir{name: file}` (`scan_named`); its stat is cached under
-  the name, the path it has in the object, so the stat cache, the copy from the previous object
-  and GC's "still at its source" (`ingest_source_holds`: a cache of one file whose path isn't
-  empty is a named one) work as for any ingest. `xin check` hashes it the same way.
-- **Costs:** every ingested file gets a new object, and the jobs using it run once more.
-- **Not (yet):** a one-file literal in `inputs=` stays the directory (D-85), and a reference of a
-  file keeps no name; both could use the same means. `.path()` in `inputs=` (a path inside any
-  output) is still only for scripts, though the graph has the form now.
+**D-163. A job sees an ingested or referenced file under its name; an input may be a path
+inside an object** (implemented: `Ref::Inside`, `Ref::Named` and `named_path` in
+`xin-sandbox/src/exec.rs`, `ExprInput::Inside` in `nix/mod.rs`; `At` and `parse_input_ref` in
+`xin-graph/src/format.rs`; `_in_ref` and `name_file` in `xin-py`; the tests
+`an_ingested_or_referenced_file_keeps_its_name` in `xin-cli/tests/program.rs`,
+`paths_inside_outputs_and_names`). A store object's own name is its hash, so a job got an
+ingested file as `…/o/<sh>/<hex>`: Python can't import that, a tool that looks at extensions
+can't read it, and it differed from the same file in code from a node (`node / "x.py"`, D-162).
+- **The name is the job's, not the object's:** an input `"<job>:<output>@<name>"` (in the recipe
+  `"oh_…@<name>"`, `Ref::Named`) is the object, a file, which the sandbox binds once more at
+  `o/<sh>/<hex>.d/<name>` (beside the objects: a `.d` is never one): `$in_x`, `$XIN_INPUTS` and
+  `args` give that path, alone in its directory. The name is in the recipe, so the IH covers
+  everything the job sees.
+- **Not a directory object** (what this decision first did, for ingests): a reference is a stub
+  symlink to the data where it is, so a directory holding it has no place on disk without a copy
+  (and hardlinks of the user's files are out, D-18); and the OH of every file reference, pinned in
+  `xin.lock`, would have changed. Named at the job, objects, pins, snapshots, `xin check` and GC
+  stay as they were. A Nix expression gets the file (Nix stores a fetched file as `…-source`).
+- **Python names every input of an ingest or reference of a file** (`_in_ref`): `{x}` in a
+  script, `inputs=`, `args=`, `script=x`, a list of them, a `Code` of a project file
+  (`xin.use("lib/x.py")` as a job's input), Nix inputs. It knows a file from the parent's answer
+  to `source` (D-137), and names it as the path is written: a link `tool.py -> v3.py` is
+  `tool.py`. Nothing of it is in the node, so hand-written graphs keep their meaning. A `.path()`
+  into such a node is an error (it is a file). Reads and `xin.use` are served from the project.
+- **A path inside an object:** `"<job>:<output>/<path>"` (`"oh_…/<path>"`, `Ref::Inside`): the
+  job binds the object and sees that path; Nix gets `(fetchTree {…}).outPath + "/<path>"`. The
+  path must be in the object, or the job is refused before it runs. Python doesn't make it yet
+  (`.path()` in `inputs=` is still refused, D-123 keeps it for scripts).
+- Both only as an input of a build or a Nix expression: not a base nor into a Nix node's output
+  (a whole store path). Recipes without them are as before: their hashes hold.
+- **Costs:** a job that gets an ingested or referenced file runs once more (its recipe has the
+  name now).
+- **Not (yet):** a one-file literal in `inputs=` stays the directory (D-85).
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,

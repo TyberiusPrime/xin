@@ -720,7 +720,7 @@ fn source_paths(root: &Path, graph: &Graph) -> BTreeMap<String, PathBuf> {
         .iter()
         .filter_map(|(id, n)| {
             let path = match n {
-                Node::Ingest { path, .. } | Node::Reference { path } => root.join(path),
+                Node::Ingest { path } | Node::Reference { path } => root.join(path),
                 n => root.join(n.local_flake()?),
             };
             Some((id.clone(), fs::canonicalize(&path).unwrap_or(path)))

@@ -359,7 +359,7 @@ class SubPath:
         if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", sub):
             raise XinError(f"{of!r}.path({sub!r}): only letters, digits and ._+@%=,:-/ (it goes into a script unquoted)")
         if (isinstance(of, Node) or of.name == "out") and (name := ingested_file(of.id)) is not None:
-            raise XinError(f"{of!r}.path({sub!r}): {of!r} is one file, {name}: there is nothing inside it; use it as it is")
+            raise XinError(f"{of!r}.path({sub!r}): {of!r} is a file, {name}: there is nothing inside it; use it as it is")
         self.of, self.sub = of, sub
 
     def __truediv__(self, sub: str) -> SubPath:
@@ -580,10 +580,9 @@ class Code:
             return _ref(self.source)
         id = f"code/{self.name}"
         if id not in STATE.nodes:
-            drv = {"path": self.source}
+            n = STATE.declare(id, "ingest", {"path": self.source}, user_stack(), absolute=True)
             if source_is_file(self.source):
-                drv["name"] = os.path.basename(self.source)  # D-163: `import` finds it by its name
-            STATE.declare(id, "ingest", drv, user_stack(), absolute=True)
+                name_file(n, self.source)  # D-163: `import` finds it by its name
         return id
 
     def __repr__(self) -> str:
@@ -861,20 +860,25 @@ def _ref(v: object, at: str = "") -> str:
 
 
 def ingested_file(job: str) -> str | None:
-    """The name of the file the ingest `job` holds (D-163), `None` for any other node."""
+    """The name of the file the ingest or reference `job` is of (D-163), `None` for any other
+    node."""
     n = STATE.nodes.get(job)
-    if n is None or n.kind != "ingest":
-        return None
-    return STATE.effective(n).get("name")
+    return None if n is None else n.file
+
+
+def name_file(node: Node, path: str) -> None:
+    """An ingest or reference of the file at `path` is seen by jobs under its name, as written
+    (a link `tool.py -> v3.py` is `tool.py`), alone in its directory (D-163)."""
+    STATE.nodes[node.id].file = os.path.basename(path.rstrip("/"))
 
 
 def _in_ref(v: object, at: str = "") -> str:
-    """`_ref` for a build's input: a file ingested under its name is that file in its object
-    (`"<job>:out/<name>"`, D-163), so `$in_<name>` is the file, next to nothing but itself."""
+    """`_ref` for an input: an ingested or referenced file is seen under its name
+    (`"<job>:out@<name>"`, D-163), so `$in_<name>` is `…/<name>`, alone in its directory."""
     r = _ref(v, at)
     job = r.removesuffix(":out")
     if ":" not in job and (name := ingested_file(job)) is not None:
-        return f"{job}:out/{name}"
+        return f"{job}:out@{name}"
     return r
 
 
@@ -980,7 +984,7 @@ REDECLARED = 5
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack")
+    __slots__ = ("also", "builder", "caller", "derived", "fields", "file", "group", "id", "kind", "prefixed", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
@@ -992,6 +996,8 @@ class NodeDef:
         self.derived: set[str] = set()
         self.prefixed = False  # a relative id under a `under` prefix
         self.caller = False  # from a `xin.CALLER` builder: takes the base of `under(base=)` (D-65)
+        # An ingest or reference of a file: its name, which jobs see it under (D-163).
+        self.file: str | None = None
 
     def declared(self) -> str:
         """Where the node was declared: every place, so a merged declaration stays traceable."""

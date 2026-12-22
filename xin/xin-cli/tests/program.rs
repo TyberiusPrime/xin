@@ -1489,11 +1489,11 @@ fn write_project(dir: &Path, program: &str) {
     fs::write(dir.join("xinfile.py"), program).unwrap();
 }
 
-/// D-163: an ingested file is held under its name, and is that file wherever a job gets it:
-/// in a script, as `script=`, in `inputs=` and in `args=`; next to it is nothing but itself.
-/// A snapshot's clone gets the file back.
+/// D-163: a job sees an ingested or referenced file under its name, alone in its directory,
+/// wherever it gets it: in a script, as `script=`, in `inputs=` and in `args=`. The object is
+/// the file, so a snapshot's clone gets it back as it is.
 #[test]
-fn an_ingested_file_keeps_its_name() {
+fn an_ingested_or_referenced_file_keeps_its_name() {
     if !sandbox_tests() {
         return;
     }
@@ -1506,6 +1506,7 @@ fn an_ingested_file_keeps_its_name() {
 sh = xin.with_base(xin.ingest("base"))
 tool = xin.ingest(xin.here("tool.sh"))
 a = xin.ingest("raw/a", "data/a.txt")
+r = xin.reference("raw/r", "data/r.txt")
 sh.build("run", script=tool, export=True)
 sh.build("seen", script=t"""
     basename {tool} > out.txt
@@ -1513,6 +1514,8 @@ sh.build("seen", script=t"""
     basename $in_c >> out.txt
     basename "$1" >> out.txt
     cat {a} >> out.txt
+    ls $(dirname {r}) >> out.txt
+    cat {r} >> out.txt
     """, inputs={"c": a}, args=[a], export=True)
 "##,
     );
@@ -1520,18 +1523,24 @@ sh.build("seen", script=t"""
         fs_err::os::unix::fs::symlink("busybox", dir.join("base/bin").join(applet)).unwrap();
     }
     fs::write(dir.join("tool.sh"), "echo ran > out.txt\n").unwrap();
+    fs::write(dir.join("data/r.txt"), "R\n").unwrap();
     let o = xin(&dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    assert!(graph.contains(r#""name": "tool.sh""#), "{graph}");
-    assert!(graph.contains(r#""raw/a:out/a.txt""#), "{graph}");
+    assert!(graph.contains(r#""tool.sh:out@tool.sh""#), "{graph}");
+    assert!(graph.contains(r#""raw/a:out@a.txt""#), "{graph}");
+    assert!(graph.contains(r#""raw/r:out@r.txt""#), "{graph}");
+    assert!(
+        !graph.contains(r#""name""#),
+        "nodes stay as they were: {graph}"
+    );
     assert_eq!(
         fs::read_to_string(dir.join("results/run/out.txt")).unwrap(),
         "ran\n"
     );
     assert_eq!(
         fs::read_to_string(dir.join("results/seen/out.txt")).unwrap(),
-        "tool.sh\ntool.sh\na.txt\na.txt\nA\n"
+        "tool.sh\ntool.sh\na.txt\na.txt\nA\nr.txt\nR\n"
     );
 
     let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
@@ -1553,7 +1562,7 @@ sh.build("seen", script=t"""
     .unwrap();
     let o = xin(&dir, &["eval"]);
     assert!(
-        !o.status.success() && text(&o).contains("is one file, a.txt: there is nothing inside it"),
+        !o.status.success() && text(&o).contains("is a file, a.txt: there is nothing inside it"),
         "{}",
         text(&o)
     );

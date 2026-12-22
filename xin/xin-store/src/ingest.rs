@@ -189,66 +189,10 @@ pub fn scan(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Result<Scan> {
     Ok(out)
 }
 
-/// [`scan`], but with a `name` the file at `root` is hashed as a directory holding it under
-/// that name (D-163): an ingested file keeps its name. Its stat is kept under `name`, its path
-/// in the object. With a name, `root` must be a file.
-pub fn scan_named(
-    root: &Path,
-    name: Option<&std::ffi::OsStr>,
-    prev: &BTreeMap<Vec<u8>, FileStat>,
-) -> Result<Scan> {
-    let Some(name) = name else {
-        return scan(root, prev);
-    };
-    let n = name.as_bytes();
-    check_name(n).pass::<SealError>().pass()?;
-    if !fs::metadata(root).pass()?.is_file() {
-        Err(StoreError::Invalid(format!(
-            "{}: not a file (a name is for a file, which the object holds under it)",
-            root.display()
-        )))?;
-    }
-    let mut s = scan(root, &unnamed(prev, n))?;
-    s.files = s.files.into_values().map(|f| (n.to_vec(), f)).collect();
-    s.read = s.read.into_iter().map(|_| n.to_vec()).collect();
-    s.node = Node::dir([(n.to_vec(), s.node)])
-        .pass::<SealError>()
-        .pass()?;
-    Ok(s)
-}
-
-/// The stat of the file kept under `name` ([`scan_named`]), as the stat of a root that is a file.
-fn unnamed(files: &BTreeMap<Vec<u8>, FileStat>, name: &[u8]) -> BTreeMap<Vec<u8>, FileStat> {
-    files
-        .get(name)
-        .map(|f| (Vec::new(), f.clone()))
-        .into_iter()
-        .collect()
-}
-
 /// The OH of the tree at `root` if it can be had without reading any file: every file's stat
 /// is in `prev` (symlinks are read, they are not data). `None`: a file is new or its stat
 /// changed, or the tree can't be walked (gone, unsupported entries).
 pub fn oh_from_stats(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Option<Oh> {
-    node_from_stats(root, prev).map(|n| n.oh())
-}
-
-/// [`oh_from_stats`] of what [`scan_named`] hashes.
-pub fn oh_from_stats_named(
-    root: &Path,
-    name: Option<&std::ffi::OsStr>,
-    prev: &BTreeMap<Vec<u8>, FileStat>,
-) -> Option<Oh> {
-    let Some(name) = name else {
-        return oh_from_stats(root, prev);
-    };
-    let n = name.as_bytes();
-    let file =
-        node_from_stats(root, &unnamed(prev, n)).filter(|f| matches!(f, Node::File { .. }))?;
-    Node::dir([(n.to_vec(), file)]).ok().map(|d| d.oh())
-}
-
-fn node_from_stats(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Option<Node> {
     fn walk(path: &Path, rel: &[u8], prev: &BTreeMap<Vec<u8>, FileStat>) -> Option<Node> {
         let m = fs::symlink_metadata(path).ok()?;
         let ft = m.file_type();
@@ -285,7 +229,7 @@ fn node_from_stats(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Option<No
             None
         }
     }
-    walk(root, b"", prev)
+    walk(root, b"", prev).map(|n| n.oh())
 }
 
 /// The entries of `files` whose stat is still what was recorded: a file that changed while
@@ -299,22 +243,6 @@ pub fn still_current(
         .filter(|(rel, f)| {
             fs::symlink_metadata(join_rel(root, rel)).is_ok_and(|m| stat_string(&m) == f.stat)
         })
-        .collect()
-}
-
-/// [`still_current`] of what [`scan_named`] found.
-pub fn still_current_named(
-    root: &Path,
-    name: Option<&std::ffi::OsStr>,
-    files: BTreeMap<Vec<u8>, FileStat>,
-) -> BTreeMap<Vec<u8>, FileStat> {
-    let Some(name) = name else {
-        return still_current(root, files);
-    };
-    let n = name.as_bytes();
-    still_current(root, unnamed(&files, n))
-        .into_values()
-        .map(|f| (n.to_vec(), f))
         .collect()
 }
 
@@ -430,21 +358,10 @@ impl Store {
     /// [`Self::ingest`], but data that an attached store already has is glued in from
     /// there instead of copied (D-42).
     pub fn ingest_from(&self, src: &Path, attached: &[(String, Store)]) -> Result<(Oh, Ingested)> {
-        self.ingest_named(src, None, attached)
-    }
-
-    /// [`Self::ingest_from`]; with a `name`, `src` is a file, and the object a directory
-    /// holding it under that name (D-163, [`scan_named`]).
-    pub fn ingest_named(
-        &self,
-        src: &Path,
-        name: Option<&std::ffi::OsStr>,
-        attached: &[(String, Store)],
-    ) -> Result<(Oh, Ingested)> {
         let src = fs::canonicalize(src).pass()?;
         let cache_path = self.ingest_cache_path(&src);
         let (cached_oh, cached_files) = read_stat_cache(&cache_path);
-        let scan = scan_named(&src, name, &cached_files)?;
+        let scan = scan(&src, &cached_files)?;
         let oh = scan.node.oh();
         let have = self.protect([oh]).is_ok() && self.available(&oh);
         let how = if have && cached_oh == Some(oh) {
@@ -454,7 +371,7 @@ impl Store {
         } else if let Some(from) = self.glue_from_attached(attached, &oh)? {
             Ingested::Glued { from }
         } else {
-            let committed = self.stage_from_previous(&src, name, &scan.node, cached_oh.as_ref())?;
+            let committed = self.stage_from_previous(&src, &scan.node, cached_oh.as_ref())?;
             // The data may have changed while we copied it: what we committed is what counts.
             if committed != oh {
                 self.index_ingest(&committed, &src)?;
@@ -464,7 +381,7 @@ impl Store {
         };
         self.index_ingest(&oh, &src)?;
         if how != Ingested::Cached || !scan.read.is_empty() {
-            let files = still_current_named(&src, name, scan.files);
+            let files = still_current(&src, scan.files);
             self.write_cache_entry(&cache_path, &stat_cache_value(&src, oh, &files).pretty())?;
         }
         Ok((oh, how))
@@ -473,10 +390,10 @@ impl Store {
     /// What [`Self::ingest_from`] would give `src`, for a dry run (D-147): its OH, hashed with
     /// the help of the stat cache (only files whose stat changed are read), and whether it is
     /// unchanged since the last ingest of this path. Nothing is written, the cache neither.
-    pub fn ingest_hash(&self, src: &Path, name: Option<&std::ffi::OsStr>) -> Result<(Oh, bool)> {
+    pub fn ingest_hash(&self, src: &Path) -> Result<(Oh, bool)> {
         let src = fs::canonicalize(src).pass()?;
         let (cached_oh, cached_files) = read_stat_cache(&self.ingest_cache_path(&src));
-        let oh = scan_named(&src, name, &cached_files)?.node.oh();
+        let oh = scan(&src, &cached_files)?.node.oh();
         Ok((oh, cached_oh == Some(oh)))
     }
 
@@ -491,32 +408,13 @@ impl Store {
     /// changed even when its content didn't.
     pub fn ingest_source_holds(&self, src: &Path, oh: &Oh) -> bool {
         let (_, files) = read_stat_cache(&self.ingest_cache_path(src));
-        // A file ingested under a name (D-163) has its stat under that name, a path that
-        // isn't below it.
-        let name = match files.keys().next() {
-            Some(k)
-                if files.len() == 1
-                    && !k.is_empty()
-                    && fs::metadata(src).is_ok_and(|m| m.is_file()) =>
-            {
-                Some(std::ffi::OsStr::from_bytes(k))
-            }
-            _ => None,
-        };
-        !files.is_empty() && oh_from_stats_named(src, name, &files).as_ref() == Some(oh)
+        !files.is_empty() && oh_from_stats(src, &files).as_ref() == Some(oh)
     }
 
     /// Stage `node` (the hashed tree at `src`) and commit it. Files `prev` (a committed
     /// object of this store, not a glue stub) has at the same path with the same content
     /// are hard-linked from it; the others are copied from `src`. Returns the committed OH.
-    /// With a `name`, `node` is the directory [`scan_named`] made of the file `src`.
-    fn stage_from_previous(
-        &self,
-        src: &Path,
-        name: Option<&std::ffi::OsStr>,
-        node: &Node,
-        prev: Option<&Oh>,
-    ) -> Result<Oh> {
+    fn stage_from_previous(&self, src: &Path, node: &Node, prev: Option<&Oh>) -> Result<Oh> {
         let prev = prev.filter(|p| self.has_object(p) && !self.is_glue(p));
         let reuse = prev.map(|p| manifest_files(self, p)).unwrap_or_default();
         let prev_root = prev.map(|p| self.object_path(p));
@@ -576,33 +474,15 @@ impl Store {
             }
             Ok(())
         }
-        let placed = match (name, node) {
-            (Some(n), Node::Dir { entries, .. }) => {
-                fs::create_dir(st.payload()).pass()?;
-                let file = &entries[n.as_bytes()];
-                let rel = n.as_bytes();
-                let dst = st.payload().join(n);
-                place(
-                    file,
-                    src,
-                    &dst,
-                    rel,
-                    &reuse,
-                    prev_root.as_deref(),
-                    &mut known,
-                )
-            }
-            _ => place(
-                node,
-                src,
-                &st.payload(),
-                b"",
-                &reuse,
-                prev_root.as_deref(),
-                &mut known,
-            ),
-        };
-        match placed {
+        match place(
+            node,
+            src,
+            &st.payload(),
+            b"",
+            &reuse,
+            prev_root.as_deref(),
+            &mut known,
+        ) {
             Ok(()) => {}
             // The tree changed since it was hashed (an entry went away): stage it plainly.
             Err(e)
@@ -610,13 +490,7 @@ impl Store {
                     && io_kind(&e) == Some(io::ErrorKind::NotFound) =>
             {
                 let st = self.stage()?;
-                match name {
-                    Some(n) => {
-                        fs::create_dir(st.payload()).pass()?;
-                        copy_tree(src, &st.payload().join(n))?;
-                    }
-                    None => copy_tree(src, &st.payload())?,
-                }
+                copy_tree(src, &st.payload())?;
                 return Ok(self.commit(&st, &Default::default())?.oh);
             }
             Err(e) => return Err(e),

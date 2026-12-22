@@ -249,6 +249,8 @@ impl From<crate::Ref> for ExprInput {
             crate::Ref::Object(oh) => ExprInput::Object(oh),
             crate::Ref::Nix(p) => ExprInput::Nix(p),
             crate::Ref::Inside(oh, sub) => ExprInput::Inside(oh, sub),
+            // D-163: Nix stores a fetched file as `…-source`: it gets the file, not the name.
+            crate::Ref::Named(oh, _) => ExprInput::Object(oh),
         }
     }
 }
