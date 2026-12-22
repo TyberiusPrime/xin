@@ -24,7 +24,8 @@ pub fn text(o: &Output) -> String {
     )
 }
 
-/// A project of build jobs `(id, input, script)` on a busybox base, with inputs `r1`, `r2`.
+/// A project of build jobs `(id, input, script)` on a busybox base (`sh cat seq echo head
+/// sleep`), with inputs `r1`, `r2`.
 pub fn project(dir: &Path, jobs: &[(&str, &str, &str)]) {
     let bin = dir.join("base/bin");
     if !bin.exists() {
@@ -34,7 +35,7 @@ pub fn project(dir: &Path, jobs: &[(&str, &str, &str)]) {
             bin.join("busybox"),
         )
         .unwrap();
-        for a in ["sh", "cat", "seq", "echo", "head"] {
+        for a in ["sh", "cat", "seq", "echo", "head", "sleep"] {
             fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
         }
     }

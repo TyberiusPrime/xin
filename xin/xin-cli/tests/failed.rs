@@ -379,7 +379,9 @@ fn a_running_build_is_named_when_an_older_entry_is_shown() {
     };
     let fine = xin(dir, &["job", "show", "fine"]);
     let fresh = xin(dir, &["job", "show", "fresh"]);
-    let _ = build.kill();
+    // A clean stop (D-107): xin cancels its jobs, which a kill would leave sleeping.
+    // SAFETY: a signal to our own child, which `wait` below reaps.
+    unsafe { libc::kill(build.id() as libc::pid_t, libc::SIGTERM) };
     let _ = build.wait();
     let out = text(&slow);
     assert!(slow.status.success(), "{out}");
