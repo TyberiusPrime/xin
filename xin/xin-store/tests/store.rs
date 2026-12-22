@@ -1326,6 +1326,35 @@ fn opening_declared_stores() {
     snap!(gone.to_string(), @r#"store "x": [tmp]/nope is not a xin store (moved or not mounted?); after a move, fix its path in the graph and run `xin store attach`"#);
 }
 
+/// A project root's lock file is made read-only: threads that race to make it all lock it
+/// (`xin build` glues placed jobs into a store from several threads).
+#[test]
+fn threads_racing_to_make_a_project_roots_lock_all_get_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let threads = 8;
+    for round in 0..50 {
+        let root = ProjectRoot {
+            project: format!("11111111-1111-4111-8111-{round:012}"),
+            path: b"/p".to_vec(),
+            host: "h".into(),
+            uid: 1,
+            updated: 1,
+            objects: Default::default(),
+        };
+        let start = std::sync::Barrier::new(threads);
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    start.wait();
+                    shared.set_project_root(&root).unwrap();
+                });
+            }
+        });
+    }
+    assert_eq!(shared.project_roots().unwrap().len(), 50);
+}
+
 #[test]
 fn shared_store_gc_honours_project_and_temp_roots() {
     let tmp = tempfile::tempdir().unwrap();

@@ -190,12 +190,20 @@ impl Store {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.ensure_dirs(&self.root().join("roots"))?;
-                fs::OpenOptions::new()
+                // Made read-only: whoever loses the race to make it (another thread of
+                // ours too) opens the winner's file, which it couldn't open for writing.
+                let made = fs::OpenOptions::new()
                     .append(true)
-                    .create(true)
+                    .create_new(true)
                     .mode(self.header().read.file_mode())
-                    .open(&path)
-                    .pass()?
+                    .open(&path);
+                match made {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        fs::File::open(&path).pass()?
+                    }
+                    Err(e) => return Err(passed(e)),
+                }
             }
             Err(e) => return Err(passed(e)),
         };
