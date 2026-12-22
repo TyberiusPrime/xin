@@ -61,6 +61,11 @@ fn init_and_open() {
     let s = new_store(tmp.path());
     let id = s.header().store_id.clone();
     assert!(s.writable());
+    // A store in a repository ignores itself (D-160).
+    assert_eq!(
+        fs::read_to_string(s.root().join(".gitignore")).unwrap(),
+        "# Written by xin: a store is never committed.\n*\n"
+    );
     drop(s);
 
     let s = Store::open(&tmp.path().join("store"), Some(&id)).unwrap();

@@ -4479,6 +4479,14 @@ identified by its output (D-83), its result needs no run:
 - Not: removing the old output (`xin store forget` does, the message names it), adopting into
   remotes (push does that like any result).
 
+**D-160. A store ignores itself in git and jj** (implemented: `Store::init` in
+`xin-store/src/store.rs`; the test `init_and_open`). A project's own store sits in `.xin/`,
+which ignores itself (D-66), but `xin store init <dir>` makes a store anywhere, often next to
+a project in its repository (a shared store for a group's checkouts). There git saw its objects
+as new files and jj's working-copy snapshot took them in, gigabytes of them. `init` writes
+`.gitignore` with `*` in the store root, before the header, with the store's file mode (D-42).
+Stores made before this have none: add it by hand. Not a format change: nothing reads it.
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project

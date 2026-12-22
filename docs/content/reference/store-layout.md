@@ -15,6 +15,7 @@ design doc or the code, those win.
 ```
 <store-root>/
 ├── xin-store.json                       header; written last, so a directory without it is not a store
+├── .gitignore                           `*`: a store in a repository stays out of git and jj (D-160)
 │
 ├── o/<sh>/<oh>                          objects: a directory tree or a single file, read-only
 ├── m/<sh>/<oh>.json                     manifests (without the tree); the commit marker of the object

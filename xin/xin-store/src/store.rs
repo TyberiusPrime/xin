@@ -30,6 +30,8 @@ use crate::tree::Node;
 /// are converted by [`upgrade`].
 pub const STORE_FORMAT: i64 = 2;
 pub const HEADER: &str = "xin-store.json";
+/// Keeps a store out of git and jj when it sits in a repository (D-160).
+pub const GITIGNORE: &str = ".gitignore";
 
 /// Directories created by `init`. Shard directories below them are created lazily.
 const DIRS: &[&str] = &[
@@ -376,6 +378,15 @@ impl Store {
             fs::create_dir(&p).pass()?;
             set_mode(&p, dmode)?;
         }
+        // A store in a repository (`xin store init ./store` next to the project) stays out of
+        // git and jj, whose working-copy snapshots would take its objects in (D-160).
+        let ignore = root.join(GITIGNORE);
+        fs::write(
+            &ignore,
+            "# Written by xin: a store is never committed.\n*\n",
+        )
+        .pass()?;
+        set_mode(&ignore, header.read.file_mode())?;
         // The header is written last: a directory without one is not a store.
         let tmp = root.join("tmp").join(format!(".header-{}", random_hex(8)));
         let opts = Opts::mode(header.read.file_mode());
