@@ -17,7 +17,7 @@ use xin_store::{Forbidden, Ih, LockFile, Oh, Pass, Report, passed};
 use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
 use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, reservation};
-use super::lookup::{lookup_wave, pin_netbuilds};
+use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
 use super::{
@@ -757,6 +757,15 @@ impl<'a, 'f> Engine<'a, 'f> {
         let mut wave = std::mem::take(&mut self.run.sched.lookups);
         self.report_load(wave.len());
         let unpinned = pin_netbuilds(&mut self.lock, &mut wave, &mut self.run.sched.ihs);
+        // After pinning: a pinned netbuild's IH names its identity, not its recipe (D-83).
+        let put = wave
+            .iter()
+            .chain(unpinned.iter().map(|(r, _)| r))
+            .try_for_each(|r| put_recipe(self.cx, r));
+        if let Err(e) = put {
+            self.fatal = Some(e);
+            return;
+        }
         let results = match lookup_wave(self.cx, wave, &mut self.transfers) {
             Ok(r) => r,
             Err(e) => {

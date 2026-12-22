@@ -4414,6 +4414,18 @@ export leaves out ingest and reference nodes. Fetches stay, as a download is som
 project doesn't have yet. Named as a target (`xin build data/run7`), or exported, a data node
 is built as before.
 
+**D-157. A job's recipe is in `d/` once its IH is known** (implemented: `look_up` in
+`xin-graph/src/eval/engine.rs`, `put_recipe` in `xin-graph/src/eval/lookup.rs`; checked by
+the simulator's `check` for every status of every version; refines D-24, D-53). `d/` got a
+recipe when the job ran or a hit was found elsewhere. A job looked up but not run, because it
+was superseded or interrupted while it was queued, or it failed waiting for an input, left a
+snapshot entry with an IH whose recipe was nowhere. So `xin job show` of a job that hadn't
+succeeded yet, the latest finished snapshot naming it so, said "its recipe ih_… is not in
+this store", and could not show its inputs, also while the job ran in the current build.
+Now each wave writes the recipes of its jobs before the lookup (after netbuilds are pinned,
+so a pinned one's identity is written, D-83), skipped in a dry run (D-147). It costs a stat
+per job looked up; a recipe already there is not written again.
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project

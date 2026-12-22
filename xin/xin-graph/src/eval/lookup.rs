@@ -159,14 +159,10 @@ pub(super) fn lookup_wave(
                     };
                     match found {
                         AttachedHit::Glued { from, outputs } => {
-                            put_recipe(cx, &r)?;
                             hit(&r, outputs, Some(from.clone()), Some(from))
                         }
                         // The attached store's GC took the bytes, not the realisation (D-146).
-                        AttachedHit::Known { from, outputs } => {
-                            put_recipe(cx, &r)?;
-                            hit(&r, outputs, Some(from), None)
-                        }
+                        AttachedHit::Known { from, outputs } => hit(&r, outputs, Some(from), None),
                         AttachedHit::Blocked => Some((Status::Blocked { ih: r.ih }, None)),
                         AttachedHit::Miss => None,
                     }
@@ -174,7 +170,6 @@ pub(super) fn lookup_wave(
                 _ => match remote_hits.get(&r.ih) {
                     Some((_, h)) if h.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
-                        put_recipe(cx, &r)?;
                         let from = Some(cx.remotes[*i].name().to_owned());
                         used.push((r.ih, h.outputs.clone(), r.store.clone()));
                         hit(&r, h.outputs.clone(), from, None)
@@ -191,8 +186,10 @@ pub(super) fn lookup_wave(
     out
 }
 
-/// Keep the recipe of a hit found elsewhere in `d/` (not in a dry run, D-147).
-fn put_recipe(cx: &Context, r: &Ready) -> Result<(), Report<EvalError>> {
+/// Keep the recipe of a job whose IH is known in `d/`, before it is looked up (not in a dry
+/// run, D-147): every IH a snapshot names has its recipe, also that of a job superseded,
+/// interrupted or blocked before it ran (D-157).
+pub(super) fn put_recipe(cx: &Context, r: &Ready) -> Result<(), Report<EvalError>> {
     if cx.plan.is_none() {
         cx.store.put_recipe(&r.identity()).pass()?;
     }

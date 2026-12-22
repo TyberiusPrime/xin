@@ -779,6 +779,27 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
                     wrong.push(format!("I-4: {id} was skipped, but its inputs succeeded"));
                 }
             }
+            // D-157: every IH a snapshot would name has its recipe in `d/`, also that of a job
+            // superseded before it ran.
+            let ih = match s {
+                Status::Cached { ih, .. }
+                | Status::Known { ih, .. }
+                | Status::Built { ih, .. }
+                | Status::Placed { ih, .. }
+                | Status::Fetched { ih, .. }
+                | Status::Blocked { ih }
+                | Status::Differs { ih, .. } => Some(ih),
+                Status::Failed { ih, .. } | Status::Superseded { ih } => ih.as_ref(),
+                _ => None,
+            };
+            if let Some(ih) = ih
+                && world.store.recipe(ih).ok().flatten().is_none()
+            {
+                wrong.push(format!(
+                    "D-157: {id} ({}) names {ih}, whose recipe is not in d/",
+                    s.state()
+                ));
+            }
         }
     }
     // P-1 (Q-23): the bytes of a job placed in an attached store are there, whether built,
