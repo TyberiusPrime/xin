@@ -102,10 +102,7 @@ fn job_objects(job: &BuildJob) -> Vec<Oh> {
     });
     std::iter::once(&job.base)
         .chain(refs)
-        .filter_map(|r| match r {
-            Ref::Object(oh) => Some(*oh),
-            Ref::Nix(_) => None,
-        })
+        .filter_map(Ref::object)
         .collect()
 }
 

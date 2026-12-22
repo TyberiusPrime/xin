@@ -735,6 +735,60 @@ fn ingest_copies_and_caches() {
     assert_eq!(fs::read_to_string(s.object_path(&f)).unwrap(), "1\t3\n");
 }
 
+/// D-163: a file ingested under a name is a directory holding it under that name, its stat
+/// cached as for any ingest; GC sees it still at its source.
+#[test]
+fn a_file_ingested_under_a_name() {
+    use std::ffi::OsStr;
+    use xin_store::Ingested;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let file = tmp.path().join("tool.py");
+    fs::write(&file, "print(1)\n").unwrap();
+    // A link to it is ingested under the name given, not the target's.
+    symlink("tool.py", tmp.path().join("t.py")).unwrap();
+    let name = Some(OsStr::new("t.py"));
+
+    let (oh, how) = s.ingest_named(&tmp.path().join("t.py"), name, &[]).unwrap();
+    assert_eq!(how, Ingested::Copied);
+    let obj = s.object_path(&oh);
+    assert_eq!(fs::read_to_string(obj.join("t.py")).unwrap(), "print(1)\n");
+    assert_eq!(fs::read_dir(&obj).unwrap().count(), 1);
+    assert_eq!(s.ingest_hash(&file, name).unwrap(), (oh, true));
+    assert_eq!(
+        s.ingest_named(&file, name, &[]).unwrap(),
+        (oh, Ingested::Cached)
+    );
+    // Not the bare file's object.
+    let (bare, _) = s.ingest(&file).unwrap();
+    assert_ne!(bare, oh);
+    assert_eq!(
+        s.ingest_named(&file, name, &[]).unwrap().0,
+        oh,
+        "the same object after the bare ingest rewrote the stat cache"
+    );
+
+    fs::write(&file, "print(2)\n").unwrap();
+    let (oh2, how2) = s.ingest_named(&file, name, &[]).unwrap();
+    assert_eq!(how2, Ingested::Copied);
+    assert_ne!(oh2, oh);
+    assert_eq!(
+        fs::read_to_string(s.object_path(&oh2).join("t.py")).unwrap(),
+        "print(2)\n"
+    );
+
+    let dir = tmp.path().join("d");
+    fs::create_dir(&dir).unwrap();
+    let e = s
+        .ingest_named(&dir, Some(OsStr::new("d")), &[])
+        .unwrap_err();
+    assert!(e.to_string().contains("not a file"), "{e:?}");
+
+    // Unused, and still at its source: GC deletes it (the source has it).
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert!(r.deleted.iter().any(|(o, _)| *o == oh2), "{r:?}");
+}
+
 #[test]
 fn ingest_tracks_files_one_by_one() {
     // D-62: a changed file is read and copied; the others keep their hash and are

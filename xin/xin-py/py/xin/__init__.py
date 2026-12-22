@@ -384,9 +384,9 @@ def literal(
       it.
     - A literal with **several** files is the directory there: `{spec}` is the directory, and
       `{spec.path("src/env/__init__.py")}` a file in it.
-    - In `inputs=` and Nix expressions it is **always the directory**, one file or several:
-      inputs are whole store objects, never a path inside one. Add the file name yourself:
-      `"$in_cfg/cfg.toml"` in a script, `"${inputs.cfg}/cfg.toml"` in Nix.
+    - In `inputs=` and Nix expressions it is **always the directory**, one file or several
+      (unlike an ingested file, D-163). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
+      script, `"${inputs.cfg}/cfg.toml"` in Nix.
     """
     stack = user_stack()
     if isinstance(text, Mapping):
@@ -449,8 +449,8 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
             )
         path = os.fspath(path)
         stack = user_stack()
-        _there(kind, f"{id!r}, {path!r}", path, stack)
-        return STATE.declare(id, kind, {"path": path}, stack)
+        file = _there(kind, f"{id!r}, {path!r}", path, stack)
+        return STATE.declare(id, kind, _drv(kind, path, file), stack)
     # One argument: the path, which is also the job id. Not under the current prefix: the data
     # is the same wherever it is used, so it is one node.
     path = os.fspath(id)
@@ -462,15 +462,24 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
         )
     path = "/".join(parts)
     stack = user_stack()
-    _there(kind, repr(os.fspath(id)), path, stack)
-    return STATE.declare("/" + path, kind, {"path": path}, stack)
+    file = _there(kind, repr(os.fspath(id)), path, stack)
+    return STATE.declare("/" + path, kind, _drv(kind, path, file), stack)
 
 
-def _there(kind: str, args: str, path: str, stack: _core.Stack) -> None:
-    """Fail where the data is declared if it isn't there (D-137; the build looks again)."""
+def _drv(kind: str, path: str, file: bool) -> dict[str, str]:
+    """An ingest of a file holds it under its name (D-163): jobs get `<object>/<name>`."""
+    if kind == "ingest" and file:
+        return {"path": path, "name": os.path.basename(path)}
+    return {"path": path}
+
+
+def _there(kind: str, args: str, path: str, stack: _core.Stack) -> bool:
+    """Fail where the data is declared if it isn't there (D-137; the build looks again).
+    Whether it is a file."""
     reply = json.loads(_xin.request(json.dumps({"t": "source", "path": path})))
     if "err" in reply:
         raise XinError(f"xin.{kind}({args}): {reply['err']}\n{where(stack, 'declared')}")
+    return reply.get("file") is True
 
 
 @overload
@@ -488,6 +497,10 @@ def ingest(
     With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
     `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
     "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
+
+    A file keeps its name (D-163): the object is a directory holding it, and a job gets the
+    file in it, alone there (`{tool}`, `inputs=`, `args=`, `script=`, Nix inputs):
+    `…/tool.py`, so `PYTHONPATH=$(dirname {tool})` imports it as `tool`.
 
     A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
     file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output

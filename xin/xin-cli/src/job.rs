@@ -569,6 +569,7 @@ impl Shown {
     fn new(store: &Store, what: &BTreeMap<String, String>, r: &Ref) -> Shown {
         let (key, path) = match r {
             Ref::Object(oh) => (oh.to_string(), store.object_path(oh)),
+            Ref::Inside(oh, sub) => (oh.to_string(), store.object_path(oh).join(sub)),
             Ref::Nix(p) => (p.as_str().to_owned(), p.as_path().to_path_buf()),
         };
         Shown {
@@ -593,6 +594,7 @@ impl Shown {
             "ref".to_owned(),
             match &self.r {
                 Ref::Object(oh) => Value::id(*oh),
+                Ref::Inside(oh, sub) => Value::str(format!("{oh}/{sub}")),
                 Ref::Nix(p) => Value::str(p.as_str()),
             },
         );
@@ -660,7 +662,11 @@ fn script_file<'a>(script: &'a str, recipe: &BuildJob) -> Option<(&'a str, Optio
         Some((n, s)) => (n, Some(s)),
         None => (&word[4..], None),
     };
-    matches!(recipe.inputs.get(name), Some(Input::One(Ref::Object(_)))).then_some((name, sub))
+    matches!(
+        recipe.inputs.get(name),
+        Some(Input::One(Ref::Object(_) | Ref::Inside(..)))
+    )
+    .then_some((name, sub))
 }
 
 /// An execution record's fields, as an object.

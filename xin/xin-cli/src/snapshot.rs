@@ -670,11 +670,12 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
         let Some(node) = obj(node).filter(|n| s(n, "kind") == "ingest") else {
             continue;
         };
-        let path = node
-            .get("drv")
-            .and_then(obj)
-            .map(|d| s(d, "path").to_owned())
-            .unwrap_or_default();
+        let drv = node.get("drv").and_then(obj);
+        let path = drv.map(|d| s(d, "path").to_owned()).unwrap_or_default();
+        // D-163: a file ingested under a name is that file in its object.
+        let name = drv
+            .map(|d| s(d, "name").to_owned())
+            .filter(|n| !n.is_empty());
         if !inside(&path) {
             continue; // outside the project: still where it was
         }
@@ -688,7 +689,7 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
             .and_then(|o| Oh::parse(&o).ok())
             .filter(|oh| store.has_object(oh))
         {
-            Some(oh) => data.push((path, oh)),
+            Some(oh) => data.push((path, oh, name)),
             None => no_data.push(path),
         }
     }
@@ -730,15 +731,18 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     .pass()?;
     let ours = Store::open(&dir.join(".xin/store"), None).pass()?;
     ours.advance_head(snap).pass()?;
-    for (path, oh) in &data {
+    for (path, oh, name) in &data {
         let link = dir.join(path);
         let parent = link.parent().expect("in dir");
         fs::create_dir_all(parent).pass()?;
-        let rel = store
+        let mut rel = store
             .object_path(oh)
             .strip_prefix(store.root())
             .map(Path::to_owned)
             .map_err(|_| err!("object outside the store"))?;
+        if let Some(n) = name {
+            rel.push(n);
+        }
         fs_err::os::unix::fs::symlink(
             xin_graph::results::relative_to(&dir.join(".xin/store").join(rel), parent),
             &link,

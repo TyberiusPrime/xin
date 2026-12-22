@@ -180,10 +180,7 @@ impl Sched {
                 let resolved = inputs
                     .iter()
                     .map(|(name, r)| {
-                        let input = match resolve_ref(r, &self.values) {
-                            Ref::Object(oh) => ExprInput::Object(oh),
-                            Ref::Nix(p) => ExprInput::Nix(p),
-                        };
+                        let input = ExprInput::from(resolve_ref(r, &self.values));
                         (name.clone(), input)
                     })
                     .collect();

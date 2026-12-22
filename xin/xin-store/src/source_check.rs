@@ -11,7 +11,7 @@ use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Ih, Oh};
-use crate::ingest::scan;
+use crate::ingest::scan_named;
 use crate::report::Pass;
 use crate::store::{Result, Store, hostname, manifest_value};
 
@@ -65,6 +65,7 @@ impl Store {
         &self,
         kind: SourceKind,
         src: &Path,
+        name: Option<&std::ffi::OsStr>,
         expected: &Oh,
         job_id: &str,
         session: &str,
@@ -72,7 +73,7 @@ impl Store {
         let start = jiff::Timestamp::now();
         let t0 = std::time::Instant::now();
         let src = fs::canonicalize(src).pass()?;
-        let scan = scan(&src, &BTreeMap::new())?;
+        let scan = scan_named(&src, name, &BTreeMap::new())?;
         let got = scan.node.oh();
         if !self.manifest_path(&got).exists() {
             self.write_manifest(

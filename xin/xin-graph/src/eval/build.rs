@@ -124,17 +124,19 @@ pub(super) fn job_objects(job: &BuildJob) -> Vec<Oh> {
     });
     std::iter::once(&job.base)
         .chain(refs)
-        .filter_map(|r| match r {
-            Ref::Object(oh) => Some(*oh),
-            Ref::Nix(_) => None,
-        })
+        .filter_map(Ref::object)
         .collect()
 }
 
-/// A reference's value, once its node is done.
+/// A reference's value, once its node is done. A path inside an output (D-163) is inside its
+/// object; a node's value is never a path inside one, and a Nix node's has none (`check_refs`).
 pub(super) fn resolve_ref(r: &RefExpr, values: &HashMap<String, BTreeMap<String, Ref>>) -> Ref {
     match r {
-        RefExpr::Node { id, output } => values[id][output].clone(),
+        RefExpr::Node { id, output, sub } => match (&values[id][output], sub) {
+            (v, None) => v.clone(),
+            (Ref::Object(oh), Some(sub)) => Ref::Inside(*oh, sub.clone()),
+            (v, Some(_)) => unreachable!("a path inside {v:?}"),
+        },
         RefExpr::Object(oh) => Ref::Object(*oh),
         RefExpr::Nix(p) => Ref::Nix(p.clone()),
     }

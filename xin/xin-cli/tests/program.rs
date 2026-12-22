@@ -1489,6 +1489,76 @@ fn write_project(dir: &Path, program: &str) {
     fs::write(dir.join("xinfile.py"), program).unwrap();
 }
 
+/// D-163: an ingested file is held under its name, and is that file wherever a job gets it:
+/// in a script, as `script=`, in `inputs=` and in `args=`; next to it is nothing but itself.
+/// A snapshot's clone gets the file back.
+#[test]
+fn an_ingested_file_keeps_its_name() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    write_project(
+        &dir,
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+tool = xin.ingest(xin.here("tool.sh"))
+a = xin.ingest("raw/a", "data/a.txt")
+sh.build("run", script=tool, export=True)
+sh.build("seen", script=t"""
+    basename {tool} > out.txt
+    ls $(dirname {tool}) >> out.txt
+    basename $in_c >> out.txt
+    basename "$1" >> out.txt
+    cat {a} >> out.txt
+    """, inputs={"c": a}, args=[a], export=True)
+"##,
+    );
+    for applet in ["basename", "ls"] {
+        fs_err::os::unix::fs::symlink("busybox", dir.join("base/bin").join(applet)).unwrap();
+    }
+    fs::write(dir.join("tool.sh"), "echo ran > out.txt\n").unwrap();
+    let o = xin(&dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains(r#""name": "tool.sh""#), "{graph}");
+    assert!(graph.contains(r#""raw/a:out/a.txt""#), "{graph}");
+    assert_eq!(
+        fs::read_to_string(dir.join("results/run/out.txt")).unwrap(),
+        "ran\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("results/seen/out.txt")).unwrap(),
+        "tool.sh\ntool.sh\na.txt\na.txt\nA\n"
+    );
+
+    let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("clone/data/a.txt")).unwrap(),
+        "A\n"
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("clone/tool.sh")).unwrap(),
+        "echo ran > out.txt\n"
+    );
+
+    // A path inside a file is nothing.
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.ingest(\"data/a.txt\") / \"x\"\n",
+    )
+    .unwrap();
+    let o = xin(&dir, &["eval"]);
+    assert!(
+        !o.status.success() && text(&o).contains("is one file, a.txt: there is nothing inside it"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// D-140: `build_text` writes a node as its path relative to the file it is in, so the path
 /// holds in a job that uses the file (the node comes along, as a runtime reference) and in the
 /// store outside the sandbox.

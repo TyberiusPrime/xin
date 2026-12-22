@@ -67,6 +67,10 @@ With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even
 `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
 "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
 
+A file keeps its name (D-163): the object is a directory holding it, and a job gets the
+file in it, alone there (`{tool}`, `inputs=`, `args=`, `script=`, Nix inputs):
+`…/tool.py`, so `PYTHONPATH=$(dirname {tool})` imports it as `tool`.
+
 A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
 file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output
 (`node / "adapters.fa"`), which needs no node of its own; any id given is then not used.
@@ -224,9 +228,9 @@ where a node's path is known.
   it.
 - A literal with **several** files is the directory there: `{spec}` is the directory, and
   `{spec.path("src/env/__init__.py")}` a file in it.
-- In `inputs=` and Nix expressions it is **always the directory**, one file or several:
-  inputs are whole store objects, never a path inside one. Add the file name yourself:
-  `"$in_cfg/cfg.toml"` in a script, `"${inputs.cfg}/cfg.toml"` in Nix.
+- In `inputs=` and Nix expressions it is **always the directory**, one file or several
+  (unlike an ingested file, D-163). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
+  script, `"${inputs.cfg}/cfg.toml"` in Nix.
 
 ### `xin.build_text` {#build_text}
 

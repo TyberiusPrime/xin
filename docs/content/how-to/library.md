@@ -126,6 +126,17 @@ def trim(reads: Node) -> Node:
     return sh.build("trim", script=t"cutadapt -a file:{adapters} {reads} > out.fq")
 ```
 
+An ingested file keeps its name: a job sees `{adapters}` as `…/adapters.fa`, alone in its
+directory, also in `inputs=`, `args=` and as `script=`. So a helper module for the job's own
+Python is ingested and imported as itself:
+
+```python
+helper = xin.ingest(xin.here("helper.py"))
+sh.build("plot", script=t"""
+    PYTHONPATH=$(dirname {helper}) python -c 'import helper; helper.main()'
+    """)
+```
+
 The same code works when the library comes from a node (`xin.use(xin.fetch(…))`): there
 `xin.here("adapters.fa")` is a path in that node's output, and `xin.ingest` gives it as
 `node / "adapters.fa"`, with no node of its own: the fetch pins it already. Such a path is

@@ -233,11 +233,46 @@ fn is_local_ref(f: &str) -> bool {
 }
 
 /// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+/// An input of a Nix expression: a xin object, a Nix store path, or a path inside an object
+/// (D-163: a file an ingest holds under its name). In the lock key as
+/// [`Ref`](crate::Ref) is in a recipe: `"oh_…"`, `"oh_…/<path>"` or `"/nix/store/…"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprInput {
     Object(Oh),
     Nix(NixPath),
+    Inside(Oh, String),
+}
+
+impl From<crate::Ref> for ExprInput {
+    fn from(r: crate::Ref) -> Self {
+        match r {
+            crate::Ref::Object(oh) => ExprInput::Object(oh),
+            crate::Ref::Nix(p) => ExprInput::Nix(p),
+            crate::Ref::Inside(oh, sub) => ExprInput::Inside(oh, sub),
+        }
+    }
+}
+
+impl From<&ExprInput> for crate::Ref {
+    fn from(i: &ExprInput) -> Self {
+        match i {
+            ExprInput::Object(oh) => crate::Ref::Object(*oh),
+            ExprInput::Nix(p) => crate::Ref::Nix(p.clone()),
+            ExprInput::Inside(oh, sub) => crate::Ref::Inside(*oh, sub.clone()),
+        }
+    }
+}
+
+impl Serialize for ExprInput {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        crate::Ref::from(self).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ExprInput {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        crate::Ref::deserialize(d).map(ExprInput::from)
+    }
 }
 
 /// A `nix` node without a flake (D-84): `expr` is a function of an attribute set, the inputs
@@ -258,7 +293,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
             why,
         };
         let (path, nar_hash) = match input {
-            ExprInput::Object(oh) => {
+            ExprInput::Object(oh) | ExprInput::Inside(oh, _) => {
                 let p = store.mount_source(oh).pass()?;
                 (
                     p.to_string_lossy().into_owned(),
@@ -274,12 +309,19 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
                 }
             },
         };
-        attrs.push_str(&format!(
-            "{} = builtins.fetchTree {{ type = \"path\"; path = {}; narHash = {}; }}; ",
-            nix_string(name),
+        let tree = format!(
+            "builtins.fetchTree {{ type = \"path\"; path = {}; narHash = {}; }}",
             nix_string(&path),
             nix_string(&nar_hash)
-        ));
+        );
+        let value = match input {
+            // A path inside it: a string with the tree's context, as `"${tree}/sub"`.
+            ExprInput::Inside(_, sub) => {
+                format!("({tree}).outPath + {}", nix_string(&format!("/{sub}")))
+            }
+            _ => tree,
+        };
+        attrs.push_str(&format!("{} = {value}; ", nix_string(name)));
     }
     Ok(attrs)
 }
@@ -287,7 +329,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
 /// The store objects among `inputs`: protected from GC while Nix reads them.
 fn input_objects(inputs: &BTreeMap<String, ExprInput>) -> impl Iterator<Item = Oh> + '_ {
     inputs.values().filter_map(|i| match i {
-        ExprInput::Object(oh) => Some(*oh),
+        ExprInput::Object(oh) | ExprInput::Inside(oh, _) => Some(*oh),
         ExprInput::Nix(_) => None,
     })
 }

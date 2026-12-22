@@ -120,6 +120,13 @@ def start_read[T](target: Node | Output, path: str, mode: str, stack: Stack, wha
     return r
 
 
+def source_is_file(path: str) -> bool:
+    """Whether the project's `path` is a file (asked of the parent, who sees the project, D-117);
+    `False` if it isn't there."""
+    reply = json.loads(_xin.request(json.dumps({"t": "source", "path": path})))
+    return reply.get("file") is True
+
+
 def unawaited(v: object, at: str) -> None:
     """Raise if `v` (or a list, dict or t-string in it) holds something to await: a forgotten
     `await` would put `<coroutine object …>` into the graph."""
@@ -351,6 +358,8 @@ class SubPath:
             raise XinError(f"{of!r}.path({sub!r}): want a relative path without '.', '..' or '//'")
         if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", sub):
             raise XinError(f"{of!r}.path({sub!r}): only letters, digits and ._+@%=,:-/ (it goes into a script unquoted)")
+        if (isinstance(of, Node) or of.name == "out") and (name := ingested_file(of.id)) is not None:
+            raise XinError(f"{of!r}.path({sub!r}): {of!r} is one file, {name}: there is nothing inside it; use it as it is")
         self.of, self.sub = of, sub
 
     def __truediv__(self, sub: str) -> SubPath:
@@ -571,7 +580,10 @@ class Code:
             return _ref(self.source)
         id = f"code/{self.name}"
         if id not in STATE.nodes:
-            STATE.declare(id, "ingest", {"path": self.source}, user_stack(), absolute=True)
+            drv = {"path": self.source}
+            if source_is_file(self.source):
+                drv["name"] = os.path.basename(self.source)  # D-163: `import` finds it by its name
+            STATE.declare(id, "ingest", drv, user_stack(), absolute=True)
         return id
 
     def __repr__(self) -> str:
@@ -848,12 +860,31 @@ def _ref(v: object, at: str = "") -> str:
             raise XinError(f"{what} {r} ({type(v).__name__}), not a node, an output, oh_… or /nix/store/…")
 
 
+def ingested_file(job: str) -> str | None:
+    """The name of the file the ingest `job` holds (D-163), `None` for any other node."""
+    n = STATE.nodes.get(job)
+    if n is None or n.kind != "ingest":
+        return None
+    return STATE.effective(n).get("name")
+
+
+def _in_ref(v: object, at: str = "") -> str:
+    """`_ref` for a build's input: a file ingested under its name is that file in its object
+    (`"<job>:out/<name>"`, D-163), so `$in_<name>` is the file, next to nothing but itself."""
+    r = _ref(v, at)
+    job = r.removesuffix(":out")
+    if ":" not in job and (name := ingested_file(job)) is not None:
+        return f"{job}:out/{name}"
+    return r
+
+
 def _input(v: object, at: str = "") -> Any:
+    """An input in the graph (of a build or a Nix expression)."""
     if isinstance(v, (list, tuple)):
-        return [_ref(x, f"{at}[{i}]") for i, x in enumerate(v)]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        return [_in_ref(x, f"{at}[{i}]") for i, x in enumerate(v)]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
     if isinstance(v, Mapping):
-        return {str(k): _ref(x, f"{at}[{k!r}]") for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
-    return _ref(v, at)
+        return {str(k): _in_ref(x, f"{at}[{k!r}]") for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
+    return _in_ref(v, at)
 
 
 def _refs_in(v: Any) -> Iterator[str]:
@@ -2004,7 +2035,7 @@ def render(
             texts: list[str] = []
             for i, x in enumerate(v, 1):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
                 el, esub = (x.of, x.sub) if isinstance(x, SubPath) else (x, None)
-                want = _ref(el)
+                want = _ref(el) if esub is not None else _in_ref(el)
                 name = f"{base}_{i}"
                 while name in inputs and inputs[name] != want:
                     name += "_"

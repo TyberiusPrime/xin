@@ -123,6 +123,7 @@ A reference is a string:
 | `"align/s1:stats"` | output `stats` of node `align/s1` |
 | `"oh_<64 hex>"` | a literal xin object |
 | `"/nix/store/<hash>-<name>"` | a literal Nix store path (must already be imported) |
+| `"align/s1:out/a/b.txt"` | the path `a/b.txt` inside output `out` of `align/s1`: only as an input of a build or a Nix expression, and not of a Nix node (D-163). The job binds the whole object and sees that path (`$in_<name>`), Nix gets `"${tree}/a/b.txt"` |
 
 ## Node kinds
 
@@ -134,6 +135,11 @@ A file or directory, relative to the project root or absolute. It is copied into
 (reflinked where the filesystem can; never hardlinked) and identified by its content (OH).
 A per-file stat cache avoids re-reading unchanged files (D-62). When the data changes, the next
 build copies the new content. Output: `out`.
+
+`name` (optional, D-163): the data is a file, and `out` a directory holding it under this name
+(a file name: no `/`). A store object's own name is its hash, so a file ingested without a name
+loses its own. `xin.ingest` of a file sets it to the file's name and makes the job's inputs the
+file inside (`"raw/a:out/a.txt"`). A path that is no longer a file fails the node.
 
 ### `reference`: local data used where it is (D-62)
 ```json

@@ -799,13 +799,15 @@ impl Parent<'_> {
         }
     }
 
-    /// An ingest's or reference's path, as it is declared (D-137): `{}` if it is there, else why not.
+    /// An ingest's or reference's path, as it is declared (D-137): `{"file": …}` if it is there
+    /// (whether it is a file), else why not.
     /// A missing one is a source too (fingerprinted as missing, D-117), so that `xin watch`
     /// runs the program again once it appears. Building and `xin.use` look again: it may go.
     fn source(&mut self, path: &str) -> Value {
         let p = lexical(&self.root.join(path));
         match fs::metadata(&p) {
-            Ok(_) => Value::object::<&str>([]),
+            // A file is ingested under its name (D-163).
+            Ok(m) => Value::object([("file", Value::Bool(m.is_file()))]),
             Err(e) => {
                 self.read.entry(p.clone()).or_insert(None);
                 err(if e.kind() == io::ErrorKind::NotFound {
