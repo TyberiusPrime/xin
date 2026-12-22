@@ -52,7 +52,12 @@ Each declares one node of the graph and returns it.
 ### `xin.ingest` {#ingest}
 
 ```python
-def ingest(id: str, path: str | None = None, *, export: Export = False) -> Node
+def ingest(
+    id: str | os.PathLike[str],
+    path: str | os.PathLike[str] | None = None,
+    *,
+    export: Export = False,
+) -> Node
 ```
 
 A file or directory of the project (relative to its root, or absolute), copied into the
@@ -60,7 +65,7 @@ store. Its identity is its content: editing the data rebuilds what uses it.
 
 With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
 `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
-"/data/hg38.fa")`.
+"/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
 
 The path must exist when the node is declared (`xin watch` runs the program again once it
 does); the build looks again.
@@ -68,7 +73,12 @@ does); the build looks again.
 ### `xin.reference` {#reference}
 
 ```python
-def reference(id: str, path: str | None = None, *, export: Export = False) -> Node
+def reference(
+    id: str | os.PathLike[str],
+    path: str | os.PathLike[str] | None = None,
+    *,
+    export: Export = False,
+) -> Node
 ```
 
 A file or directory of the project (relative to its root, or absolute) used where it is,

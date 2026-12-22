@@ -572,6 +572,60 @@ xin.build("b", base=data, script=script)
     );
 }
 
+/// `xin.ingest` and `xin.reference` take an `os.PathLike` path, as id or as path; the id is a str.
+#[test]
+fn data_paths_are_path_like() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("data")).unwrap();
+    fs::write(dir.join("data/a.txt"), "A\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"from pathlib import Path
+import xin
+
+a = xin.ingest(Path("data") / "a.txt")
+xin.ingest("data/a.txt")  # the same node
+xin.ingest("raw/a", Path("data/a.txt"))
+xin.reference(Path("data"))
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for id in ["data/a.txt", "raw/a", "data"] {
+        assert!(graph.contains(&format!("\"{id}\"")), "{id}: {graph}");
+    }
+
+    for (program, want) in [
+        (
+            "xin.ingest(Path(\"/abs/x\"))",
+            "'/abs/x' can't be its own job id",
+        ),
+        (
+            "xin.ingest(Path(\"raw/a\"), Path(\"data/a.txt\"))",
+            "xin.ingest: the job id is a str, not PosixPath",
+        ),
+        (
+            "xin.ingest(Path(\"data/missing\"))",
+            "xin.ingest('data/missing'): ",
+        ),
+    ] {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!("from pathlib import Path\nimport xin\n{program}\n"),
+        )
+        .unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{program}: {}",
+            text(&o)
+        );
+    }
+}
+
 /// `xin.nix` without a flake (D-84): `expr` over `inputs`, references in the graph.
 #[test]
 fn nix_over_inputs() {

@@ -420,14 +420,20 @@ def literal(
     return _core.export_as(STATE.declare(id, "literal", fields, stack), export)
 
 
-def _data(kind: str, id: str, path: str | None) -> Node:
+def _data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None) -> Node:
     if path is not None:
+        if not isinstance(id, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(
+                f"xin.{kind}: the job id is a str, not {type(id).__name__}: "
+                f"xin.{kind}(\"raw/x\", {os.fspath(path)!r})\n{where(user_stack(), 'declared')}"
+            )
+        path = os.fspath(path)
         stack = user_stack()
         _there(kind, f"{id!r}, {path!r}", path, stack)
         return STATE.declare(id, kind, {"path": path}, stack)
     # One argument: the path, which is also the job id. Not under the current prefix: the data
     # is the same wherever it is used, so it is one node.
-    path = id
+    path = os.fspath(id)
     parts = [p for p in path.split("/") if p not in ("", ".")]
     if path.startswith("/") or ".." in parts or not parts or not all(_ID_SEGMENT.fullmatch(p) for p in parts):
         raise XinError(
@@ -436,7 +442,7 @@ def _data(kind: str, id: str, path: str | None) -> Node:
         )
     path = "/".join(parts)
     stack = user_stack()
-    _there(kind, repr(id), path, stack)
+    _there(kind, repr(os.fspath(id)), path, stack)
     return STATE.declare("/" + path, kind, {"path": path}, stack)
 
 
@@ -447,20 +453,24 @@ def _there(kind: str, args: str, path: str, stack: _core.Stack) -> None:
         raise XinError(f"xin.{kind}({args}): {reply['err']}\n{where(stack, 'declared')}")
 
 
-def ingest(id: str, path: str | None = None, *, export: Export = False) -> Node:
+def ingest(
+    id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False
+) -> Node:
     """A file or directory of the project (relative to its root, or absolute), copied into the
     store. Its identity is its content: editing the data rebuilds what uses it.
 
     With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
     `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
-    "/data/hg38.fa")`.
+    "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
 
     The path must exist when the node is declared (`xin watch` runs the program again once it
     does); the build looks again."""
     return _core.export_as(_data("ingest", id, path), export)
 
 
-def reference(id: str, path: str | None = None, *, export: Export = False) -> Node:
+def reference(
+    id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False
+) -> Node:
     """A file or directory of the project (relative to its root, or absolute) used where it is,
     not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
     the data changes, the node fails until `xin lock update <id>` accepts the new content.
