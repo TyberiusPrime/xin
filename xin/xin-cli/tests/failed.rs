@@ -337,3 +337,67 @@ fn deleting_failed_attempts_needs_yes() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(!store.exists());
 }
+
+/// D-158: while a build runs, `xin job show` of a job that build has says what it shows is an
+/// earlier build's entry when that may not be what runs: one that failed there, or that is
+/// another job now. A job the earlier build left as it is now shows without a word; one in
+/// no finished build is said to be in the running one.
+#[test]
+fn a_running_build_is_named_when_an_older_entry_is_shown() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[("fine", "r1", "echo ok > out"), ("slow", "r1", "exit 1")],
+    );
+    assert!(!xin(dir, &["build"]).status.success());
+    project(
+        dir,
+        &[
+            ("fine", "r1", "echo ok > out"),
+            ("slow", "r1", "sleep 60"),
+            ("fresh", "r2", "sleep 60"),
+        ],
+    );
+    let mut build = std::process::Command::new(common::XIN)
+        .args(["--no-status", "build"])
+        .current_dir(dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let slow = loop {
+        let o = xin(dir, &["job", "show", "slow"]);
+        if text(&o).contains("no result yet") || std::time::Instant::now() > end {
+            break o;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let fine = xin(dir, &["job", "show", "fine"]);
+    let fresh = xin(dir, &["job", "show", "fresh"]);
+    let _ = build.kill();
+    let _ = build.wait();
+    let out = text(&slow);
+    assert!(slow.status.success(), "{out}");
+    assert!(
+        out.contains(
+            "has slow but no result yet (still running, or killed); shown is slow as build "
+        ) && out.contains("left it (failed): what it runs and reads may have changed since"),
+        "{out}"
+    );
+    assert!(
+        fine.status.success() && !text(&fine).contains("no result yet"),
+        "{}",
+        text(&fine)
+    );
+    assert!(
+        text(&fresh).contains("fresh: in no finished build yet; build ")
+            && text(&fresh).contains(" has it but no result yet (still running, or killed)"),
+        "{}",
+        text(&fresh)
+    );
+}

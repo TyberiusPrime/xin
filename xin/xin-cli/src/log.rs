@@ -54,7 +54,13 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Snap
     // A job id: its latest appearance in the history (failed runs included), or its entry in
     // the snapshot asked for.
     let found = match snap {
-        None => crate::snapshot::latest_job(store, job)?,
+        None => {
+            let found = crate::snapshot::latest_job(store, job)?;
+            if let Some((sn, j)) = &found {
+                crate::snapshot::warn_unfinished(store, job, (sn, j));
+            }
+            found
+        }
         Some(snap) => match crate::snapshot::jobs(store, snap)?.1.remove(job) {
             Some(j) => Some((*snap, j)),
             None => {

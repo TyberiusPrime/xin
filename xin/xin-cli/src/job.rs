@@ -274,12 +274,23 @@ fn entry(store: &Store, job: &str, snap: Option<&Snap>) -> Res<(Snap, Entry)> {
                 crate::snapshot::did_you_mean(store, job, Some(snap))
             )),
         },
-        None => latest_job(store, job)?.ok_or_else(|| {
-            err!(
-                "{job}: not a job of any snapshot in the history (built yet?){}",
-                crate::snapshot::did_you_mean(store, job, None)
-            )
-        }),
+        None => match latest_job(store, job)? {
+            Some(found) => {
+                crate::snapshot::warn_unfinished(store, job, (&found.0, &found.1));
+                Ok(found)
+            }
+            None => Err(match crate::snapshot::unfinished_with(store, job, None) {
+                Some((running, _)) => err!(
+                    "{job}: in no finished build yet; build {} has it but no result yet \
+                     (still running, or killed)",
+                    snap8(&running)
+                ),
+                None => err!(
+                    "{job}: not a job of any snapshot in the history (built yet?){}",
+                    crate::snapshot::did_you_mean(store, job, None)
+                ),
+            }),
+        },
     }
 }
 
@@ -1295,6 +1306,9 @@ pub fn enter(
         Some(_) => Some(entry(store, what, snap)?),
         None => latest_job(store, what)?,
     };
+    if let (None, Some((sn, j))) = (snap, &found) {
+        crate::snapshot::warn_unfinished(store, what, (sn, j));
+    }
     let status = match found {
         Some((_, j)) => {
             let (ih, _) = the_recipe(store, &j, what)?;

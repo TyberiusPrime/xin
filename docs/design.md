@@ -4414,6 +4414,21 @@ export leaves out ingest and reference nodes. Fetches stay, as a download is som
 project doesn't have yet. Named as a target (`xin build data/run7`), or exported, a data node
 is built as before.
 
+**D-158. `xin job show` names a running build its entry may not be** (implemented:
+`unfinished_with` and `warn_unfinished` in `xin-cli/src/snapshot.rs`, used by `entry` and
+`enter` in `xin-cli/src/job.rs` and `find` in `xin-cli/src/log.rs`; the test
+`a_running_build_is_named_when_an_older_entry_is_shown`). A build writes its jobs' entries
+when it ends (D-53), so while one runs, `xin job show`, `job log` and `job enter` of a job
+show its entry in an earlier build: a job that hadn't succeeded showed as `superseded` or
+`failed` there, perhaps with inputs no longer the ones it runs with. Now a newer build with
+no result yet (still running, or killed: the history can't tell them apart) whose graph has
+the job gets a warning on stderr. It names that build and the one shown, and the state there.
+It is left out when the entry succeeded and the job and everything it depends on have the
+same recipe in both graphs (the files an ingest names aren't compared). A job in no finished
+build is said to be in the unfinished one, not "built yet?". With a snapshot given (`--snapshot`) nothing
+is said. Not done: recording the running build's jobs as they go, so `job show` could
+show the job as it runs; the warning was enough for now.
+
 **D-157. A job's recipe is in `d/` once its IH is known** (implemented: `look_up` in
 `xin-graph/src/eval/engine.rs`, `put_recipe` in `xin-graph/src/eval/lookup.rs`; checked by
 the simulator's `check` for every status of every version; refines D-24, D-53). `d/` got a

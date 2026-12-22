@@ -1551,6 +1551,87 @@ pub fn latest_job(store: &Store, job: &str) -> Res<Option<(Snap, BTreeMap<String
     Ok(None)
 }
 
+/// A build without a result yet (still running, or killed) that has `job`, newer than `shown`,
+/// the snapshot whose entry for it is shown (`None`: none has one): its snapshot, and whether
+/// that entry may not be what it builds (D-158). It may not when the entry didn't succeed
+/// (superseded, interrupted, failed: the build may run it with other inputs), or when the job
+/// or a job it depends on is another in that build's graph. Data the graph only names (an
+/// ingest's files) isn't compared.
+pub fn unfinished_with(
+    store: &Store,
+    job: &str,
+    shown: Option<(&Snap, &BTreeMap<String, Value>)>,
+) -> Option<(Snap, bool)> {
+    let history = store.history().ok()?;
+    let newer = history
+        .iter()
+        .rev()
+        .take_while(|e| shown.is_none_or(|(s, _)| e.snap != *s));
+    for e in newer {
+        let finished = store
+            .snapshot_result(&e.snap)
+            .ok()
+            .is_some_and(|r| r.is_some());
+        if finished {
+            continue;
+        }
+        let Some(now) = graph_of(store, &e.snap) else {
+            continue;
+        };
+        if !now.nodes.contains_key(job) {
+            continue;
+        }
+        let Some((snap, entry)) = shown else {
+            return Some((e.snap, true));
+        };
+        let ok = matches!(
+            s(entry, "state"),
+            "built"
+                | "cached"
+                | "known"
+                | "placed"
+                | "fetched"
+                | "ingested"
+                | "written"
+                | "referenced"
+                | "resolved"
+        );
+        let same = ok
+            && graph_of(store, snap).is_some_and(|then| {
+                let mut todo = vec![job];
+                let mut seen = std::collections::BTreeSet::new();
+                while let Some(id) = todo.pop() {
+                    if !seen.insert(id) {
+                        continue;
+                    }
+                    match (now.nodes.get(id), then.nodes.get(id)) {
+                        (Some(a), Some(b)) if a.same_recipe(b) => todo.extend(a.deps()),
+                        _ => return false,
+                    }
+                }
+                true
+            });
+        return Some((e.snap, !same));
+    }
+    None
+}
+
+/// Warn when the entry shown for `job` (from snapshot `shown`) may not be what a build without
+/// a result yet builds (D-158).
+pub fn warn_unfinished(store: &Store, job: &str, shown: (&Snap, &BTreeMap<String, Value>)) {
+    let Some((running, true)) = unfinished_with(store, job, Some(shown)) else {
+        return;
+    };
+    eprintln!(
+        "xin: {} build {} has {job} but no result yet (still running, or killed); shown is \
+         {job} as build {} left it ({}): what it runs and reads may have changed since",
+        crate::style::warning(),
+        snap8(&running),
+        snap8(shown.0),
+        s(shown.1, "state"),
+    );
+}
+
 pub fn parse_id<K: TypedId>(s: &str) -> Option<K> {
     s.parse().ok()
 }
