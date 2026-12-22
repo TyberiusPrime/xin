@@ -45,6 +45,9 @@ env = "ENA_TOKEN"                            # an environment variable of xin's
 
 [globus]
 file = "~/.config/globus/client-secret"      # a file
+
+[zenodo]
+value = "8f3e…"                              # the value itself, taken as written
 ```
 
 `secrets.toml` and the files it names must be yours and readable by you alone (`chmod 600`,

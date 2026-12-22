@@ -4,8 +4,8 @@
 //!
 //! Where a value comes from: the file `$XIN_SECRETS_FILE`, else
 //! `$XDG_CONFIG_HOME/xin/secrets.toml` (else `~/.config/xin/secrets.toml`), one table per
-//! secret with one of `env`, `file` or `command`. Nothing else: a secret is always named in
-//! that file, never found by convention.
+//! secret with one of `value`, `env`, `file` or `command`. Nothing else: a secret is always
+//! named in that file, never found by convention.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,7 +27,7 @@ pub const MIN_LEN: usize = 6;
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
     #[error(
-        "secret {name:?} is not set: add a [{name}] table to {} (env = \"…\", file = \"…\" or command = [\"…\"])",
+        "secret {name:?} is not set: add a [{name}] table to {} (value = \"…\", env = \"…\", file = \"…\" or command = [\"…\"])",
         config.display()
     )]
     Missing { name: String, config: PathBuf },
@@ -97,6 +97,8 @@ impl fmt::Debug for Secret {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
+    /// Written in the secrets file itself (D-161), which is private as a `file` source is.
+    Value(Vec<u8>),
     Env(String),
     File(PathBuf),
     Command(Vec<String>),
@@ -215,12 +217,17 @@ fn parse_config(path: &Path, text: &str) -> Result<BTreeMap<String, Source>> {
         }
         let Some(t) = item.as_table_like() else {
             return Err(bad(format!(
-                "{name}: want a table, [{name}] with env, file or command"
+                "{name}: want a table, [{name}] with value, env, file or command"
             )));
         };
         let mut found = Vec::new();
         for (k, v) in t.iter() {
             let s = match k {
+                "value" => Source::Value(
+                    v.as_str()
+                        .ok_or_else(|| bad(format!("[{name}] value: want a string")))?
+                        .into(),
+                ),
                 "env" => Source::Env(
                     v.as_str()
                         .ok_or_else(|| bad(format!("[{name}] env: want a variable name")))?
@@ -253,7 +260,7 @@ fn parse_config(path: &Path, text: &str) -> Result<BTreeMap<String, Source>> {
                 }
                 other => {
                     return Err(bad(format!(
-                        "[{name}] {other}: unknown key (env, file or command)"
+                        "[{name}] {other}: unknown key (value, env, file or command)"
                     )));
                 }
             };
@@ -265,7 +272,7 @@ fn parse_config(path: &Path, text: &str) -> Result<BTreeMap<String, Source>> {
             }
             Err(_) => {
                 return Err(bad(format!(
-                    "[{name}]: give exactly one of env, file or command"
+                    "[{name}]: give exactly one of value, env, file or command"
                 )));
             }
         }
@@ -293,6 +300,8 @@ fn from_source(name: &str, s: &Source) -> Result<Vec<u8>> {
         })
     };
     match s {
+        // As written: a TOML string's end is explicit, so nothing to chomp.
+        Source::Value(v) => Ok(v.clone()),
         Source::Env(var) => std::env::var_os(var)
             .map(|v| v.into_encoded_bytes())
             .ok_or_else(|| fail(format!("the environment variable {var} is not set"))),
@@ -472,7 +481,7 @@ mod tests {
         let p = Path::new("/x/secrets.toml");
         let c = parse_config(
             p,
-            "[a]\nenv = \"A\"\n[b]\nfile = \"/run/b\"\n[c]\ncommand = [\"pass\", \"show\", \"c\"]\n",
+            "[a]\nenv = \"A\"\n[b]\nfile = \"/run/b\"\n[c]\ncommand = [\"pass\", \"show\", \"c\"]\n[d]\nvalue = \"hunter22\\n\"\n",
         )
         .unwrap();
         assert_eq!(c["a"], Source::Env("A".into()));
@@ -481,11 +490,16 @@ mod tests {
             c["c"],
             Source::Command(vec!["pass".into(), "show".into(), "c".into()])
         );
+        assert_eq!(c["d"], Source::Value(b"hunter22\n".to_vec()));
+        // An inline value is taken as written, its newline too.
+        assert_eq!(from_source("d", &c["d"]).unwrap(), b"hunter22\n");
         for (text, why) in [
             ("[a]\nenv = \"A\"\nfile = \"/b\"\n", "exactly one"),
             ("[a]\n", "exactly one"),
             ("[a]\nurl = \"x\"\n", "unknown key"),
             ("[a]\ncommand = \"pass show a\"\n", "list of arguments"),
+            ("[a]\nvalue = 123456\n", "want a string"),
+            ("[a]\nvalue = \"hunter22\"\nenv = \"A\"\n", "exactly one"),
             ("a = 1\n", "want a table"),
             ("[\".a\"]\nenv = \"A\"\n", "not a secret name"),
         ] {

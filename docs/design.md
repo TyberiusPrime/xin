@@ -3137,8 +3137,9 @@ is not tracked, not hashed, not copied into the store.
     not starting with `.`. In the xinfile, `xin.secret("globus")` written into a netbuild's
     script (`{token}`) is its file's path and adds it; `secrets=` names others.
   - Sources: `$XDG_CONFIG_HOME/xin/secrets.toml` (else `~/.config/xin/secrets.toml`), a table
-    per secret with exactly one of `env = "VAR"`, `file = "path"` (`~/` allowed) or
-    `command = ["argv", …]` (run with the terminal's stdin and stderr, for a passphrase).
+    per secret with exactly one of `value = "…"` (the value itself, D-161), `env = "VAR"`,
+    `file = "path"` (`~/` allowed) or `command = ["argv", …]` (run with the terminal's stdin
+    and stderr, for a passphrase).
     `$XIN_SECRETS_FILE` names another file (a project's; it must exist then). There is no
     fallback by convention (an earlier `XIN_SECRET_<NAME>` was dropped): a variable of that
     name would become a secret unasked, and xin's environment reaches every process it starts
@@ -4486,6 +4487,19 @@ a project in its repository (a shared store for a group's checkouts). There git 
 as new files and jj's working-copy snapshot took them in, gigabytes of them. `init` writes
 `.gitignore` with `*` in the store root, before the header, with the store's file mode (D-42).
 Stores made before this have none: add it by hand. Not a format change: nothing reads it.
+
+**D-161. A secret's value may be written into `secrets.toml`** (refines D-97; implemented:
+`Source::Value` in `xin-sandbox/src/secrets.rs`; the test `config_has_one_source_per_secret`).
+D-97 took values only from elsewhere (an environment variable, a file, a command), so that
+`secrets.toml` would say where secrets are and hold none. That was assumed, never argued, and
+what was built since undoes it: `secrets.toml` must be the user's own and mode 0600 or 0400,
+exactly as a `file` source must, so `[x] file = "~/x.token"` guards the value no better than
+the value written in `secrets.toml` itself, and only adds a second file to make and `chmod`.
+- `[name] value = "…"`, a TOML string, as one more source; still exactly one per secret.
+- Taken as written: no trailing newline is dropped (a TOML string ends where it says).
+- Everything else holds as for any source: resolved only when a job runs, at least 6 bytes,
+  redacted from logs, refused in outputs. A password manager (`command`) stays the advice for
+  values that should be encrypted at rest.
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,

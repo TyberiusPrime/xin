@@ -597,7 +597,7 @@ def secret(name: str) -> Secret:
     says where from (mode 0600, yours):
 
         [globus]
-        command = ["pass", "show", "globus/token"]   # or env = "GLOBUS_TOKEN", file = "~/.globus-token"
+        command = ["pass", "show", "globus/token"]   # or value = "…", env = "GLOBUS_TOKEN", file = "~/.globus-token"
 
     The job's logs show it as `[secret globus]`; an output that holds it fails the job.
     """
