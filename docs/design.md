@@ -4464,8 +4464,12 @@ identified by its output (D-83), its result needs no run:
   unpinned run's recipe hash (its entry's IH, D-83). A netbuild the graph pins (`drv.oh`) gets
   the result but no lock entry: the message gives the `oh=` to write, since the program can't be
   rewritten (D-23).
-- **Only netbuilds.** A fetch's pin is the hash of the download, which other data can't have.
-  A placed netbuild (`meta.store`, D-43) is refused for now.
+- **Only netbuilds, for now.** A URL fetch could be adopted the same way: its pin is the
+  SHA-256 of the download and its identity names no URL, so the repaired download would be
+  hashed, unpacked as the fetcher does (`unpack`, `strip`), claimed under that identity and
+  pinned; a later download from a fixed server then matches. Not implemented yet. A git fetch
+  can't be: its pin is a commit, which names its own content. A placed netbuild (`meta.store`,
+  D-43) is refused for now.
 - **Not rooted until a build uses it:** the object is a copied ingest no snapshot names, which
   GC removes while its source still holds it. The message says to build next; adopting again
   is idempotent (a second adoption of the current pin writes nothing).

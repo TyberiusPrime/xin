@@ -130,8 +130,7 @@ fn adopt(cx: &Ctx, job: &str, path: &Path) -> Res<ExitCode> {
         Some(Node::Build(b)) if b.net => b,
         Some(Node::Fetch { .. }) => {
             return Err(err!(
-                "{job} is a fetch: only a netbuild's output can be adopted (a fetch's pin is \
-                 the hash of the download, which other data can't have)"
+                "{job} is a fetch: adopting is only implemented for netbuilds so far"
             ));
         }
         Some(_) => {
