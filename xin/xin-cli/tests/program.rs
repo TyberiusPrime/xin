@@ -717,6 +717,29 @@ assert str(xin.here("lib")) == "lib"
             text(&o)
         );
     }
+
+    // Text for a job: a `xin.here` would be a path the job doesn't see; the error says how.
+    let fix = "a job doesn't see it. Hand it the file as a node: xin.ingest(xin.here('tool.py'))";
+    for code in [
+        "xin.build(\"j\", base=xin.node(\"base\"), script=t\"python {xin.here('tool.py')}\")",
+        "xin.build(\"j\", base=xin.node(\"base\"), script=t\"{[xin.here('tool.py')]:env}\")",
+        "xin.build(\"j\", base=xin.node(\"base\"), script=\"x\", args=[t\"--t={xin.here('tool.py')}\"])",
+        "xin.build(\"j\", base=xin.node(\"base\"), script=\"x\", env={\"T\": xin.here('tool.py')})",
+        "xin.literal(\"l\", t\"{xin.here('tool.py')}\")",
+        "xin.build_text(\"j\", base=xin.node(\"base\"), text=t\"{xin.here('tool.py')}\")",
+    ] {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!("import xin\nxin.literal(\"base\", \"x\")\n{code}\n"),
+        )
+        .unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(fix),
+            "{code}: {}",
+            text(&o)
+        );
+    }
 }
 
 /// `xin.nix` without a flake (D-84): `expr` over `inputs`, references in the graph.

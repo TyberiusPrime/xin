@@ -22,6 +22,7 @@ from ._core import (
     _holds_xin,  # pyright: ignore[reportPrivateUsage]
     _is_ref,  # pyright: ignore[reportPrivateUsage]
     dedent,
+    no_here,
     unawaited,
     user_stack,
     where,
@@ -99,6 +100,7 @@ def _pieces(t: Template, at: str) -> list[Piece]:
             continue
         v = item.value
         unawaited(v, f"{at}: {{{item.expression}}}")
+        no_here(v, f"{at}: {{{item.expression}}}")
         if isinstance(v, (Node, Output, SubPath)):
             if item.conversion or item.format_spec:
                 raise XinError(f"{at}: {{{item.expression}}} is a node: it is a path, with no conversion or format spec")

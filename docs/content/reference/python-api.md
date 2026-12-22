@@ -47,7 +47,7 @@ built output and the graph can depend on what it contains.
 
 ## Nodes
 
-Each declares one node of the graph and returns it.
+Each declares one node of the graph and returns it; `here` names a path for `ingest` and `reference` (no node of its own).
 
 ### `xin.ingest` {#ingest}
 
@@ -91,6 +91,25 @@ the data changes, the node fails until `xin lock update <id>` accepts the new co
 
 The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
 when the node is declared, as for `ingest`; `xin.here` works as for `ingest`.
+
+### `xin.here` {#here}
+
+```python
+def here(sub: str = '') -> Here
+```
+
+A path relative to the file this is written in, not to the project's root (D-162), for a
+library to find its own files wherever it is: `xin.ingest(xin.here("adapters.fa"))`.
+
+In a project file (`lib/qc.py`) it is the project's path, `lib/adapters.fa`, which every
+path argument takes (`xin.ingest`, `xin.reference`, `xin.use`; `os.fspath` gives it). In
+code from a node (`xin.use(xin.fetch(...))`), it is a path in that node's output, which only
+`xin.ingest` and `xin.reference` take: they give `node / "adapters.fa"`, for scripts. So
+the library reads the same in both places. `xin.here()` is the file's directory;
+`xin.here("data") / "a.fq"` goes further down.
+
+It is a path, not a node: in a script, `args`, `env` or a literal's text it is an error
+(the job wouldn't see the file); hand the job `xin.ingest(xin.here(...))`.
 
 ### `xin.fetch` {#fetch}
 
@@ -656,22 +675,6 @@ output is one; a node is built first. Code from outside the project comes in thr
 symlink in the project (snapshots keep it, and `xin snapshot clone` restores it), or as a
 pinned node: `xin.use(xin.fetch("kit", git=..., rev=...))`. The module's name is the file's (or the job's last
 segment), unless `name` is given. Editors find these modules through `.xin/py/`.
-
-### `xin.here` {#here}
-
-```python
-def here(sub: str = '') -> Here
-```
-
-A path relative to the file this is written in, not to the project's root (D-162), for a
-library to find its own files wherever it is: `xin.ingest(xin.here("adapters.fa"))`.
-
-In a project file (`lib/qc.py`) it is the project's path, `lib/adapters.fa`, which every
-path argument takes (`xin.ingest`, `xin.reference`, `xin.use`; `os.fspath` gives it). In
-code from a node (`xin.use(xin.fetch(...))`), it is a path in that node's output, which only
-`xin.ingest` and `xin.reference` take: they give `node / "adapters.fa"`, for scripts. So
-the library reads the same in both places. `xin.here()` is the file's directory;
-`xin.here("data") / "a.fq"` goes further down.
 
 ### `xin.store` {#store}
 

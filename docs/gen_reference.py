@@ -195,8 +195,8 @@ def is_public_method(node: ast.AST) -> bool:
 
 
 GROUPS: list[tuple[str, str, list[str]]] = [
-    ("Nodes", "Each declares one node of the graph and returns it.", ["ingest", "reference", "fetch", "literal", "build_text", "symlink_join", "nix", "flake", "follow", "build", "netbuild", "with_base", "node"]),
-    ("Structure", "Prefixes, changing many nodes at once, exports, code, stores.", ["under", "tree", "export", "unexport", "exports", "use", "here", "store", "remote", "CALLER"]),
+    ("Nodes", "Each declares one node of the graph and returns it; `here` names a path for `ingest` and `reference` (no node of its own).", ["ingest", "reference", "here", "fetch", "literal", "build_text", "symlink_join", "nix", "flake", "follow", "build", "netbuild", "with_base", "node"]),
+    ("Structure", "Prefixes, changing many nodes at once, exports, code, stores.", ["under", "tree", "export", "unexport", "exports", "use", "store", "remote", "CALLER"]),
     ("Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ["read", "read_text", "read_tsv", "read_csv", "read_json", "read_toml", "ls", "lines"]),
 ]
 

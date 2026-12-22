@@ -4524,6 +4524,9 @@ what libraries need, so xin has it too, but as an explicit opt-in: root-relative
   output). `os.fspath` of it, `export=` and a path leaving the output are errors.
 - So a library reads the same in the project (during development, `xin.use("lib/qc")`) and
   fetched (`xin.use(xin.fetch(…))`).
+- **A path, not a node:** in text for a job (a script, `args`, `env`, a literal's or
+  `build_text`'s text) it is refused (`no_here` in `_core.py`). `str` of it would put a path
+  of the project there, which the job doesn't see; the error names `xin.ingest(xin.here(…))`.
 - Not checked when declared (unlike D-137): a path in a node's output is only seen by the
   build. The program has only the node's `.py` files.
 - `ingest` and `reference` return `Node | Output | SubPath` for a `Here` (`@overload`s keep

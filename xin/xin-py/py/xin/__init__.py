@@ -525,7 +525,10 @@ def here(sub: str = "") -> Here:
     code from a node (`xin.use(xin.fetch(...))`), it is a path in that node's output, which only
     `xin.ingest` and `xin.reference` take: they give `node / "adapters.fa"`, for scripts. So
     the library reads the same in both places. `xin.here()` is the file's directory;
-    `xin.here("data") / "a.fq"` goes further down."""
+    `xin.here("data") / "a.fq"` goes further down.
+
+    It is a path, not a node: in a script, `args`, `env` or a literal's text it is an error
+    (the job wouldn't see the file); hand the job `xin.ingest(xin.here(...))`."""
     return _core.here_of(sys._getframe(1).f_code.co_filename, sub)  # pyright: ignore[reportPrivateUsage]
 
 

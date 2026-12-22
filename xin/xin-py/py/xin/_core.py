@@ -405,6 +405,23 @@ class Here(os.PathLike[str]):
         return self.__fspath__()
 
 
+def no_here(v: object, at: str) -> None:
+    """Refuse a `xin.here` (D-162), alone or in a list or dict, where text goes to a job: it is
+    a path next to the program's code, which the job doesn't see. `str` of it would put that
+    path into the script; the job gets the file only through a node."""
+    if isinstance(v, Here):
+        raise XinError(
+            f"{at} is {v!r}, a path next to the code: a job doesn't see it. Hand it the file as a node: "
+            f"xin.ingest(xin.here({v.sub!r}))"
+        )
+    if isinstance(v, (list, tuple, set, frozenset)):
+        for x in v:  # pyright: ignore[reportUnknownVariableType]
+            no_here(x, at)
+    elif isinstance(v, Mapping):
+        for x in v.values():  # pyright: ignore[reportUnknownVariableType]
+            no_here(x, at)
+
+
 class Caller:
     """The type of `xin.CALLER`: `xin.with_base(xin.CALLER)` is a builder whose jobs take
     the base of the enclosing `xin.under(prefix, base=…)`, the caller's."""
@@ -1909,6 +1926,7 @@ def render_text(t: Template, at: str) -> str:
             continue
         v = item.value
         unawaited(v, f"{at}: {{{item.expression}}}")
+        no_here(v, f"{at}: {{{item.expression}}}")
         if isinstance(v, _XIN_VALUES) or _is_ref(v) or _holds_xin(v):
             raise XinError(
                 f"{at}: {{{item.expression}}} is a node: a literal is plain text, and a node's path differs "
@@ -1968,6 +1986,7 @@ def render(
             continue
         assert isinstance(item, Interpolation)
         v, spec = item.value, item.format_spec
+        no_here(v, f"{{{item.expression}}}")
         sub = None
         if isinstance(v, Secret) and spec == "" and not item.conversion:
             # D-97: its file; `build_node` adds it to the job's secrets.
@@ -2225,6 +2244,7 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
         elif k in ("argv", "outputs"):
             out[k] = [str(x) for x in v]
         elif k == "env":
+            no_here(v, f"{who}env")
             out[k] = {str(a): str(b) for a, b in v.items()}
         elif k == "secrets":
             out[k] = _secret_names(v, who)
