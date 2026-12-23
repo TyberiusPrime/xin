@@ -159,6 +159,62 @@ pub fn quiet(text: &str) -> String {
     paint(Stream::Out, DIM, text)
 }
 
+// `xin job show` and the other `label  value` views (stdout, D-172): the frame and the long ids recede,
+// what tells one job from another stands out.
+
+/// A row's label (`state`, `inputs`), padded to `width`: dim, the padding too.
+pub fn label(text: &str, width: usize) -> String {
+    let pad = width.saturating_sub(text.chars().count());
+    format!("{}{}", paint(Stream::Out, DIM, text), " ".repeat(pad))
+}
+
+/// A long id or store path a person rarely reads (`ih_…`, `.xin/store/o/…`): dim.
+pub fn faint(text: &str) -> String {
+    paint(Stream::Out, DIM, text)
+}
+
+/// A job's id where it names the job shown or the job an input comes from: bold.
+pub fn job(text: &str) -> String {
+    paint(Stream::Out, BOLD, text)
+}
+
+/// A job's state in a snapshot (`built`, `failed`, …) in the colour of how it ended.
+pub fn state(text: &str) -> String {
+    let sgr = match text {
+        "built" | "cached" | "known" | "placed" => OK,
+        "resolved" | "fetched" | "ingested" | "written" | "referenced" => BLUE,
+        "failed" | "blocked" | "differs" => FAILED,
+        "skipped" | "superseded" | "interrupted" => SKIPPED,
+        _ => return text.to_owned(),
+    };
+    paint(Stream::Out, sgr, text)
+}
+
+/// How a run ended (`ok`, `exit`, `timeout`, …): `ok` and `adopted` green, the rest red.
+pub fn run_status(text: &str) -> String {
+    let sgr = match text {
+        "ok" | "adopted" => OK,
+        _ => FAILED,
+    };
+    paint(Stream::Out, sgr, text)
+}
+
+/// Something about a row to heed (`(not in the store)`, `deleted`): yellow.
+pub fn heed(text: &str) -> String {
+    paint(Stream::Out, WARN, text)
+}
+
+/// A trace line (`xinfile.py:29 -> :31 ->`): its locations cyan, the arrows as they are.
+pub fn trace(line: &str) -> String {
+    line.split(' ')
+        .map(|w| match w {
+            "->" | "" => w.to_owned(),
+            _ => paint(Stream::Out, CYAN, w),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A build line (stdout): its first word, the job's state, in the state's colour.
 pub fn status(line: &str) -> String {
     let (word, rest) = line.split_at(line.find(' ').unwrap_or(line.len()));
@@ -269,6 +325,11 @@ mod tests {
             "built     a/b  1234  0.1s"
         );
         assert_eq!(program_line("hello"), "│ hello");
+        assert_eq!(label("ih", 9), "ih       ");
+        assert_eq!(trace("xinfile.py:29 -> :31 ->"), "xinfile.py:29 -> :31 ->");
+        for f in [faint, job, state, run_status, heed] {
+            assert_eq!(f("failed"), "failed");
+        }
         let m = "conflict\n  declared:\n    xinfile.py:3   x = 1\nxinfile.py:5: two literals";
         assert_eq!(message(xin_py::Level::Error, m), format!("error: {m}"));
     }

@@ -4,6 +4,7 @@
 
 use crate::err;
 use crate::error::{Context, Wrap};
+use crate::style;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -451,10 +452,10 @@ impl Placed {
     fn text(&self) -> String {
         let mut t = self.name.clone();
         if let Some(p) = &self.path {
-            t.push_str(&format!("  {}", shown_path(p, "")));
+            t.push_str(&format!("  {}", style::faint(&shown_path(p, ""))));
         }
         if let Err(e) = &self.opened {
-            t.push_str(&format!("  ({e})"));
+            t.push_str(&format!("  {}", style::heed(&format!("({e})"))));
         }
         t
     }
@@ -489,11 +490,11 @@ fn output_json(store: &Store, placed: Option<&Placed>, oh: &Oh) -> Value {
 /// ephemeral job's are removed once used; `xin store gc` removes others).
 fn output_text(store: &Store, placed: Option<&Placed>, oh: &Oh) -> String {
     let (at, present) = output_at(store, placed, oh);
-    let path = shown_path(&at, "");
+    let path = style::faint(&shown_path(&at, ""));
     if present {
         path
     } else {
-        format!("{path}  (not in the store)")
+        format!("{path}  {}", style::heed("(not in the store)"))
     }
 }
 
@@ -513,19 +514,25 @@ fn put_store(m: &mut BTreeMap<String, Value>, placed: Option<&Placed>) {
 /// The `state` line: the state, why, the snapshot, and whether the job is ephemeral.
 fn state_line(j: &Entry, snap: Option<&Snap>, ephemeral: bool) {
     let why = s(j, "why").lines().next().unwrap_or("");
-    println!(
-        "state    {}{}  ({}{})",
-        s(j, "state"),
-        if why.is_empty() {
-            String::new()
-        } else {
-            format!(": {why}")
-        },
-        snap.map_or_else(
-            || "in no snapshot: built for the graph program's reads".to_owned(),
-            |s| format!("snapshot {}", snap8(s))
+    let snap = snap.map_or_else(
+        || "in no snapshot: built for the graph program's reads".to_owned(),
+        |s| format!("snapshot {}", snap8(s)),
+    );
+    row(
+        "state",
+        &format!(
+            "{}{}  {}",
+            style::state(s(j, "state")),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!(": {why}")
+            },
+            style::faint(&format!(
+                "({snap}{})",
+                if ephemeral { ", ephemeral" } else { "" }
+            ))
         ),
-        if ephemeral { ", ephemeral" } else { "" }
     );
 }
 
@@ -627,9 +634,9 @@ impl Shown {
 
     /// `<job>  <path>`, the job left out when unknown.
     fn text(&self) -> String {
-        let path = shown_path(&self.path, "");
+        let path = style::faint(&shown_path(&self.path, ""));
         match &self.producer {
-            Some(p) => format!("{p}  {path}"),
+            Some(p) => format!("{}  {path}", style::job(p)),
             None => path,
         }
     }
@@ -751,7 +758,7 @@ fn ran_text(r: &Entry) -> String {
         "{} UTC, {:.1}s, {}{detail}",
         crate::format::utc(int("start_ms")),
         int("wall_ms") as f64 / 1000.0,
-        s(r, "status"),
+        style::run_status(s(r, "status")),
     )
 }
 
@@ -829,30 +836,33 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         std::io::Write::write_all(&mut std::io::stdout(), &Value::Object(m).pretty()).pass()?;
         return Ok(());
     }
-    println!("job      {job}");
+    row("job", &style::job(job));
     state_line(j, Some(snap), ephemeral);
     let mut col = Column::new();
     let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
     for l in xin_graph::format::trace_lines(&trace) {
-        col.line("trace", &l);
+        col.line("trace", &style::trace(&l));
     }
     if !exports.is_empty() {
-        println!("exports  {}", exports.join(", "));
+        row("exports", &exports.join(", "));
     }
     if let Some(ih) = &ih {
-        println!("ih       {ih}");
+        row("ih", &style::faint(&ih.to_string()));
         if store.recipe(ih).pass()?.is_some() {
-            println!("recipe   {}", shown_path(&store.recipe_path(ih), ""));
+            row(
+                "recipe",
+                &style::faint(&shown_path(&store.recipe_path(ih), "")),
+            );
         }
     }
     if let Some(from) = &from {
-        println!("from     {from}");
+        row("from", from);
     }
     if !nix_path.is_empty() {
-        println!("nix      {nix_path}");
+        row("nix", nix_path);
     }
     if let Some(p) = &placed {
-        println!("store    {}", p.text());
+        row("store", &p.text());
     }
     let mut col = Column::new();
     let width = outs.keys().map(String::len).max().unwrap_or(0);
@@ -863,7 +873,10 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         );
     }
     if let Some(r) = runs.last() {
-        println!("ran      {}  (run {n} of {n})", ran_text(r), n = runs.len());
+        row(
+            "ran",
+            &format!("{}  (run {n} of {n})", ran_text(r), n = runs.len()),
+        );
     }
     Ok(())
 }
@@ -873,6 +886,11 @@ pub(crate) fn print_lines(lines: &[(&str, String)]) {
     for (head, text) in lines {
         Column::new().line(head, text);
     }
+}
+
+/// A `label  value` line: the label padded to the column, dim (D-172).
+fn row(head: &str, text: &str) {
+    println!("{}{text}", crate::style::label(head, 9));
 }
 
 /// Print `head` (padded to the column) before the first line, blanks before the rest.
@@ -891,7 +909,7 @@ impl Column {
         } else {
             ""
         };
-        println!("{h:<9}{text}");
+        row(h, text);
     }
 }
 
@@ -1103,22 +1121,25 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         return Ok(());
     }
 
-    println!("job      {job}");
+    row("job", &style::job(job));
     state_line(j, snap, ephemeral);
     let mut col = Column::new();
     let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
     for l in xin_graph::format::trace_lines(&trace) {
-        col.line("trace", &l);
+        col.line("trace", &style::trace(&l));
     }
     if !exports.is_empty() {
-        println!("exports  {}", exports.join(", "));
+        row("exports", &exports.join(", "));
     }
-    println!("ih       {ih}");
-    println!("recipe   {}", shown_path(&store.recipe_path(&ih), ""));
+    row("ih", &style::faint(&ih.to_string()));
+    row(
+        "recipe",
+        &style::faint(&shown_path(&store.recipe_path(&ih), "")),
+    );
     if let Some(p) = &placed {
-        println!("store    {}", p.text());
+        row("store", &p.text());
     }
-    println!("base     {}", base.text());
+    row("base", &base.text());
     let mut col = Column::new();
     let width = recipe.inputs.keys().map(String::len).max().unwrap_or(0);
     for (n, input) in &recipe.inputs {
@@ -1157,11 +1178,14 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         match &a.input {
             Some((name, r, value)) => {
                 let text = if *value == r.path.display().to_string() {
-                    shown_path(&r.path, "")
+                    style::faint(&shown_path(&r.path, ""))
                 } else {
                     word(value)
                 };
-                col.line("args", &format!("{text}  ({name})"))
+                col.line(
+                    "args",
+                    &format!("{text}  {}", style::faint(&format!("({name})"))),
+                )
             }
             _ => col.line("args", &word(&a.value)),
         }
@@ -1171,7 +1195,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         col.line("env", &format!("{k}={}", String::from_utf8_lossy(v)));
     }
     if !recipe.salt.is_empty() {
-        println!("salt     {}", recipe.salt);
+        row("salt", &recipe.salt);
     }
     let mut col = Column::new();
     let width = recipe.outputs.iter().map(String::len).max().unwrap_or(0);
@@ -1183,7 +1207,10 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
     }
     match runs.last() {
         Some(r) => {
-            println!("ran      {}  (run {n} of {n})", ran_text(r), n = runs.len());
+            row(
+                "ran",
+                &format!("{}  (run {n} of {n})", ran_text(r), n = runs.len()),
+            );
             let parts = crate::log::usage_parts(r).unwrap_or_default();
             let width = parts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
             let mut col = Column::new();
@@ -1191,15 +1218,16 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
                 col.line("used", &format!("{k:<width$}  {v}"));
             }
         }
-        None => println!(
-            "ran      never here (its result came from elsewhere: a cache hit from another store or a remote)"
+        None => row(
+            "ran",
+            "never here (its result came from elsewhere: a cache hit from another store or a remote)",
         ),
     }
     // D-79: what the failed run left.
     if !kept.is_empty() {
         match store.root().join(kept).exists() {
-            true => println!("failed   {}", kept_dir(store, kept)),
-            false => println!("failed   {kept}: deleted"),
+            true => row("failed", &kept_dir(store, kept)),
+            false => row("failed", &format!("{kept}: {}", style::heed("deleted"))),
         }
     }
     match (&script, file) {
@@ -1215,28 +1243,35 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
             let job = r.producer.as_deref().unwrap_or("");
             // A long inline script is kept as a literal (D-128): its text, as an inline one's.
             if job.starts_with("xin-scripts/") {
-                println!("script   {}", shown_path(&path, ""));
+                row("script", &style::faint(&shown_path(&path, "")));
                 for line in fs_err::read_to_string(&path).unwrap_or_default().lines() {
                     println!("  {line}");
                 }
             } else {
-                println!("script   {}  {}", job, shown_path(&path, ""));
+                row(
+                    "script",
+                    &format!(
+                        "{}  {}",
+                        style::job(job),
+                        style::faint(&shown_path(&path, ""))
+                    ),
+                );
             }
         }
         (Some(t), None) => {
-            println!("script   /bin/sh -e -o pipefail -c");
+            row("script", &style::faint("/bin/sh -e -o pipefail -c"));
             for line in t.lines() {
                 println!("  {line}");
             }
         }
-        (None, _) => println!(
-            "command  {}",
-            recipe
+        (None, _) => row(
+            "command",
+            &recipe
                 .argv
                 .iter()
                 .map(|a| word(&lossy(a)))
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" "),
         ),
     }
     Ok(())
@@ -1309,15 +1344,25 @@ fn show_hosts(store: &Store, host: &str, ids: &[Ih], how: ShowAs) -> Res<()> {
             std::io::Write::write_all(&mut std::io::stdout(), &v.pretty()).pass()?;
         }
         ShowAs::Text => {
-            println!(
-                "host     {host}  (a fork host: its jobs fork from it once their shared prelude ran)"
+            row(
+                "host",
+                &format!(
+                    "{}  (a fork host: its jobs fork from it once their shared prelude ran)",
+                    style::job(host)
+                ),
             );
             if hosts.is_empty() {
-                println!("ran      never: its jobs ran cold (or not here)");
+                row("ran", "never: its jobs ran cold (or not here)");
             }
             for (ih, script, cpus, runs) in &hosts {
-                println!("ih       {ih}  ({cpus} cpu(s))");
-                println!("recipe   {}", shown_path(&store.recipe_path(ih), ""));
+                row(
+                    "ih",
+                    &format!("{}  ({cpus} cpu(s))", style::faint(&ih.to_string())),
+                );
+                row(
+                    "recipe",
+                    &style::faint(&shown_path(&store.recipe_path(ih), "")),
+                );
                 match runs.last() {
                     Some(r) => {
                         let ready = match r.get("ready_ms") {
@@ -1328,16 +1373,23 @@ fn show_hosts(store: &Store, host: &str, ids: &[Ih], how: ShowAs) -> Res<()> {
                             Some(Value::Int(n)) => *n,
                             _ => 0,
                         };
-                        println!(
-                            "ran      {}; {ready}, {forked} job(s) forked  (start {n} of {n})",
-                            ran_text(r),
-                            n = runs.len()
+                        row(
+                            "ran",
+                            &format!(
+                                "{}; {ready}, {forked} job(s) forked  (start {n} of {n})",
+                                ran_text(r),
+                                n = runs.len()
+                            ),
                         );
                     }
-                    None => println!("ran      not yet"),
+                    None => row("ran", "not yet"),
                 }
-                println!(
-                    "script   /bin/sh -e -o pipefail -c  (it runs the prelude, then serves its jobs)"
+                row(
+                    "script",
+                    &format!(
+                        "{}  (it runs the prelude, then serves its jobs)",
+                        style::faint("/bin/sh -e -o pipefail -c")
+                    ),
                 );
                 for line in script.lines() {
                     println!("  {line}");

@@ -5263,3 +5263,17 @@ cached job's last wall time is the wrong figure anyway (it costs nothing now).
 - **Given up:** exact per-job priorities from the start. A job's own wall time no longer
   reaches the priorities of what comes before it, only its group's; priorities only order the
   queue, so this costs at most some wall time, never a result.
+
+**D-172. `xin job show` in colour: the frame and the long ids recede** (implemented: `label`,
+`faint`, `job`, `state`, `run_status`, `heed`, `trace` in `xin-cli/src/style.rs`; refines D-77,
+D-136). Its rows read as a wall of hashes: the 64-digit IH, the recipe's and every input's and
+output's store path look like the values that matter.
+- **Dim:** the labels, the IH, store paths (recipe, base, inputs, outputs, args that are an
+  input's path, a script file), the interpreter (`/bin/sh -e -o pipefail -c`) and the
+  `(snapshot …)` after the state.
+- **Bold:** the job shown and the job each input, the base or a script file comes from.
+- **By role (D-136):** the state (`built`, `cached` green; leaves blue; `failed`, `blocked`
+  red; `skipped` yellow) and how the latest run ended (`ok` green, else red); `(not in the
+  store)`, a deleted kept attempt and a store that can't be opened yellow.
+- **Cyan:** the trace's locations, as in messages (D-77).
+- The script's text and the rest stay plain. As everywhere, the text is the same without colour.
