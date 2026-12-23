@@ -2069,6 +2069,31 @@ def _is_ref(v: object) -> bool:
 
 _XIN_VALUES = (Node, Output, Code, SubPath)
 
+
+def _paths_by_label(v: object, expression: str) -> dict[str, str] | None:
+    """A dict of paths inside outputs (`{s: n / "Log.final.out" for s, n in aligned.items()}`, nodes
+    among them allowed) as a labelled input (D-187): label → `"<job>:<output>/<path>"`. `None` for
+    anything else."""
+    if not isinstance(v, Mapping):
+        return None
+    items: list[tuple[object, object]] = list(v.items())  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+    if not any(isinstance(x, SubPath) for _, x in items) or not all(isinstance(x, _XIN_VALUES) for _, x in items):
+        return None
+    out: dict[str, str] = {}
+    for k, x in items:
+        if not isinstance(x, SubPath):
+            out[str(k)] = _in_ref(x)
+            continue
+        n = STATE.nodes.get(x.of.id)
+        if n is not None and n.kind == "nix":
+            raise XinError(
+                f"{{{expression}}}: [{k!r}] is {x!r}, a path in a Nix node: a dict of paths takes only other nodes'; "
+                "use a dict of the nodes and add the path in the script, or a list of `.path()`s"
+            )
+        output = x.of.name if isinstance(x.of, Output) else "out"
+        out[str(k)] = f"{x.of.id}:{output}/{x.sub.removesuffix('/')}"
+    return out
+
 # How a language writes a sequence of path expressions (a list of `.path()`s).
 _SEQ = {"sh": ("", " ", ""), "python": ("[", ", ", "]"), "R": ("c(", ", ", ")"), "perl": ("(", ", ", ")")}
 
@@ -2185,19 +2210,20 @@ def render(
             continue
         if spec == "" and (one := _one_file(v, item.expression)) is not None:
             v = SubPath(v, one)  # D-85: a literal with one file is that file  # pyright: ignore[reportArgumentType]
-        if not _is_ref(v) and not isinstance(v, SubPath) and spec != "env" and _holds_xin(v):
+        by_label = _paths_by_label(v, item.expression) if spec != "env" else None
+        if by_label is None and not _is_ref(v) and not isinstance(v, SubPath) and spec != "env" and _holds_xin(v):
             raise XinError(
                 f"{{{item.expression}}}: holds nodes or paths mixed with other values, or nested; "
-                "a script takes a node, an output, a `.path()`, or a list or dict of nodes, or a list of `.path()`s"
+                "a script takes a node, an output, a `.path()`, or a list or dict of them"
             )
         if isinstance(v, SubPath):
             if spec:
                 raise XinError(f"{{{item.expression}:{spec}}}: a path takes no format spec")
             v, sub = v.of, v.sub
-        if _is_ref(v) or spec == "labels":
+        if by_label is not None or _is_ref(v) or spec == "labels":
             if item.conversion:
                 raise XinError(f"{{{item.expression}!{item.conversion}}}: a node can't be converted")
-            want = _input(v)
+            want = by_label if by_label is not None else _input(v)
             name = _name(item.expression)
             if sub is not None and (left := _SLASH.match(item.expression)):
                 name = _name(left.group(1))  # `{data / name}`: the input is `data` (D-123)

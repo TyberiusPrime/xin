@@ -535,6 +535,68 @@ sh.netbuild("both", script=t"cat {token}", secrets="ena")
     }
 }
 
+/// D-187: a dict of paths inside outputs is a labelled input, as a dict of nodes is.
+#[test]
+fn a_dict_of_paths_in_a_script() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let program = r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+al = {k: sh.build(f"al/{k}", script=t"mkdir -p d; echo {k} > d/Log.final.out; echo stats-{k} > $out_stats/x", outputs=["out", "stats"]) for k in ["s2", "s1"]}
+logs = {k: n / "d/Log.final.out" for k, n in al.items()}
+logs["stats"] = al["s1"].out("stats") / "x"
+logs["whole"] = xin.ingest("data/a.txt")
+sh.build("qc", script=t"cat {logs} > out.txt; echo {logs:labels} >> out.txt", export=True)
+sh.build("arg", script="cat \"$@\" > out.txt", args=[t"{logs['s2']}"], export=True)
+py = sh.builder(xin.ingest("interp", "base"), "bin/python3")
+py.build("py", script=t"f({logs})")
+"##;
+    write_project(dir, program);
+    let o = xin(dir, &["build", "qc", "arg"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for want in [
+        r#""s2": "al/s2:out/d/Log.final.out""#,
+        r#""stats": "al/s1:stats/x""#,
+    ] {
+        assert!(graph.contains(want), "{want}: {graph}");
+    }
+    let out = |j: &str| {
+        let r = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join(j).join("out.txt"))
+            .find(|p| p.exists());
+        fs::read_to_string(r.unwrap()).unwrap()
+    };
+    assert_eq!(out("qc"), "s1\ns2\nstats-s1\nA\ns1 s2 stats whole\n");
+    assert_eq!(out("arg"), "s2\n");
+
+    // What still isn't one.
+    for (bad, want) in [
+        (
+            r#"sh.build("x", script=t"cat {dict(logs, n=3)}")"#,
+            "holds nodes or paths mixed with other values",
+        ),
+        (
+            r#"t = xin.nix("t", flake="nixpkgs", attr="hello"); sh.build("x", script=t"cat {dict(logs, t=t / 'bin/hello')}")"#,
+            "a path in a Nix node",
+        ),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("{program}{bad}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{bad}: {}",
+            text(&o)
+        );
+    }
+}
+
 /// `node / "sub"` is `node.path("sub")`, and chains (D-123).
 #[test]
 fn slash_is_a_path() {

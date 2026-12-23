@@ -70,7 +70,8 @@ In the script:
   `open({samples})` in Python, `readLines({samples})` in R, `open(my $f, "<", {samples})` in
   Perl;
 - a list of nodes becomes a list of paths, a dict of nodes a mapping of label to path
-  (a named list in R, a hash in Perl);
+  (a named list in R, a hash in Perl); paths inside nodes work the same way:
+  `{s: n / "Log.final.out" for s, n in aligned.items()}`;
 - other values are put in as text: `{min_reads}` gives `100`. For a string, write the
   language's literal: `{name!r}` in Python.
 

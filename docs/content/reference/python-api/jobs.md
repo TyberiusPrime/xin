@@ -28,7 +28,7 @@ sh.build("align", script=t"bwa mem {genome} {reads} > a.sam", path=bwa, cpus=8, 
 
 **The script** is a t-string (`t"…"`, or `rt'''…'''` so backslashes stay), run with
 `/bin/sh -e -o pipefail` in the job's first output directory. Indentation is stripped. In it,
-- `{node}`, `{node.out("x")}`, or a list or dict of them, is an input: inserted as
+- `{node}`, `{node.out("x")}`, `{node / "a.txt"}`, or a list or dict of them, is an input: inserted as
   `$in_<name>`, its path (a list: the paths separated by spaces; `{d:labels}`: a dict's keys);
 - `{value:env}` is passed through the environment: inserted as `"$p_<name>"`;
 - `{value}` is inserted as text;

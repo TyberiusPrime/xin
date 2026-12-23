@@ -5473,3 +5473,13 @@ has at hand is a snapshot, from `xin job history` or `xin snapshot diff`, not a 
 - **Between two builds, the hints for changed inputs name the two as well.**
 - **`TIME (UTC)` is `BUILD STARTED (UTC)`** in `xin job history` and `xin snapshot list`: beside TOOK
   (D-183), "time" read as the job's.
+
+**D-187. A dict of paths in a script is a labelled input** (refines D-63, D-123; implemented:
+`_paths_by_label` in `xin-py/py/xin/_core.py`; the test `a_dict_of_paths_in_a_script`). A script took
+a dict of nodes and a list of `.path()`s, but not `{s: n / "Log.final.out" for s, n in aligned.items()}`:
+"holds nodes or paths mixed with other values".
+- **One labelled input**, `{"s1": "aligned/s1:out/Log.final.out", …}` (a path inside an object,
+  D-163), so all that a dict of nodes does holds: a mapping label → path, `{d:labels}`, `$in_d` in
+  shell, and a path that isn't in the output is an error before the job runs. Nodes may be among them.
+- **Not of a Nix node:** its outputs take no path in an input. That is an error which says so.
+- A list of paths stays as it is (an input per element): its recipes hold.
