@@ -28,12 +28,25 @@ impl Ctx {
 
     /// Open the store.
     pub fn open(&self) -> Res<Store> {
+        self.check_link()?;
+        Store::open(&self.store_path, None).pass()
+    }
+
+    /// Open the store only to read it, leaving no trace in it (D-189): for commands that only
+    /// show something. Writing through it fails.
+    pub fn open_to_read(&self) -> Res<Store> {
+        self.check_link()?;
+        Store::open_unleased(&self.store_path, None).pass()
+    }
+
+    /// An error if the store path is a link that leads to no store.
+    fn check_link(&self) -> Res<()> {
         if !self.store_path.join(xin_store::store::HEADER).exists()
             && let Some(e) = broken_link(&self.store_path)
         {
             return Err(e);
         }
-        Store::open(&self.store_path, None).pass()
+        Ok(())
     }
 
     /// A command's own store argument (`xin store init|upgrade|rm [PATH]`), else the store.
@@ -129,6 +142,11 @@ impl Project {
     /// The stores the graph declares (D-42), with `project` the project's own store.
     pub fn open_stores(&self, project: &Store) -> Res<Vec<(String, Store)>> {
         self.graph.open_stores(&self.root, project).pass()
+    }
+
+    /// [`Self::open_stores`], only to read them (D-189).
+    pub fn open_stores_to_read(&self, project: &Store) -> Res<Vec<(String, Store)>> {
+        self.graph.open_stores_unleased(&self.root, project).pass()
     }
 
     /// [`refresh_roots`] for this project.

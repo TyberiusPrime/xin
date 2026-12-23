@@ -122,7 +122,7 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs, show_status: bool) -> Res<ExitCode> {
             json,
             kinds,
         }) => {
-            let s = cx.open()?;
+            let s = cx.open_to_read()?;
             let snap = resolve_given(&s, snap.as_deref())?;
             report(
                 &s,
@@ -546,7 +546,12 @@ fn scope(
     ids.sort();
     let attached = match project_of(store_path) {
         Some(root) if ids.iter().any(|id| graph.nodes[id].placed().is_some()) => {
-            graph.open_stores(&root, store).pass()?
+            // As the project store was opened: `xin check report` only reads (D-189).
+            if store.writable() {
+                graph.open_stores(&root, store).pass()?
+            } else {
+                graph.open_stores_unleased(&root, store).pass()?
+            }
         }
         _ => vec![],
     };

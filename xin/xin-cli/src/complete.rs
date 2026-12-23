@@ -16,7 +16,7 @@ use xin_store::{Store, Value};
 const RECENT: usize = 10;
 
 fn store() -> Option<Store> {
-    Store::open_unleased(Path::new(".xin/store")).ok()
+    Store::open_unleased(Path::new(".xin/store"), None).ok()
 }
 
 /// The project's graph as last written (`xin.json`), if any.

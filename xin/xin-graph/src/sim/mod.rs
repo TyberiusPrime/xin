@@ -437,7 +437,7 @@ impl World {
         let root = self.root.join("../stores").join(name);
         drop(init(&root)?);
         self.attached
-            .push((name.to_owned(), Store::open_unleased(&root)?));
+            .push((name.to_owned(), Store::open_unleased(&root, None)?));
         Ok(&self.attached.last().expect("pushed").1)
     }
 

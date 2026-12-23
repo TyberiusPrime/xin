@@ -389,11 +389,12 @@ links, and keeps unused *ingested* objects whose source has changed or is gone (
 only copy), unless pruning; those whose source still holds them (by the
 ingest stat cache, nothing read) are deleted. `--failed` empties `failed/`.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
-then the owner sweeps it (also on every open); `xin store sweep` (as root, e.g. from cron)
+then the owner sweeps it (also whenever a build or another command that writes opens the store); `xin store sweep` (as root, e.g. from cron)
 sweeps all trash, for users who never come back. Realisations and all records stay (until
 `--prune`, below). GC of a project
-store needs the store to itself: it refuses while other processes have it open, and builds that
-start meanwhile wait for it.
+store needs the store to itself: it refuses while other processes that write have it open, and builds that
+start meanwhile wait for it. Commands that only show something (`xin job show`, `xin snapshot list`,
+…) neither stop it nor wait: what they are reading may be deleted meanwhile.
 
 `xin store gc --prune` is the only thing that deletes snapshots. Before
 collecting as `--trim` does, it removes the history entries and `s/` files of the snapshots

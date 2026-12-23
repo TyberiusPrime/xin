@@ -1486,8 +1486,9 @@ Options:
 ```text
 Delete the trash of earlier collections, whoever owns it.
 
-Each user's own trash goes when they next open the store; this is for the trash of users who don't.
-Other users' trash needs root (e.g. a cron job for a shared store).
+Each user's own trash goes when they next build or run another command that writes to the store;
+this is for the trash of users who don't. Other users' trash needs root (e.g. a cron job for a
+shared store).
 
 Usage: xin store sweep [OPTIONS]
 

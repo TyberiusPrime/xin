@@ -59,7 +59,7 @@ pub(crate) fn plan(
     // a bug writes nothing. This one stays free to remove the scratch store after.
     let run = || -> Res<ExitCode> {
         let fenced = fence::no_writes();
-        let store = Store::open_unleased(&store_dir).pass()?;
+        let store = Store::open_unleased(&store_dir, None).pass()?;
         let r = dry_run(&store, &root, &graph, &target, targets, budget, quiet);
         if let Err(e) = &r
             && fenced

@@ -39,9 +39,18 @@ pub(crate) enum LocationsCmd {
 
 /// `xin store locations verify|makeitso` (D-45).
 pub(super) fn run(cx: &Ctx, cmd: LocationsCmd) -> Res<ExitCode> {
-    let store = cx.open()?;
+    let reads = matches!(cmd, LocationsCmd::Verify { .. });
+    let store = if reads {
+        cx.open_to_read()?
+    } else {
+        cx.open()?
+    };
     let project = cx.project()?;
-    let stores = project.open_stores(&store)?;
+    let stores = if reads {
+        project.open_stores_to_read(&store)?
+    } else {
+        project.open_stores(&store)?
+    };
     let Project { root, graph } = &project;
     match cmd {
         LocationsCmd::Verify { all } => {

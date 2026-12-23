@@ -606,7 +606,7 @@ fn conflicts(
     let attached = match (str_of(&entry, "store"), project_of(store_path)) {
         ("", _) | (_, None) => vec![],
         (_, Some(root)) => snapshot_graph(store, &snap, &jobs(store, &snap)?.0)?
-            .open_stores(&root, store)
+            .open_stores_unleased(&root, store)
             .pass()?,
     };
     let claims = match str_of(&entry, "store") {

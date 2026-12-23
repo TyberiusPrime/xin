@@ -625,7 +625,7 @@ A lock file has known problems, and each one is addressed:
   4. *Glue* (writable project stores only). Regenerate stub symlinks whose targets vanished (§5.3).
   5. *Recovery* (best effort). Delete stages and leases from *this* host whose boot id or pid is
      dead. Leases from other hosts are only reported once they're stale. Sweep `.trash-*`
-     entries we own (§6.2).
+     entries we own (§6.2). Commands that only show something skip steps 3 to 5 (D-189).
 - **Removal** (`xin store rm`) asks for confirmation (or `--yes`). It refuses while other processes hold a lease
   (`--force` overrides), and it makes the read-only objects writable before deleting them. In a
   shared store, objects owned by other users make it fail.
@@ -773,7 +773,7 @@ say `store = "genomes"`). Lookups are cheapest-first: local, then shared, then r
   1. *Logical deletion, by anyone with write access:* `rename(o/<sh>/<oh>, o/<sh>/.trash-<oh>-<rand>)`,
      and remove the manifest. Renaming a directory *within the same parent* needs write permission on the parent only.
      The object is gone from the store immediately.
-  2. *Physical reclaim:* each user's xin sweeps the trash entries they own whenever it opens the store.
+  2. *Physical reclaim:* each user's xin sweeps the trash entries they own whenever it opens the store to write (D-189).
      For users who never come back, a root-run `xin store gc --sweep` (e.g. from cron) reclaims the rest.
 - **Roots:** every project that uses a shared store registers a root at
   `roots/<project-uuid>.json`, containing the objects it keeps alive plus a last-seen
@@ -5497,3 +5497,16 @@ such worked, a dict (D-187) didn't: D-163 let an input be a path inside an objec
   that leads nowhere on this host (into an archived Nix path) can't be judged, and isn't reported.
 - **GC and pruned clones** take `oh_…/<path>` in a recipe as naming its object; they skipped it since
   D-163 (the job that made it nearly always kept the object).
+
+**D-189. Commands that only show something open the store without a lease** (refines D-27, D-41,
+D-147; implemented: `Ctx::open_to_read`, `Store::open_unleased`; the test
+`commands_that_show_leave_no_trace`). `xin job show` listed every shard of `o/`: `Store::open` looks
+for our trash there, and deletes it, so showing a job could take as long as removing what a GC left.
+- **Which:** `xin job show|log|diff|accessed|history`, `xin snapshot list|show|failed|times|diff`,
+  `xin snapshot bookmark` without a name, `xin check report`, `xin failed list`, `xin store
+  list|roots`, `xin store locations verify`. The attached stores they read are opened so, too.
+- **No lease, no recovery, no waiting:** they write nothing to the store, work while a GC runs, and
+  don't make one refuse. Trash and dead leases wait for the next command that writes.
+- **The price:** a GC may delete what is being read. The command then fails or says it isn't in the
+  store; run again, it is right. `xin snapshot link` keeps its lease: the links it makes are roots.
+- **Not dry runs** of commands that write (`xin store gc -n`, …): they open the store as the real run.

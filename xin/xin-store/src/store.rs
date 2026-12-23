@@ -398,6 +398,29 @@ impl Store {
 
     /// Open an existing store (D-27). If `expected_id` is given, it must match.
     pub fn open(root: &Path, expected_id: Option<&str>) -> Result<Store> {
+        let mut store = Store::open_unleased(root, expected_id)?;
+        // Best-effort recovery before taking our own lease, so we never see ourselves.
+        store.recover();
+        store.lease = store.take_lease().ok();
+        // A running GC (D-41) needs a project store to itself. Lease first, then check
+        // the lock (GC does the reverse), so one of us always sees the other. In a shared
+        // store, the use of objects waits instead (temp roots, D-42).
+        while !store.header.shared
+            && store.lease.is_some()
+            && crate::gc::gc_lock_held(&root.join(crate::gc::GC_LOCK)).is_some()
+        {
+            store.drop_lease();
+            crate::gc::wait_for_gc(root);
+            store.lease = store.take_lease().ok();
+        }
+        Ok(store)
+    }
+
+    /// Open a store only to read it, leaving no trace: no lease, no recovery (so no listing of
+    /// all of `o/` for trash), no wait for a running GC. For commands that only show something
+    /// (D-189) and shell completion, which reads the history on every Tab. Nothing keeps a GC
+    /// from deleting what is being read. Writing through it fails as for a read-only store.
+    pub fn open_unleased(root: &Path, expected_id: Option<&str>) -> Result<Store> {
         let hpath = root.join(HEADER);
         let data = match fs::read(&hpath) {
             Ok(d) => d,
@@ -416,45 +439,9 @@ impl Store {
                 found: header.store_id,
             }));
         }
-        let mut store = Store {
-            root: root.to_owned(),
-            header,
-            lease: None,
-            worktree: crate::history::worktree_of(root)?,
-            protected: Default::default(),
-        };
-        // Best-effort recovery before taking our own lease, so we never see ourselves.
-        store.recover();
-        store.lease = store.take_lease().ok();
-        // A running GC (D-41) needs a project store to itself. Lease first, then check
-        // the lock (GC does the reverse), so one of us always sees the other. In a shared
-        // store, the use of objects waits instead (temp roots, D-42).
-        while !store.header.shared
-            && store.lease.is_some()
-            && crate::gc::gc_lock_held(&root.join(crate::gc::GC_LOCK)).is_some()
-        {
-            store.drop_lease();
-            crate::gc::wait_for_gc(root);
-            store.lease = store.take_lease().ok();
-        }
-        Ok(store)
-    }
-
-    /// Open a store to read a few records, leaving no trace: no lease, no recovery, no wait
-    /// for a running GC (shell completion reads the history this way on every Tab). Writing
-    /// through it fails as for a read-only store.
-    pub fn open_unleased(root: &Path) -> Result<Store> {
-        let hpath = root.join(HEADER);
-        let data = match fs::read(&hpath) {
-            Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(Report::new(StoreError::NotAStore(root.to_owned())));
-            }
-            Err(e) => return Err(passed(e)),
-        };
         Ok(Store {
             root: root.to_owned(),
-            header: Header::from_bytes(&hpath, &data)?,
+            header,
             lease: None,
             worktree: crate::history::worktree_of(root)?,
             protected: Default::default(),

@@ -146,7 +146,18 @@ pub(crate) enum TimesSort {
 
 /// `xin snapshot …`.
 pub(crate) fn run(cx: &Ctx, cmd: SnapshotCmd) -> Res<ExitCode> {
-    let s = cx.open()?;
+    let s = match &cmd {
+        SnapshotCmd::List { .. }
+        | SnapshotCmd::Show { .. }
+        | SnapshotCmd::Failed { .. }
+        | SnapshotCmd::Times { .. }
+        | SnapshotCmd::Diff { .. }
+        | SnapshotCmd::Bookmark { name: None, .. } => cx.open_to_read()?,
+        // `link` only reads the store, but a GC must not delete what it is linking.
+        SnapshotCmd::Clone { .. } | SnapshotCmd::Link { .. } | SnapshotCmd::Bookmark { .. } => {
+            cx.open()?
+        }
+    };
     match cmd {
         SnapshotCmd::List { limit } => history(&s, None, limit)?,
         SnapshotCmd::Show {

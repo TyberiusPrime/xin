@@ -102,8 +102,8 @@ pub(crate) enum StoreCmd {
     Gc(GcArgs),
     /// Delete the trash of earlier collections, whoever owns it.
     ///
-    /// Each user's own trash goes when they next open the store; this is for the trash of
-    /// users who don't. Other users' trash needs root (e.g. a cron job for a shared store).
+    /// Each user's own trash goes when they next build or run another command that writes to
+    /// the store; this is for the trash of users who don't. Other users' trash needs root (e.g. a cron job for a shared store).
     Sweep {
         /// Only show what would be deleted.
         #[arg(short = 'n', long)]
@@ -293,7 +293,7 @@ fn list(cx: &Ctx) -> Res<()> {
     println!("{:<16} {}", "(project)", cx.store_path.display());
     for s in &graph.stores {
         let path = root.join(&s.path);
-        let state = match Store::open(&path, s.id.as_deref()) {
+        let state = match Store::open_unleased(&path, s.id.as_deref()) {
             Ok(o) if o.header().shared => "shared".to_owned(),
             Ok(_) => "ok".to_owned(),
             Err(e) => format!("unavailable: {e}"),
@@ -310,7 +310,7 @@ fn list(cx: &Ctx) -> Res<()> {
 
 /// `xin store roots`.
 fn roots(cx: &Ctx, stale_days: i64) -> Res<()> {
-    let s = cx.open()?;
+    let s = cx.open_to_read()?;
     let roots = s.project_roots().pass()?;
     if roots.is_empty() {
         println!("no project roots");

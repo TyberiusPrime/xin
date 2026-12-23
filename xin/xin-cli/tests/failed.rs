@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{XIN, project, text, xin};
+use fs_err as fs;
 
 #[test]
 fn a_failed_job_shows_the_end_of_its_stderr() {
@@ -696,4 +697,65 @@ fn the_times_of_a_builds_jobs() {
             && out.contains("\"wall_ms\": "),
         "{out}"
     );
+}
+
+/// Commands that only show something write nothing to the store (D-189): no lease, and the trash
+/// stays for the next command that writes.
+#[test]
+fn commands_that_show_leave_no_trace() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[("good", "r1", "echo hi > $out/x"), ("bad", "r1", "exit 1")],
+    );
+    let o = xin(dir, &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let store = dir.join(".xin/store");
+    let shard = fs::read_dir(store.join("o")).unwrap().next().unwrap();
+    let trash = shard.unwrap().path().join(".trash-x");
+    fs::create_dir(&trash).unwrap();
+    // Making and removing a lease changes these directories' times.
+    let times =
+        || ["roots/tmp", "tmp"].map(|d| fs::metadata(store.join(d)).unwrap().modified().unwrap());
+    let before = times();
+    let shows: &[&[&str]] = &[
+        &["job", "show", "good"],
+        &["job", "show", "good", "--json"],
+        &["job", "log", "good"],
+        &["job", "history", "good"],
+        &["job", "diff", "good"],
+        &["job", "accessed", "good"],
+        &["snapshot", "list"],
+        &["snapshot", "show"],
+        &["snapshot", "failed"],
+        &["snapshot", "times"],
+        &["snapshot", "diff", "HEAD"],
+        &["snapshot", "bookmark"],
+        &["check", "report"],
+        &["failed", "list"],
+        &["store", "list"],
+        &["store", "roots"],
+        &["store", "locations", "verify"],
+    ];
+    for args in shows {
+        // Some have nothing to show here (no traced run, one version): that is no matter.
+        let out = text(&xin(dir, args));
+        assert!(!out.contains("not writable"), "{args:?}: {out}");
+        assert!(trash.exists(), "{args:?} swept the trash: {out}");
+        assert_eq!(times(), before, "{args:?} took a lease: {out}");
+    }
+    let o = xin(dir, &["job", "show", "good"]);
+    assert!(
+        o.status.success() && text(&o).contains("job      good\n"),
+        "{}",
+        text(&o)
+    );
+    // One that writes sweeps it.
+    let o = xin(dir, &["snapshot", "bookmark", "b"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!trash.exists());
 }

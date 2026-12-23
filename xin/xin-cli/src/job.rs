@@ -166,7 +166,7 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             script,
             json,
         } => {
-            let s = cx.open()?;
+            let s = cx.open_to_read()?;
             let how = match (script, json) {
                 (true, _) => ShowAs::Script,
                 (_, true) => ShowAs::Json,
@@ -222,7 +222,7 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             history,
             run,
         } => {
-            let s = cx.open()?;
+            let s = cx.open_to_read()?;
             let snap = resolve_given(&s, snap.as_deref())?;
             let streams: &[&str] = match (stdout, stderr) {
                 (true, _) => &["stdout"],
@@ -247,7 +247,7 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             conflict,
             snap,
         } => {
-            let s = cx.open()?;
+            let s = cx.open_to_read()?;
             let snap = resolve_given(&s, snap.as_deref())?;
             return crate::job_diff::diff(
                 &s,
@@ -258,7 +258,9 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
                 snap.as_ref(),
             );
         }
-        JobCmd::Accessed { what, paths } => accessed::accessed(&cx.open()?, results, &what, paths)?,
+        JobCmd::Accessed { what, paths } => {
+            accessed::accessed(&cx.open_to_read()?, results, &what, paths)?
+        }
         JobCmd::Enter { job, snap } => {
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
             let sup = supervisor()?;
@@ -267,7 +269,7 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             return enter(&s, &sup, &job, snap.as_ref());
         }
         JobCmd::History { job, limit } => {
-            let s = cx.open()?;
+            let s = cx.open_to_read()?;
             let job = match log::job_of_path(&s, results, &job)? {
                 Some(log::PathIs::Output {
                     job: id, output, ..

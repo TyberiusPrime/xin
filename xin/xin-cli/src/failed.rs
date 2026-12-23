@@ -29,7 +29,10 @@ pub(crate) enum FailedCmd {
 
 /// `xin failed …`.
 pub(crate) fn run(cx: &Ctx, cmd: FailedCmd) -> Res<ExitCode> {
-    let s = cx.open()?;
+    let s = match cmd {
+        FailedCmd::List => cx.open_to_read()?,
+        FailedCmd::Gc { .. } => cx.open()?,
+    };
     match cmd {
         FailedCmd::List => {
             let all = s.list_failed().pass()?;

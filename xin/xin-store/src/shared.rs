@@ -68,17 +68,11 @@ fn open_attached_as(
     unleased: bool,
 ) -> Result<Vec<(String, Store)>> {
     let open = |a: &Attachment| {
-        if !unleased {
-            return Store::open(&a.path, a.store_id.as_deref());
-        }
-        let s = Store::open_unleased(&a.path)?;
-        match a.store_id.as_deref() {
-            Some(exp) if exp != s.header().store_id => Err(Report::new(StoreError::WrongStore {
-                path: a.path.clone(),
-                expected: exp.to_owned(),
-                found: s.header().store_id.clone(),
-            })),
-            _ => Ok(s),
+        let id = a.store_id.as_deref();
+        if unleased {
+            Store::open_unleased(&a.path, id)
+        } else {
+            Store::open(&a.path, id)
         }
     };
     let mut out: Vec<(String, Store)> = Vec::new();
