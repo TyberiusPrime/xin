@@ -24,7 +24,7 @@ total = xin.build(
     path=[gawk],
 )
 
-# Declared, but nothing the default tree reaches uses them: never built (D-60).
+# Declared, but nothing the default tree reaches uses them: never built.
 for attr in ["gnused", "ripgrep"]:
     tools.tool(attr)
 

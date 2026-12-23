@@ -68,7 +68,7 @@ With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even
 `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
 "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
 
-A file keeps its name in jobs (D-163): they see it as `…/tool.py`, alone in its directory
+A file keeps its name in jobs: they see it as `…/tool.py`, alone in its directory
 (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
 `tool`. The object is the file; a Nix expression gets just that. `name="tool.py"` gives it
 another name (only for a file: one path segment); the object, and so the build, is the same.
@@ -106,7 +106,7 @@ and `xin.here` works, as for `ingest`.
 def here(sub: str = '') -> Here
 ```
 
-A path relative to the file this is written in, not to the project's root (D-162), for a
+A path relative to the file this is written in, not to the project's root, for a
 library to find its own files wherever it is: `xin.ingest(xin.here("adapters.fa"))`.
 
 In a project file (`lib/qc.py`) it is the project's path, `lib/adapters.fa`, which every
@@ -233,7 +233,7 @@ where a node's path is known.
 - A literal with **several** files is the directory there: `{spec}` is the directory, and
   `{spec.path("src/env/__init__.py")}` a file in it.
 - In `inputs=` and Nix expressions it is **always the directory**, one file or several
-  (unlike an ingested file, D-163). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
+  (unlike an ingested file). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
   script, `"${inputs.cfg}/cfg.toml"` in Nix.
 
 ### `xin.build_text` {#build_text}
@@ -1020,7 +1020,7 @@ of one (`xin.unexport`). Use `xin.exports[name]`.
 
 ### `xin.Here` {#Here}
 
-A path next to the code that wrote it: `xin.here("adapters.fa")` (D-162). In a project
+A path next to the code that wrote it: `xin.here("adapters.fa")`. In a project
 file it is the project's path (relative to its root, what `os.fspath` gives); in code from
 a node (`xin.use(<node>)`) it is a path in that node's output (`at`), as `xin.ingest` and
 `xin.reference` take it.
@@ -1047,7 +1047,7 @@ project's `xin.follow(name, url)` replaces `url` for every flake of that name.
 
 - `name: str`: The name `xin.follow` matches.
 - `url: str`: The pin of whoever declared it (a library's own, unless the project follows).
-- `override_inputs: tuple[tuple[str, str | Flake], ...]`: The flake's own inputs replaced (D-141), by input path, sorted.
+- `override_inputs: tuple[tuple[str, str | Flake], ...]`: The flake's own inputs replaced, by input path, sorted.
 
 ```python
 def Flake.pkg(
@@ -1349,7 +1349,7 @@ def Remote.emit() -> dict[str, Any]
 
 ### `xin.Secret` {#Secret}
 
-A secret, by name (D-97): a token or password a netbuild reads from the file
+A secret, by name: a token or password a netbuild reads from the file
 `/run/secrets/<name>`. Only the name is in the graph; the value comes from your
 configuration when the job runs. Made by `xin.secret`.
 
@@ -1426,7 +1426,7 @@ builds, fetches and ingests, and a place for outputs (`build(store=lab)`).
 - `path: str`: Absolute, or relative to the project root; `""` for a local one.
 - `id: str | None`: Its `store_id`: another store at `path` is an error instead of a silent switch.
 - `default: bool`: Builds that name no store put their outputs here.
-- `local: bool`: The name stands for the project store (D-129): a library's store is this project's own.
+- `local: bool`: The name stands for the project store: a library's store is this project's own.
 
 ```python
 def Store.emit() -> dict[str, Any]
@@ -1587,7 +1587,7 @@ def secret(name: str) -> Secret
 ```
 
 A secret a netbuild reads, by name: a token or a password that must not be in the
-program, the graph, the store or the logs (D-97).
+program, the graph, the store or the logs.
 
     token = xin.secret("globus")
     xin.netbuild("raw/run42", script=t"fetch --token-file {token} …")

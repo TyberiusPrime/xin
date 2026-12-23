@@ -379,7 +379,7 @@ class SubPath:
 
 
 class Here(os.PathLike[str]):
-    """A path next to the code that wrote it: `xin.here("adapters.fa")` (D-162). In a project
+    """A path next to the code that wrote it: `xin.here("adapters.fa")`. In a project
     file it is the project's path (relative to its root, what `os.fspath` gives); in code from
     a node (`xin.use(<node>)`) it is a path in that node's output (`at`), as `xin.ingest` and
     `xin.reference` take it."""
@@ -457,7 +457,7 @@ class Store:
     default: bool
     """Builds that name no store put their outputs here."""
     local: bool
-    """The name stands for the project store (D-129): a library's store is this project's own."""
+    """The name stands for the project store: a library's store is this project's own."""
 
     def __init__(self, name: str, path: str, id: str | None, default: bool, stack: Stack, local: bool = False) -> None:
         self.name, self.path, self.id, self.default, self.stack = name, path, id, default, stack
@@ -499,7 +499,7 @@ class Remote:
 
 
 class Secret:
-    """A secret, by name (D-97): a token or password a netbuild reads from the file
+    """A secret, by name: a token or password a netbuild reads from the file
     `/run/secrets/<name>`. Only the name is in the graph; the value comes from your
     configuration when the job runs. Made by `xin.secret`."""
 

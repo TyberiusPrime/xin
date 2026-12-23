@@ -12,7 +12,7 @@ base = nixpkgs.expr(
     'pkgs: pkgs.buildEnv { name = "xin-base"; paths = [ pkgs.bashInteractive pkgs.coreutils '
     + "pkgs.diffutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.findutils pkgs.gnutar pkgs.gzip ]; }",
 )
-sh = xin.with_base(base)  # every build names its base (D-16): bind it once
+sh = xin.with_base(base)  # every build names its base: bind it once
 
 samples = xin.ingest("raw/samples", "data/samples.tsv")
 

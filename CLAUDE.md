@@ -15,6 +15,10 @@ User docs: `docs/content/` (a Hugo site, `hugo` in `docs/`), organised by Diáta
 how-to, reference, explanation. After changing the CLI or the `xin` package, regenerate the two
 generated reference pages: `python3 docs/gen_reference.py` (it builds `xin` first).
 `examples/` has small projects for manual testing (each with a README).
+Text for users never cites the design doc (no D-n, Q-n or `§`): `docs/content/`, `examples/`
+(comments too), and what the generated pages are made from, public docstrings and CLI help
+(clap `///` comments). Say what holds; the number goes in a `//` or `#` comment beside it.
+The one exception: `docs/content/explanation/_index.md` points to `docs/design.md`.
 
 ## Ground rules for the crates
 

@@ -75,7 +75,7 @@ pub(crate) enum StoreCmd {
         /// Resolve exports and globs in this snapshot instead of the latest build.
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
-        /// Remove the outputs' manifests too (D-146).
+        /// Remove the outputs' manifests too.
         #[arg(long)]
         include_manifests: bool,
     },

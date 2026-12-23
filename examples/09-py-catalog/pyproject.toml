@@ -1,4 +1,4 @@
-# Editor and checker settings for this graph program (D-59). `.xin/py/` is written by each
+# Editor and checker settings for this graph program. `.xin/py/` is written by each
 # evaluation: the xin package and everything `xin.use` loaded.
 [tool.ruff]
 line-length = 110

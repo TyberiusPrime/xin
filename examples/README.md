@@ -1,12 +1,12 @@
 # Examples
 
 Small projects to try xin by hand. Each directory holds a graph: a graph program
-(`xinfile.py`, D-74) or a `xin.json` written by hand, and its data. Run from inside one:
+(`xinfile.py`) or a `xin.json` written by hand, and its data. Run from inside one:
 
 ```sh
 cd examples/01-pipeline
 xin build                # creates .xin/store, xin.lock and results/ here
-ls -l results/       # the default export, or the final jobs (D-61)
+ls -l results/       # the default export, or the final jobs
 xin snapshot list        # every build is a dated snapshot
 ```
 

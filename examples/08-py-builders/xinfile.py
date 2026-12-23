@@ -1,4 +1,4 @@
-"""Builders (D-63): scripts in Python and Perl, inline or as files."""
+"""Builders: scripts in Python and Perl, inline or as files."""
 
 import xin
 

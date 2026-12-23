@@ -6,7 +6,7 @@
   `path: ["python"]`.
 - `mean` gets `jq` on its `PATH`, but not python: only the inputs listed in `path` are,
   and only their closures are mounted. See `results/mean/tools.txt`.
-- `exports.default` (D-61): what `xin build` is for, and what `results/` shows: `summary`
+- `exports.default`: what `xin build` is for, and what `results/` shows: `summary`
   and `mean`, each at its job id.
 
 ```sh

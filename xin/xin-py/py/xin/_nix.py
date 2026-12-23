@@ -41,7 +41,7 @@ class Flake:
     url: str
     """The pin of whoever declared it (a library's own, unless the project follows)."""
     override_inputs: tuple[tuple[str, str | Flake], ...]
-    """The flake's own inputs replaced (D-141), by input path, sorted."""
+    """The flake's own inputs replaced, by input path, sorted."""
 
     def __init__(
         self, name: str, url: str, stack: Stack, override_inputs: tuple[tuple[str, str | Flake], ...] = ()

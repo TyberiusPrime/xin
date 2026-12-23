@@ -13,7 +13,7 @@ base = nixpkgs.expr(
     'pkgs: pkgs.buildEnv { name = "xin-base"; '
     + "paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnugrep pkgs.gawk ]; }",
 )
-sh = xin.with_base(base)  # every build names its base (D-16): bind it once
+sh = xin.with_base(base)  # every build names its base: bind it once
 
 
 async def main() -> None:

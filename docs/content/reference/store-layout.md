@@ -5,23 +5,21 @@ weight: 60
 
 # xin store structure
 
-An overview of the on-disk layout of a xin store. The normative text is `docs/design.md`
-(decisions are referenced as D-n). The hashing rules are frozen by
-`xin/xin-store/tests/vectors/`. This document only describes; where it disagrees with the
-design doc or the code, those win.
+An overview of the on-disk layout of a xin store: what is where, and how it gets there and
+is removed.
 
 ## At a glance
 
 ```
 <store-root>/
 ├── xin-store.json                       header; written last, so a directory without it is not a store
-├── .gitignore                           `*`: a store in a repository stays out of git and jj (D-160)
+├── .gitignore                           `*`: a store in a repository stays out of git and jj
 │
 ├── o/<sh>/<oh>                          objects: a directory tree or a single file, read-only
 ├── m/<sh>/<oh>.json                     manifests (without the tree); the commit marker of the object
-├── m/<sh>/<oh>.tree                     the manifest's tree, compact; written before the manifest (D-94)
+├── m/<sh>/<oh>.tree                     the manifest's tree, compact; written before the manifest
 │
-├── d/<sh>/<ih>.json                     resolved recipes; b3sum of the file = IH (also fork hosts, D-91)
+├── d/<sh>/<ih>.json                     resolved recipes; b3sum of the file = IH (also fork hosts)
 ├── r/<sh>/<ih>.json                     canonical realisation claim (IH → outputs)
 ├── r/<sh>/<ih>.alt/<hash>.json          alternate claims with different outputs
 ├── r/<sh>/<ih>.conflict                 empty conflict marker (nondeterminism)
@@ -31,34 +29,34 @@ design doc or the code, those win.
 ├── p/<sh>/<oh>/ingest-<h>.json          …or the path it was ingested from
 │
 ├── n/<sh>/<nix-hash>-<name>.json        Nix import records, one per Nix store path
-├── n/<sh>/<nix-hash>-<name>.archive.json  how an archived Nix path was made (D-106)
+├── n/<sh>/<nix-hash>-<name>.archive.json  how an archived Nix path was made
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
 ├── roots/tmp/<rand>                     leases of processes that have the store open
-├── roots/<project id>.json              roots of the projects that use this store (D-42)
-├── roots/<project id>.add               objects glued since that root was refreshed (D-152)
+├── roots/<project id>.json              roots of the projects that use this store
+├── roots/<project id>.add               objects glued since that root was refreshed
 ├── roots/<project id>.lock              flock: changing (exclusive) or reading (shared) a root
-├── gc.lock                              exists while `xin store gc` runs (D-41)
+├── gc.lock                              exists while `xin store gc` runs
 │
-├── s/<sh>/<hex>.json                     snapshots: one per `xin build` / watched version (D-38, D-53)
+├── s/<sh>/<hex>.json                     snapshots: one per `xin build` / watched version
 ├── s/<sh>/<hex>.result.json              what happened to a snapshot's jobs (pretty JSON)
-├── s/<sh>/<hex>.journal                  a snapshot's jobs as they settle, until its result (D-170)
+├── s/<sh>/<hex>.journal                  a snapshot's jobs as they settle, until its result
 ├── refs/HEAD                            the latest snapshot
 ├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
-├── refs/history/<ms>-pruned-<rand>.json where `xin store gc --prune` removed entries (D-105)
+├── refs/history/<ms>-pruned-<rand>.json where `xin store gc --prune` removed entries
 ├── refs/bookmarks/<name>                named snapshots (shared by all working directories)
-├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root (D-68)
-├── refs/checks/<ms>-<session>.json      reproducibility checks: one record per `xin check` (D-93)
+├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root
+├── refs/checks/<ms>-<session>.json      reproducibility checks: one record per `xin check`
 │
 ├── failed/<ih-prefix>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
-├── failed/<ih-prefix>/<ts>-<rand>/stdout.log, stderr.log   its logs: symlinks into l/ (D-79)
-├── failed/<ih-prefix>/ih                the full IH (the prefix: shortest unique, D-79)
-├── ext/<sh>/<oh>.json                   references: where the data of a reference stub is (D-62)
+├── failed/<ih-prefix>/<ts>-<rand>/stdout.log, stderr.log   its logs: symlinks into l/
+├── failed/<ih-prefix>/ih                the full IH (the prefix: shortest unique)
+├── ext/<sh>/<oh>.json                   references: where the data of a reference stub is
 ├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)
-├── cache/reference/<hash of path>.json  …and for referenced data (D-62)
-├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates (D-53)
-├── cache/job-estimates/<hash of job>.json  a job's last run, read when it is queued (D-171)
+├── cache/reference/<hash of path>.json  …and for referenced data
+├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates
+├── cache/job-estimates/<hash of job>.json  a job's last run, read when it is queued
 ├── tmp/<rand>/…                         staging areas, one per lease
-├── tmp/<rand>/roots                     temp roots of that lease (shared stores, D-42)
+├── tmp/<rand>/roots                     temp roots of that lease (shared stores)
 │
 ├── glue/   acks/   b/                   created, but not used yet
 ```
@@ -66,21 +64,21 @@ design doc or the code, those win.
 `<sh>` is the shard: the first two characters of the hash, so 256 shard directories per
 kind and no "millions of entries in one directory". In paths, hashes are bare lowercase hex,
 64 characters (BLAKE3-256). In records they carry a typed prefix: `oh_…`, `ih_…`, `blob_…`,
-`log_…`, `snap_…`, `lock_…` (D-25). Nix paths are sharded by the first two characters
+`log_…`, `snap_…`, `lock_…`. Nix paths are sharded by the first two characters
 of their own (base32) hash.
 
 ## The identifiers
 
 | Id | What is hashed | Where it shows up |
 |---|---|---|
-| **OH** (`oh_`) | an object's Merkle tree (D-7): names, file content, exec bit, symlink targets | `o/`, `m/`, recipe inputs, realisation outputs |
-| **IH** (`ih_`) | the canonical bytes of the resolved recipe (D-24) | `d/`, `r/`, `x/`, `failed/` |
+| **OH** (`oh_`) | an object's Merkle tree: names, file content, exec bit, symlink targets | `o/`, `m/`, recipe inputs, realisation outputs |
+| **IH** (`ih_`) | the canonical bytes of the resolved recipe | `d/`, `r/`, `x/`, `failed/` |
 | `blob_` | one file's content | manifests (`"h"`) |
 | `log_` | a log file's bytes | execution records |
 | `lock_` | a TOFU spec (the unpinned input) | `xin.lock` (in the project, not in the store) |
 
 **JSON layout:** `d/` recipes and `s/` snapshots are canonical JSON on one line, because their
-id is the hash of the file. Every other JSON file is pretty-printed, deterministically (D-40).
+id is the hash of the file. Every other JSON file is pretty-printed, deterministically.
 
 The core indirection: a **job** has an IH. Building it produces **objects** with OHs, and a
 **realisation** maps IH → {output name → OH}. Downstream jobs hash the OH of their inputs, not
@@ -93,19 +91,19 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
  "read":"group","shard_chars":2,"shared":false,"store_id":"<uuid>","xin_store":2}
 ```
 - `store_id` identifies the store when it moves: projects keep name → id plus a path hint.
-- `read`: `group` (files 0440, dirs/executables 0550) or `world` (0444/0555) (D-26).
+- `read`: `group` (files 0440, dirs/executables 0550) or `world` (0444/0555).
 - Opening refuses unknown versions, hashes, encodings or shard widths.
 
 ## Objects and manifests — `o/`, `m/`
 
 - An object is a **directory tree** or a **single file**, stored verbatim. Everything is
   read-only, and mtimes are normalized to 1980-01-01 (315532800). Ownership, xattrs and ACLs are not part of
-  the object (D-26).
+  the object.
 - **An object exists if and only if its manifest exists.** A directory in `o/` without a manifest is a
   leftover from a crash, and the next writer of the same object repairs it. A manifest without
   its object is not an object: it describes one that GC or `xin store forget` removed (they keep
-  manifests, so what it referred to stays known, D-146), or that a pruned clone left out
-  (D-144). `xin store gc --prune` removes those no kept snapshot names;
+  manifests, so what it referred to stays known), or that a pruned clone left out.
+  `xin store gc --prune` removes those no kept snapshot names;
   `xin store forget --include-manifests` removes them at once.
 - The manifest is deterministic: a pure function of the object's bytes and the scan rules.
   ```json
@@ -117,23 +115,23 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
    "abs_refs":[]}
   ```
   - `refs`: other xin objects whose hash occurs in the content (the runtime closure edges).
-  - `nix_refs`: Nix store paths whose hash part occurs in the content (D-35).
-  - `abs_refs`: allowed ambient absolute paths (D-9.4). Always empty so far.
-  - Names and symlink targets that are not UTF-8 are written as `{"b64": "…"}` (D-24).
-  - **The tree is kept apart** (D-94): `m/<sh>/<oh>.json` holds everything but `tree`;
+  - `nix_refs`: Nix store paths whose hash part occurs in the content.
+  - `abs_refs`: allowed ambient absolute paths. Always empty so far.
+  - Names and symlink targets that are not UTF-8 are written as `{"b64": "…"}`.
+  - **The tree is kept apart**: `m/<sh>/<oh>.json` holds everything but `tree`;
     `m/<sh>/<oh>.tree` holds `{"v":1,"oh":"oh_…","tree":{…}}` in the compact encoding. The
     whole manifest above is what remotes send. Format 1 stores (tree inside) are converted by
     `xin store upgrade`.
-- **Objects share files** (D-164): a file of 64 KiB or more of a job's output that is a file of
+- **Objects share files**: a file of 64 KiB or more of a job's output that is a file of
   one of the job's input objects in the same store (content and exec bit) is committed as a
   hard link of it. Objects are read-only, so neither can change the other; removing one
   removes one name.
 - **References between objects are relative**: `../../<sh>/<oh>/…` from an object's top level.
   Every object sits at the same depth, so these paths work in any store and in the sandbox.
-- **Closure invariant** (D-10): every `ref` resolves to a sibling in the same `o/`, either a real
+- **Closure invariant**: every `ref` resolves to a sibling in the same `o/`, either a real
   object or a **glue stub** (`o/<sh>/<oh>` → a symlink into another store). Every `nix_ref` must
   have an import record in `n/`.
-- **References** (D-62): `o/<sh>/<oh>` can also be a symlink to the user's data, outside every
+- **References**: `o/<sh>/<oh>` can also be a symlink to the user's data, outside every
   store, with a manifest in `m/` like any object and `ext/<sh>/<oh>.json` (`{"v":1,"oh":…,
   "path":…}`) saying where the data is. A stub is a reference only while it points where its
   `ext/` record says. Jobs get the data bind-mounted read-only like an object; GC removes the
@@ -151,13 +149,13 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
    "inputs":{"reads":"oh_…",                       // one
              "samples":["oh_…","oh_…"],            // list (order matters)
              "lab":{"s1":"oh_…"},                  // labelled
-             "lib":"oh_…/lib/x.py",                // a path inside an object (D-163)
-             "tool":"oh_…@tool.py",                // a file seen as …/<hex>@tool.py/tool.py (D-163)
+             "lib":"oh_…/lib/x.py",                // a path inside an object
+             "tool":"oh_…@tool.py",                // a file seen as …/<hex>@tool.py/tool.py
              "py":"/nix/store/…-python3-env"},     // Nix path
    "path":["py"],                                  // inputs whose bin/ goes on PATH
    "outputs":["out"],"salt":""}
   ```
-  A fork host's identity (D-91; not implemented yet) is a recipe of its own kind, with no
+  A fork host's identity (not implemented yet) is a recipe of its own kind, with no
   outputs and never claimed; its starts are attempts in `x/` like a job's, and its logs hold
   the prelude's output:
   ```json
@@ -170,19 +168,19 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   ```
 - **`r/<sh>/<ih>.json`** is the canonical claim, `{v, ih, outputs, by, first_seen, exec, sig}`.
   The first writer wins (`link(2)`). A later build with *different* outputs goes to
-  `<ih>.alt/<hash>.json` and creates `<ih>.conflict`, which blocks downstream jobs (D-4, D-22).
-  There are no acknowledgements: the job must be made deterministic, which gives it a new IH (D-93).
+  `<ih>.alt/<hash>.json` and creates `<ih>.conflict`, which blocks downstream jobs.
+  To resolve a conflict, make the job deterministic, which gives it a new IH.
 - **`x/<sh>/<ih>/<ts>-<rand>.json`** has one record per attempt: status (`ok`, `exit`, `signal`,
   `oom`, `timeout`, `commit`, `mismatch`: a netbuild's output wasn't its pin, `detail: {expected,
   got}`), host, uid, xin version, requested and used resources (cgroup v2: CPU,
   peak memory, IO, pids, OOM kills), log ids, outputs, the `failed/` location, and captured
   absolute paths (up to 100 with excerpts, plus a total). `snapshot` names the build it was started
-  for, `check` the `xin check` session that ran it again (D-93), else `null`. A result's
+  for, `check` the `xin check` session that ran it again, else `null`. A result's
   reproducibility is read from these: the successful runs whose outputs are the canonical claim's,
   and those (or `mismatch` records) that gave others. A placed job's records are in the project
   store, its claim in the store it is placed in.
 - **`l/<sh>/<hex>`** holds stdout and stderr, content-addressed. Uncompressed for now (zstd is planned).
-- **`p/<sh>/<oh>/`** is the way back from an object to where it came from (D-37). There is one empty
+- **`p/<sh>/<oh>/`** is the way back from an object to where it came from. There is one empty
   file per producing job, named by IH and written right after the claim, plus `ingest-<h>.json`
   (`{path, first_seen}`) per ingest source. It is many-to-many, because identical outputs from different jobs
   share one object.
@@ -193,15 +191,15 @@ whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<h
 
 ## Nix — `n/`, `roots/nix/`
 
-- **`n/<sh>/<nix-basename>.json`**: one record per imported Nix store path (D-14):
+- **`n/<sh>/<nix-basename>.json`**: one record per imported Nix store path:
   ```json
   {"v":1,"store_path":"/nix/store/…-msg","nar_hash":"sha256-…","nar_size":128,
    "nix_refs":[],"sigs":[],"mode":"rooted","oh":null}
   ```
   `mode` is `rooted` (the content stays in the host's `/nix/store`) or `copied` (a xin object `oh`,
-  made by `xin store nix archive`, D-106). A closure is the transitive `nix_refs`, so environments that share
+  made by `xin store nix archive`). A closure is the transitive `nix_refs`, so environments that share
   dependencies share records.
-- **`n/<sh>/<nix-basename>.archive.json`**: how an archived Nix path was made (D-106):
+- **`n/<sh>/<nix-basename>.archive.json`**: how an archived Nix path was made:
   ```json
   {"v":1,"store_path":"/nix/store/…-hello-2.12.2","drv":"/nix/store/…-hello-2.12.2.drv",
    "sources":{"":"/nix/store/…-source","nixpkgs":"/nix/store/…-source"},
@@ -211,35 +209,35 @@ whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<h
   `copied`. GC and pruned clones keep them with the path; jobs don't mount them.
 - **`roots/nix/<nix-basename>`**: symlinks registered as indirect Nix GC roots, one per
   *requested* path. Nix keeps the rest of the closure alive.
-- What a `nix` node resolved to is pinned in the project's `xin.lock`, not in the store (D-23, D-35).
+- What a `nix` node resolved to is pinned in the project's `xin.lock`, not in the store.
 
-**Fetches** (D-39) are jobs too: their recipe in `d/` is the content identity
+**Fetches** are jobs too: their recipe in `d/` is the content identity
 (`{kind: fetch, type: url, sha256, unpack}` or `{…, type: git, commit, submodules}`), they get a
 realisation, and every download writes an `x/` record (`kind: fetch`) with the stderr of curl/git/tar.
 Its `status` is `ok`, `failed` (`detail`: the error), or `mismatch` when the content isn't the pin
-(`detail: {expected, got}`, sha256 hashes or commits); `check` names the check session (D-93)
+(`detail: {expected, got}`, sha256 hashes or commits); `check` names the check session
 that downloaded it again, else `null`.
 
-**Ingests and references** have no recipe, but `xin check --include ingests,references` (D-144)
+**Ingests and references** have no recipe, but `xin check --include ingests,references`
 reads their data again: its records (`kind: ingest|reference`, `status: ok|mismatch`, `detail:
 {expected, got}`, `check`, `source`) are kept by the IH of `{v, kind, outputs: {out: oh}}`, whose
 recipe goes to `d/`. Content that differs gets its manifest in `m/` without an object, so
 `xin job diff --conflict` can name the files.
 
-## Snapshots and history — `s/`, `refs/` (D-38)
+## Snapshots and history — `s/`, `refs/`
 
 A **snapshot** is written when a graph arrives (every `xin build`, every version `xin watch`
-takes, D-53): `s/<sh>/<hex>.json` (`snap_` id, canonical JSON) holds what was given:
+takes): `s/<sh>/<hex>.json` (`snap_` id, canonical JSON) holds what was given:
 ```json
 {"v":2,"parent":"snap_…","time_ms":…,"project_vcs":{"git":"<commit>","dirty":false},
  "graph":"oh_…","config_before":"oh_…","targets":[],"sources":{"main.py":"oh_…"},
  "target_outputs":{"report":["out"]}}
 ```
 `graph` is the graph file and `config_before` the lock file, stored as single-file objects in
-`o/`. `sources` (D-66; only if the graph names any) are the files the graph was made from,
-stored the same way (`null`: the file was gone). `target_outputs` (D-114) are the job outputs
+`o/`. `sources` (only if the graph names any) are the files the graph was made from,
+stored the same way (`null`: the file was gone). `target_outputs` are the job outputs
 the build's result view links, by job id: what GC keeps of an older snapshot. `ephemeral`
-(D-115) lists the ephemeral jobs, whose outputs GC keeps only where `target_outputs` names them. In a jj repository, `project_vcs` is
+lists the ephemeral jobs, whose outputs GC keeps only where `target_outputs` names them. In a jj repository, `project_vcs` is
 `{"jj":{"change":"…","commit":"…","op":"…"}}`: the working-copy commit and the operation
 after jj snapshotted it. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
 `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written. Build execution
@@ -261,7 +259,7 @@ removed once the result is written; a killed build leaves it. `xin snapshot fail
 Bookmarks are files like HEAD. Read them with `xin snapshot list|show|diff|bookmark` and
 `xin job history <job>`; `xin job log <job id>` uses them to find failed jobs.
 
-A **check session** (D-93) is `refs/checks/<ms, 15 digits>-<session>.json` (pretty JSON), written
+A **check session** is `refs/checks/<ms, 15 digits>-<session>.json` (pretty JSON), written
 when `xin check` starts running jobs (every job `pending`) and again when it is done (`end_ms`
 set; still `null`: interrupted). Precious, like the rest of `refs/`:
 ```json
@@ -287,22 +285,22 @@ execution records.
 - **`failed/<ih-prefix>/<attempt>/<output>`**: the outputs of a failed attempt, made writable
   again. The directory is named by the IH's shortest prefix (8 hex digits or more) no other
   job of the store shares, chosen at its first failure; `failed/<ih-prefix>/ih` holds the full
-  IH (D-79). `xin failed list | gc [-n] [--yes]`, `xin job enter <job | attempt>` (D-34).
+  IH. `xin failed list | gc [-n] [--yes]`, `xin job enter <job | attempt>`.
 
 - **`cache/ingest/`** maps an ingested path to its OH, with the stat data (size, mtime, ctime,
-  inode, device, mode) and `blob_` hash of every file (D-62):
+  inode, device, mode) and `blob_` hash of every file:
   `{"v":2,"path":…,"oh":…,"files":[["rel/path","<stat>","blob_…"],…]}`. A file whose stat
   differs is read again; the others keep their hash. A changed object is staged from the
   previous one: its unchanged files are hard links of the previous object's files. `cache/reference/`
   is the same for references. Deleting `cache/` is always safe: everything is read once.
 
-The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pins) and
-the result views (D-60, D-61): `results/` for the default export, `results-<export>/` and
+The project around the store holds `xin.json` (the graph), `xin.lock` (pins) and
+the result views: `results/` for the default export, `results-<export>/` and
 `results-adhoc/` for other targets, their `-live` and `-partial` states, all relative
-symlinks into `o/`, and views of other snapshots in `results@<name>/` (D-55). None of
+symlinks into `o/`, and views of other snapshots in `results@<name>/`. None of
 them is in the store. See `docs/content/reference/graph-format.md`.
 
-## Shared stores (D-42)
+## Shared stores
 
 A store created with `xin store init --shared` is meant for several users and projects. A
 project uses it by declaring it in its graph's `stores` (`{name, path, id}`, in lookup order;
@@ -319,7 +317,7 @@ of its Nix closure. A shared store never holds stubs itself.
   `xin store unroot`.
 - **`roots/<project id>.add`**: `oh_…` lines, the objects the project glued since its root was
   last rewritten. Glueing appends them *before* it makes the stubs, so a process that dies
-  before rewriting the root leaves no stub the store's GC may take from under it (D-152);
+  before rewriting the root leaves no stub the store's GC may take from under it;
   rewriting the root folds them in and removes the file. GC reads both.
 - **`roots/<project id>.lock`**: an `flock` held exclusively while a root is glued to or
   rewritten (the rewrite reads the project's stubs under it), shared while GC reads it.
@@ -328,10 +326,10 @@ of its Nix closure. A shared store never holds stubs itself.
   for a running GC, then it checks the object is there.
 - `xin store list` (the project's stores), `xin store roots` and `xin store unroot <id>` (a
   store's project roots).
-- **Placement** (D-43): a build node with `meta.store` stages its outputs in that store,
+- **Placement**: a build node with `meta.store` stages its outputs in that store,
   copies in what they reference (objects and Nix imports), commits and claims there; the
   project store gets stubs. Logs, the execution record and failed attempts stay in the project.
-- **Locations** (D-45): `xin store locations verify` lists jobs whose latest result isn't held
+- **Locations**: `xin store locations verify` lists jobs whose latest result isn't held
   and claimed by the store `meta.store` names; `xin store locations makeitso [--remove]` copies
   them there (an `x/` record with `kind: copy` in both stores, and a snapshot with state
   `placed`) and with `--remove` drops the other copies (a GC of each other store limited to
@@ -340,7 +338,7 @@ of its Nix closure. A shared store never holds stubs itself.
   moved, fix its `path` in the graph; then (as after the project moved) `xin store attach`
   re-registers the Nix roots and repoints broken stubs.
 
-## How an object gets in (D-28)
+## How an object gets in
 
 1. The job writes into `tmp/<lease>/<stage>/`.
 2. **Seal**: one pass that rejects special files, normalizes modes and mtimes, hashes and scans for
@@ -360,32 +358,31 @@ These directories are created by `xin store init` but nothing writes to them yet
 
 | Dir | Planned for |
 |---|---|
-| `glue/` | registry of glue stubs (the stubs themselves live in `o/`) (§5.3) |
-| `acks/` | nothing: conflict acknowledgements were dropped (D-93) |
-| `b/` | blob representation for remote stores (§6.3) |
+| `glue/` | registry of glue stubs (the stubs themselves live in `o/`) |
+| `acks/` | nothing |
+| `b/` | blob representation for remote stores |
 
 ## Removing things
 
 Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH] --yes`; it refuses
 while other processes hold leases (`--force` doesn't). Use `xin failed gc --yes` for kept
-failures. `xin store forget <job|export|glob>` removes their outputs as GC does, keeping their manifests
-(D-92, D-146); a build brings them back when it needs them, from a remote or by running the job
-again. `--include-manifests` removes the manifests too. An object deleted by hand counts as
+failures. `xin store forget <job|export|glob>` removes their outputs as GC does, keeping their manifests;
+a build brings them back when it needs them, from a remote or by running the job again. `--include-manifests` removes the manifests too. An object deleted by hand counts as
 absent and is put back by the next build that makes it. `xin store rm`, `xin failed gc` and
 `xin store gc` with `--trim`, `--prune` or `--failed` only say what they would do without
-`--yes` (D-148).
+`--yes`.
 
 `xin store gc [-n] [--trim] [--prune] [--failed] [--yes] [--days N | --before DATE] [-v]`
-(D-41, D-148) deletes the objects that no snapshot in a history, result link or snapshot
+deletes the objects that no snapshot in a history, result link or snapshot
 graph/lock needs. A snapshot keeps its build closure: every job's outputs (but those of
-ephemeral jobs its view doesn't link, D-115), Nix path and recipe inputs and base. With
+ephemeral jobs its view doesn't link), Nix path and recipe inputs and base. With
 `--trim`, only the snapshots inside the retention window do: HEADs, bookmarks, snapshots named
 by a `results@<snap>/` view, today, the last earlier day with changes, and the earliest and
 median build of each of the 30 days with changes before that (or with `--before`, those made
 since DATE); the others keep their graph, lock and sources. It removes unused `roots/nix`
 links, and keeps unused *ingested* objects whose source has changed or is gone (possibly the
 only copy), unless pruning; those whose source still holds them (by the
-ingest stat cache, nothing read) are deleted (D-143). `--failed` empties `failed/`.
+ingest stat cache, nothing read) are deleted. `--failed` empties `failed/`.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
 then the owner sweeps it (also on every open); `xin store sweep` (as root, e.g. from cron)
 sweeps all trash, for users who never come back. Realisations and all records stay (until
@@ -393,18 +390,18 @@ sweeps all trash, for users who never come back. Realisations and all records st
 store needs the store to itself: it refuses while other processes have it open, and builds that
 start meanwhile wait for it.
 
-`xin store gc --prune` (D-105, D-148) is the only thing that deletes snapshots. Before
+`xin store gc --prune` is the only thing that deletes snapshots. Before
 collecting as `--trim` does, it removes the history entries and `s/` files of the snapshots
 outside the retention window, then the `d/` recipes, `x/` records and kept failed attempts
 of every IH that no kept snapshot has and whose realisation's outputs are gone, the failed
 records of a job (by `job_id`) that has a later successful one, and every `l/` log no remaining
 record names, and from the project's `xin.lock` the entries no kept snapshot used that were
-pinned before the oldest kept one (D-113). Each run of removed entries gets a marker,
+pinned before the oldest kept one. Each run of removed entries gets a marker,
 `refs/…/history/<first ms>-pruned-<rand>.json` (`{"v":1,"first_ms","last_ms","count","at_ms"}`),
 which readers of entries skip: its name has no snapshot hash. Realisations (`r/`, `p/`) stay.
 
 GC also honours the project roots (`roots/*.json`) of every store, and the temp roots of every
 other lease. In a **shared store** it doesn't need the store to itself: it takes `gc.lock`, then
-reads the temp roots, while users write their temp root, then check the lock (D-42). Roots not
+reads the temp roots, while users write their temp root, then check the lock. Roots not
 refreshed for `--stale-days` (90) are reported but honoured; `xin store unroot` drops one. Of
 `failed/`, a shared store's `xin failed gc` removes only the user's own attempts.

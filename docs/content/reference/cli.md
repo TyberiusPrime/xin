@@ -1341,7 +1341,7 @@ Options:
           [alias: --snapshot]
 
       --include-manifests
-          Remove the outputs' manifests too (D-146)
+          Remove the outputs' manifests too
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

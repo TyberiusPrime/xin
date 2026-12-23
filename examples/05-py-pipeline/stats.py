@@ -1,5 +1,5 @@
 """A small library: functions with parameters that add jobs. It binds the base its scripts are
-written for (bash, coreutils, gawk; D-16), under its own id: whatever base the project uses,
+written for (bash, coreutils, gawk), under its own id: whatever base the project uses,
 these jobs get this one."""
 
 from string.templatelib import Template
@@ -7,7 +7,7 @@ from string.templatelib import Template
 import xin
 from xin import Node
 
-# The library's own pin; a project can make it its own with `xin.follow("nixpkgs", …)` (D-64).
+# The library's own pin; a project can make it its own with `xin.follow("nixpkgs", …)`.
 nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 sh = xin.with_base(
     nixpkgs.expr(

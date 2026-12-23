@@ -1,6 +1,6 @@
 # 05: the pipeline as a graph program
 
-`01-pipeline` written in Python (`xinfile.py`, D-59, D-74): an ingest, a nix base, builds, and a
+`01-pipeline` written in Python (`xinfile.py`): an ingest, a nix base, builds, and a
 helper module loaded with `xin.use("stats.py")`.
 
 ```sh

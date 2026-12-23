@@ -391,7 +391,7 @@ def literal(
     - A literal with **several** files is the directory there: `{spec}` is the directory, and
       `{spec.path("src/env/__init__.py")}` a file in it.
     - In `inputs=` and Nix expressions it is **always the directory**, one file or several
-      (unlike an ingested file, D-163). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
+      (unlike an ingested file). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
       script, `"${inputs.cfg}/cfg.toml"` in Nix.
     """
     stack = user_stack()
@@ -521,7 +521,7 @@ def ingest(
     `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
     "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
 
-    A file keeps its name in jobs (D-163): they see it as `…/tool.py`, alone in its directory
+    A file keeps its name in jobs: they see it as `…/tool.py`, alone in its directory
     (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
     `tool`. The object is the file; a Nix expression gets just that. `name="tool.py"` gives it
     another name (only for a file: one path segment); the object, and so the build, is the same.
@@ -561,7 +561,7 @@ def reference(
 
 
 def here(sub: str = "") -> Here:
-    """A path relative to the file this is written in, not to the project's root (D-162), for a
+    """A path relative to the file this is written in, not to the project's root, for a
     library to find its own files wherever it is: `xin.ingest(xin.here("adapters.fa"))`.
 
     In a project file (`lib/qc.py`) it is the project's path, `lib/adapters.fa`, which every
@@ -688,7 +688,7 @@ def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> 
 
 def secret(name: str) -> Secret:
     """A secret a netbuild reads, by name: a token or a password that must not be in the
-    program, the graph, the store or the logs (D-97).
+    program, the graph, the store or the logs.
 
         token = xin.secret("globus")
         xin.netbuild("raw/run42", script=t"fetch --token-file {token} …")
