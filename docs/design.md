@@ -5264,7 +5264,7 @@ cached job's last wall time is the wrong figure anyway (it costs nothing now).
   reaches the priorities of what comes before it, only its group's; priorities only order the
   queue, so this costs at most some wall time, never a result.
 
-**D-172. `xin job show` in colour: the frame and the long ids recede** (implemented: `label`,
+**D-172. `xin job show` and `xin snapshot show` in colour: the frame and the long ids recede** (implemented: `label`,
 `faint`, `job`, `state`, `run_status`, `heed`, `trace` in `xin-cli/src/style.rs`; refines D-77,
 D-136). Its rows read as a wall of hashes: the 64-digit IH, the recipe's and every input's and
 output's store path look like the values that matter.
@@ -5277,3 +5277,9 @@ output's store path look like the values that matter.
   store)`, a deleted kept attempt and a store that can't be opened yellow.
 - **Cyan:** the trace's locations, as in messages (D-77).
 - The script's text and the rest stay plain. As everywhere, the text is the same without colour.
+- **`xin snapshot show`** the same way: dim labels, ids (`oh_…`, a job's `ih_…` and outputs,
+  Nix paths) and hints (`(--graph prints it)`); the snapshot's id with its 8 digits bold, the
+  rest dim; `HEAD` and bookmarks bold; each job's id bold and its state by role (also in
+  `xin snapshot diff`'s `+`/`-` lines, which share the job line); `(gone)`, `left out` yellow,
+  `CONFLICT` red. A blank line parts the head from the jobs, and the sources are one a line,
+  the first with the hint, the others below it in the value column.

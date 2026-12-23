@@ -168,6 +168,26 @@ pub fn label(text: &str, width: usize) -> String {
     format!("{}{}", paint(Stream::Out, DIM, text), " ".repeat(pad))
 }
 
+/// `text` painted by `paint`, padded to `width` after the escapes, so that columns line up.
+pub fn pad(text: &str, width: usize, paint: fn(&str) -> String) -> String {
+    let n = width.saturating_sub(text.chars().count());
+    format!("{}{}", paint(text), " ".repeat(n))
+}
+
+/// A snapshot's id (`snap_3101c0e5…`): the 8 digits it goes by bold, the rest dim.
+pub fn snap_id(text: &str) -> String {
+    let at = text.find('_').map_or(0, |i| i + 1);
+    match text.get(at..at + 8) {
+        Some(short) if text.len() > at + 8 => format!(
+            "{}{}{}",
+            &text[..at],
+            paint(Stream::Out, BOLD, short),
+            faint(&text[at + 8..])
+        ),
+        _ => text.to_owned(),
+    }
+}
+
 /// A long id or store path a person rarely reads (`ih_…`, `.xin/store/o/…`): dim.
 pub fn faint(text: &str) -> String {
     paint(Stream::Out, DIM, text)
@@ -326,6 +346,8 @@ mod tests {
         );
         assert_eq!(program_line("hello"), "│ hello");
         assert_eq!(label("ih", 9), "ih       ");
+        assert_eq!(pad("built", 9, state), "built    ");
+        assert_eq!(snap_id("snap_3101c0e5b9c5"), "snap_3101c0e5b9c5");
         assert_eq!(trace("xinfile.py:29 -> :31 ->"), "xinfile.py:29 -> :31 ->");
         for f in [faint, job, state, run_status, heed] {
             assert_eq!(f("failed"), "failed");

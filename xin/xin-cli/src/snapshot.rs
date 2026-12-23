@@ -3,6 +3,7 @@
 use crate::err;
 use crate::error::{Context, Wrap};
 use crate::format::snap8;
+use crate::style;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -542,16 +543,16 @@ fn outputs_str(job: &BTreeMap<String, Value>) -> String {
 }
 
 fn job_line(job: &BTreeMap<String, Value>) -> String {
-    let mut parts = vec![format!("{:<9}", s(job, "state"))];
+    let mut parts = vec![style::pad(s(job, "state"), 9, style::state)];
     if !s(job, "ih").is_empty() {
-        parts.push(short(s(job, "ih")));
+        parts.push(style::faint(&short(s(job, "ih"))));
     }
     let outs = outputs_str(job);
     if !outs.is_empty() {
-        parts.push(outs);
+        parts.push(style::faint(&outs));
     }
     if !s(job, "nix_path").is_empty() {
-        parts.push(s(job, "nix_path").to_owned());
+        parts.push(style::faint(s(job, "nix_path")));
     }
     if !s(job, "store").is_empty() {
         parts.push(format!("[store {}]", s(job, "store")));
@@ -560,7 +561,7 @@ fn job_line(job: &BTreeMap<String, Value>) -> String {
         parts.push(format!("({})", s(job, "why").lines().next().unwrap_or("")));
     }
     if job.get("conflict") == Some(&Value::Bool(true)) {
-        parts.push("CONFLICT".into());
+        parts.push(style::paint(style::Stream::Out, style::FAILED, "CONFLICT"));
     }
     parts.join("  ")
 }
@@ -578,7 +579,7 @@ fn markers(store: &Store, snap: &Snap, head: Option<Snap>) -> Res<String> {
     Ok(if m.is_empty() {
         String::new()
     } else {
-        format!("  [{}]", m.join(", "))
+        format!("  [{}]", style::job(&m.join(", ")))
     })
 }
 
@@ -1343,52 +1344,69 @@ pub fn show(store: &Store, snap: &Snap) -> Res<()> {
         Some(Value::Int(t)) => format!("{} UTC", utc(*t)),
         _ => "?".into(),
     };
+    // `  label   value` rows (D-172): the label dim, ids and hints dim.
+    let row = |head: &str, text: &str| println!("  {}{text}", style::label(head, 8));
     println!(
-        "snapshot {snap}{}",
+        "{}{}{}",
+        style::label("snapshot", 9),
+        style::snap_id(&snap.to_string()),
         markers(store, snap, store.head().pass()?)?
     );
-    println!("  time    {time}");
+    row("time", &time);
     if let Some(Value::Str(p)) = m.get("parent") {
-        println!("  parent  {}", short(p));
+        row("parent", &short(p));
     }
     let vcs = vcs_str(&m);
     if !vcs.is_empty() {
         match jj_op(&m) {
-            Some(op) => println!("  vcs     {vcs}  (op {op})"),
-            None => println!("  vcs     {vcs}"),
+            Some(op) => row(
+                "vcs",
+                &format!("{vcs}  {}", style::faint(&format!("(op {op})"))),
+            ),
+            None => row("vcs", &vcs),
         }
     }
-    println!("  graph   {}  (--graph prints it)", short(s(&m, "graph")));
-    let src = sources(&m);
-    if !src.is_empty() {
-        let list: Vec<String> = src
-            .iter()
-            .map(|(p, id)| {
-                if id.is_some() {
-                    p.clone()
-                } else {
-                    format!("{p} (gone)")
-                }
-            })
-            .collect();
-        println!(
-            "  sources {}  (--source <path> prints one)",
-            list.join(", ")
-        );
+    row(
+        "graph",
+        &format!(
+            "{}  {}",
+            style::faint(&short(s(&m, "graph"))),
+            style::faint("(--graph prints it)")
+        ),
+    );
+    // One source a line, the first with the hint.
+    let mut first = true;
+    for (p, id) in sources(&m) {
+        let gone = match id {
+            Some(_) => String::new(),
+            None => format!(" {}", style::heed("(gone)")),
+        };
+        let hint = match std::mem::take(&mut first) {
+            true => format!("  {}", style::faint("(--source <path> prints one)")),
+            false => String::new(),
+        };
+        let head = if hint.is_empty() { "" } else { "sources" };
+        row(head, &format!("{p}{gone}{hint}"));
     }
     let (before, after) = (s(&m, "config_before"), s(&m, "config_after"));
-    println!(
-        "  lock    {}{}",
-        if after.is_empty() {
-            "(none)".to_owned()
-        } else {
-            short(after)
-        },
-        if before != after {
-            "  (changed by this run: pinned on first use)"
-        } else {
-            ""
-        }
+    row(
+        "lock",
+        &format!(
+            "{}{}",
+            if after.is_empty() {
+                "(none)".to_owned()
+            } else {
+                style::faint(&short(after))
+            },
+            if before != after {
+                format!(
+                    "  {}",
+                    style::faint("(changed by this run: pinned on first use)")
+                )
+            } else {
+                String::new()
+            }
+        ),
     );
     // The result view the build assembled (D-60).
     if let Some(v) = m.get("view").and_then(obj) {
@@ -1396,23 +1414,26 @@ pub fn show(store: &Store, snap: &Snap) -> Res<()> {
             Some(Value::Int(n)) => *n,
             _ => 0,
         };
-        println!(
-            "  view    {}/  {linked} entr{}",
-            s(v, "dir"),
-            if linked == 1 { "y" } else { "ies" }
+        row(
+            "view",
+            &format!(
+                "{}/  {linked} entr{}",
+                s(v, "dir"),
+                if linked == 1 { "y" } else { "ies" }
+            ),
         );
         for (at, why) in v.get("missing").and_then(obj).into_iter().flatten() {
-            println!(
-                "          left out: {at}  ({})",
-                match why {
-                    Value::Str(w) => w.as_str(),
-                    _ => "?",
-                }
-            );
+            let why = match why {
+                Value::Str(w) => w.as_str(),
+                _ => "?",
+            };
+            row("", &format!("{}: {at}  ({why})", style::heed("left out")));
         }
     }
+    // The jobs, apart from the head.
+    println!();
     for (id, j) in &jobs {
-        println!("  {id:<24} {}", job_line(j));
+        println!("  {} {}", style::pad(id, 24, style::job), job_line(j));
     }
     Ok(())
 }
