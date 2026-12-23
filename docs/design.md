@@ -5283,6 +5283,9 @@ output's store path look like the values that matter.
   `xin snapshot diff`'s `+`/`-` lines, which share the job line); `(gone)`, `left out` yellow,
   `CONFLICT` red. A blank line parts the head from the jobs, and the sources are one a line,
   the first with the hint, the others below it in the value column.
+- **Build lines** (`built     means  af06c01359d3  0.0s`): the hashes on a line's first line
+  dim (12 hex digits, `ih_…`, `name=…`, a Nix store path), as `style::status` paints the state;
+  the job's id stays as it is, and so do the lines of a `FAILED` block below its first.
 
 **D-173. Tables of jobs are as wide as their ids** (implemented: `id_width`, `id_cell` in
 `xin-cli/src/format.rs`, `Cols` in `xin-cli/src/snapshot.rs`; refines D-172). `xin snapshot

@@ -248,11 +248,63 @@ pub fn status(line: &str) -> String {
         "ingested" | "referenced" | "fetched" | "nix" | "placed" | "host" => BLUE,
         _ => return line.to_owned(),
     };
-    let rest = match rest.find("CONFLICT") {
-        Some(i) => format!("{}{}", &rest[..i], paint(Stream::Out, FAILED, &rest[i..])),
-        None => rest.to_owned(),
-    };
-    format!("{}{rest}", paint(Stream::Out, sgr, word))
+    let (rest, conflict) = rest.split_at(rest.find("CONFLICT").unwrap_or(rest.len()));
+    format!(
+        "{}{}{}",
+        paint(Stream::Out, sgr, word),
+        faint_hashes(rest),
+        paint(Stream::Out, FAILED, conflict)
+    )
+}
+
+/// The rest of a build line (` <job>  <hash>  0.1s`), the hashes of its first line dim (D-172):
+/// the job's id (the first word) stays as it is, and so do the lines below (a `FAILED` block's
+/// paths and commands).
+fn faint_hashes(rest: &str) -> String {
+    let (first, below) = rest.split_at(rest.find('\n').unwrap_or(rest.len()));
+    let mut seen_id = false;
+    let first = first
+        .split(' ')
+        .map(|w| {
+            if w.is_empty() {
+                return w.to_owned();
+            }
+            if !std::mem::replace(&mut seen_id, true) {
+                return w.to_owned();
+            }
+            match hash_span(w) {
+                Some((a, b)) => format!("{}{}{}", &w[..a], faint(&w[a..b]), &w[b..]),
+                None => w.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{first}{below}")
+}
+
+/// Where the hash in a word of a build line is: `af06c01359d3`, `ih_9d970db8f532`,
+/// `out=af06c01359d3,` (12 hex digits, as lines shorten them), or a Nix store path; around it
+/// only brackets and punctuation (`(…)`, `;`, `,`).
+fn hash_span(w: &str) -> Option<(usize, usize)> {
+    let a = w.len() - w.trim_start_matches('(').len();
+    let b = w.trim_end_matches([')', ';', ',', ':']).len();
+    if a >= b {
+        return None;
+    }
+    let core = &w[a..b];
+    if core.starts_with("/nix/store/") {
+        return Some((a, b));
+    }
+    let at = core.find('=').map_or(0, |i| i + 1);
+    let hex = core[at..]
+        .strip_prefix("ih_")
+        .or_else(|| core[at..].strip_prefix("oh_"))
+        .unwrap_or(&core[at..]);
+    (hex.len() == 12
+        && hex
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+    .then_some((a + at, b))
 }
 
 /// A line the graph program printed (stderr): behind a gutter, so that it is told apart
@@ -380,6 +432,22 @@ mod tests {
         assert_eq!(rewrite(p, "").0, p);
         // Without colour (tests, pipes): the text alone.
         assert_eq!(file_link(p, "here"), "here");
+    }
+
+    #[test]
+    fn hashes() {
+        assert_eq!(hash_span("af06c01359d3"), Some((0, 12)));
+        assert_eq!(hash_span("(ih_9d970db8f532)"), Some((1, 16)));
+        assert_eq!(hash_span("out=af06c01359d3,"), Some((4, 16)));
+        assert_eq!(hash_span("/nix/store/abc-x"), Some((0, 16)));
+        assert_eq!(hash_span("0.1s"), None);
+        assert_eq!(hash_span("downloaded"), None);
+        assert_eq!(hash_span("()"), None);
+        // The job's id stays, even if it looks like a hash; without colour, the text alone.
+        let l = " af06c01359d3  9015ab8e5961  0.0s";
+        assert_eq!(faint_hashes(l), l);
+        let l = " analyse (ih_9d970db8f532)\n          exit code 2";
+        assert_eq!(faint_hashes(l), l);
     }
 
     #[test]
