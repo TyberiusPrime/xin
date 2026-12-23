@@ -21,6 +21,9 @@ pub(super) struct Run {
     pub(super) order: Vec<String>,
     pub(super) sched: Sched,
     pub(super) priority: HashMap<String, u64>,
+    /// Per build: its own wall time in `priority`, from the estimates when the version came
+    /// (its group's, unless its own was read already, D-171).
+    pub(super) own_wall: HashMap<String, u64>,
     /// Builds that may stay without their outputs here (D-146, generalising D-115): only
     /// builds use them, and they aren't wanted. Their bytes come when a job that runs needs
     /// them.
@@ -47,8 +50,10 @@ impl Run {
         let targets = version.targets.as_deref();
         let order = topo_order(&graph, targets).pass()?;
         let needs = graph.needs(order.iter().map(String::as_str));
-        *estimates = learn(cx.store, &graph, &order);
-        let mut priority = critical_paths(&graph, &needs, &order, estimates);
+        let mut learned = learn(cx.store, &graph, &order);
+        learned.keep_jobs(estimates);
+        *estimates = learned;
+        let (mut priority, own_wall) = critical_paths(&graph, &needs, &order, estimates);
         check::priorities(cx, &mut priority);
         let wanted = wanted(&needs, &order, &version.linked);
         // Builds and fetches only builds use: their bytes come only when one of those runs
@@ -88,6 +93,7 @@ impl Run {
             version,
             order,
             priority,
+            own_wall,
             lazy,
             tasks: HashMap::new(),
             reported: false,

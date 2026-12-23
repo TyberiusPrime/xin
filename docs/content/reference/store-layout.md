@@ -56,6 +56,7 @@ design doc or the code, those win.
 ├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)
 ├── cache/reference/<hash of path>.json  …and for referenced data (D-62)
 ├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates (D-53)
+├── cache/job-estimates/<hash of job>.json  a job's last run, read when it is queued (D-171)
 ├── tmp/<rand>/…                         staging areas, one per lease
 ├── tmp/<rand>/roots                     temp roots of that lease (shared stores, D-42)
 │

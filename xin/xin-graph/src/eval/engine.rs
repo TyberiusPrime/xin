@@ -16,7 +16,7 @@ use xin_store::{Forbidden, Ih, LockFile, Oh, Pass, Report, passed};
 
 use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
 use super::check::{self, CHECKED_COLD};
-use super::estimates::{Estimates, reservation};
+use super::estimates::{Estimates, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
@@ -24,7 +24,7 @@ use super::{
     Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Task,
     Version, Watch, failed_status,
 };
-use crate::format::{Cpus, Node};
+use crate::format::{BuildNode, Cpus, Node};
 use crate::hosts::{Candidate, HostEvent, Hosts};
 use crate::sched::{Admission, Budget, pin_thread};
 
@@ -876,6 +876,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
         };
         let id = ready.id.clone();
+        // Its own last run, read only now that it runs (D-171).
+        self.estimates.load_job(cx.store, &id);
         // A job made again waits apart from the job itself (which may wait for its outputs).
         let key = if ready.remake.is_some() {
             again(&id)
@@ -885,12 +887,25 @@ impl<'a, 'f> Engine<'a, 'f> {
         let q = Queued {
             cpus: check::cpus(cx, &id, b),
             reserve: reservation(b, self.estimates.get(&id, &b.group(&id))),
-            priority: self.run.priority[&id],
+            priority: self.build_priority(&id, b),
             alone: false,
             work: Work::Build(Box::new(ready)),
         };
         if let Some(after) = self.transfers.need(key.clone(), After::Run(q), missing) {
             self.proceed(key, after);
+        }
+    }
+
+    /// A queued build's priority: its critical path, with its own estimated wall time now in
+    /// place of the one the path was computed with (its own run is read once it is queued,
+    /// D-171). A check's ranks stay as they are.
+    fn build_priority(&self, id: &str, b: &BuildNode) -> u64 {
+        let p = self.run.priority[id];
+        match (self.cx.check, self.run.own_wall.get(id)) {
+            (None, Some(&then)) => {
+                (p - then.min(p)).saturating_add(own_wall(self.estimates.get(id, &b.group(id))))
+            }
+            _ => p,
         }
     }
 
@@ -1387,7 +1402,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             self.queue.push(Queued {
                 cpus: check::cpus(cx, id, b),
                 reserve: self.admission.budget().memory_bytes,
-                priority: self.run.priority[id],
+                priority: self.build_priority(id, b),
                 work: Work::Build(r),
                 alone: true,
             });

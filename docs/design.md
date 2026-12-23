@@ -1586,8 +1586,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   (references, env values, the rest of `argv`). `align/s01..s96` with one script are one
   group; `qc/fastqc` and `qc/multiqc` are not. Its name is `<parent>/*~<12 hex of shape>`.
   Execution records carry `group`.
-- **Estimates** (H-3, D-46): same job id (its latest result's record), else its group, else
-  the defaults. A group's memory estimate is the **maximum** of its recent peaks (an OOM costs a
+- **Estimates** (H-3, D-46): same job id (its last run, read when it is queued: D-171), else
+  its group, else the defaults. A group's memory estimate is the **maximum** of its recent peaks (an OOM costs a
   run; plus 25% as for a job's own peak), its time estimate the **median** wall time. Sources:
   the graph's other members of the group with history, and `cache/estimates/<H(group)>.json`
   (the last 32 runs per group, written after each run; derived, deletable), so a new batch of
@@ -5243,3 +5243,23 @@ version): what had failed in a build still running could not be asked for at all
 - **Not:** telling "running" from "killed" (that needs a liveness check of the build's
   process), jobs built for the graph program's reads (they settle in a build of their own, with
   no snapshot, D-153), and the journal in `xin snapshot show` (it shows results only).
+
+**D-171. A job's own estimate is read when it is queued, not when the graph arrives**
+(implemented: `learn`, `Estimates::load_job` in `xin-graph/src/eval/estimates.rs`,
+`build_priority` in `xin-graph/src/eval/engine.rs`; the test
+`a_jobs_own_run_is_read_when_asked`; refines D-53). Before reporting anything, each version read
+every job's latest result from *all* snapshots in the history, then each such job's execution
+records: on a cached 20,000-job graph that took 0.5 s (files in the page cache) to 4.6 s (not),
+between the program's end and the first job line, and it grew with each build. Nearly all of it
+was for cached jobs, which are never queued, so need no memory reservation; and in a priority a
+cached job's last wall time is the wrong figure anyway (it costs nothing now).
+- **When a version arrives**, only the groups' runs are read (`cache/estimates/`, one file per
+  group): the critical-path priorities start from group estimates.
+- **A job's own last run** is kept in `cache/job-estimates/<H(job id)>.json` (memory peak and
+  wall time; written after each run, like the group's; derived, deletable) and read once, when
+  the job is queued. Its reservation uses it, and its priority swaps the group's wall time for
+  its own (not under `xin check`, whose ranks are the priorities). A store from before has no
+  such files: its jobs fall back to their groups until they run once.
+- **Given up:** exact per-job priorities from the start. A job's own wall time no longer
+  reaches the priorities of what comes before it, only its group's; priorities only order the
+  queue, so this costs at most some wall time, never a result.

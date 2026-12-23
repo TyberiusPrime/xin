@@ -13,7 +13,7 @@ use crate::format::{BuildNode, Graph, Needs, Node};
 /// The memory reserved for a build that declares none and has no history (D-46).
 const DEFAULT_RESERVATION: u64 = 1 << 30;
 
-/// What earlier runs of a job used (H-3), from the execution record of its latest result.
+/// What earlier runs of a job used (H-3): its last run's, or its group's.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Learned {
     pub(super) memory_peak: Option<u64>,
@@ -23,19 +23,27 @@ pub(super) struct Learned {
 /// Runs kept per group in `cache/estimates/` (D-53).
 const GROUP_RUNS: usize = 32;
 
-/// What jobs are expected to use (D-53): a job's own last run, else its group's runs (the
-/// graph's other members with history, and `cache/estimates/`), which grow as members finish.
+/// What jobs are expected to use (D-53): a job's own last run, else its group's runs
+/// (`cache/estimates/`), which grow as members finish. A job's own is read only when it is
+/// queued (D-171): most jobs of a large graph are cached and need none.
 #[derive(Default)]
 pub(super) struct Estimates {
-    jobs: HashMap<String, Learned>,
+    /// A job's own last run, `None` if it has none; absent if not read yet.
+    jobs: HashMap<String, Option<Learned>>,
     groups: HashMap<String, VecDeque<Learned>>,
 }
 
 impl Estimates {
+    /// A job's own last run if read ([`Self::load_job`]), else its group's.
     pub(super) fn get(&self, id: &str, group: &str) -> Option<Learned> {
-        if let Some(l) = self.jobs.get(id) {
+        if let Some(Some(l)) = self.jobs.get(id) {
             return Some(*l);
         }
+        self.group(group)
+    }
+
+    /// What the runs of `group` used: the biggest peak, the median time.
+    fn group(&self, group: &str) -> Option<Learned> {
         let runs = self.groups.get(group).filter(|r| !r.is_empty())?;
         let mut walls: Vec<u64> = runs.iter().filter_map(|l| l.wall_ms).collect();
         walls.sort_unstable();
@@ -54,22 +62,28 @@ impl Estimates {
         }
     }
 
+    /// Read job `id`'s own last run from the store's cache, once.
+    pub(super) fn load_job(&mut self, store: &Store, id: &str) {
+        if !self.jobs.contains_key(id) {
+            let l = read_job_run(&job_path(store, id));
+            self.jobs.insert(id.to_owned(), l);
+        }
+    }
+
+    /// Keep what was read of jobs' own runs (for a new version: they are still true).
+    pub(super) fn keep_jobs(&mut self, from: &mut Estimates) {
+        self.jobs = std::mem::take(&mut from.jobs);
+    }
+
     /// A member of `group` finished: remember it, here and in the store's cache.
     pub(super) fn record(&mut self, store: &Store, group: &str, job: &str, l: Learned) {
         self.add(group, l);
+        self.jobs.insert(job.to_owned(), Some(l));
+        // A cache: losing it costs estimates, nothing else.
+        let _ = store.write_cache_entry(&job_path(store, job), &learned_value(job, l).pretty());
         let path = estimates_path(store, group);
         let mut runs = read_group_runs(&path);
-        runs.push(Value::object([
-            ("job", Value::str(job)),
-            (
-                "memory_peak_bytes",
-                l.memory_peak.map_or(Value::Null, |n| Value::Int(n as i64)),
-            ),
-            (
-                "wall_ms",
-                l.wall_ms.map_or(Value::Null, |n| Value::Int(n as i64)),
-            ),
-        ]));
+        runs.push(learned_value(job, l));
         let skip = runs.len().saturating_sub(GROUP_RUNS);
         let v = Value::object([
             ("group", Value::str(group)),
@@ -85,6 +99,36 @@ fn estimates_path(store: &Store, group: &str) -> PathBuf {
         "{}.json",
         xin_store::Digest::of(group.as_bytes()).to_hex()
     ))
+}
+
+/// Where job `id`'s last run is kept (D-171).
+fn job_path(store: &Store, id: &str) -> PathBuf {
+    store.root().join("cache/job-estimates").join(format!(
+        "{}.json",
+        xin_store::Digest::of(id.as_bytes()).to_hex()
+    ))
+}
+
+fn learned_value(job: &str, l: Learned) -> Value {
+    Value::object([
+        ("job", Value::str(job)),
+        (
+            "memory_peak_bytes",
+            l.memory_peak.map_or(Value::Null, |n| Value::Int(n as i64)),
+        ),
+        (
+            "wall_ms",
+            l.wall_ms.map_or(Value::Null, |n| Value::Int(n as i64)),
+        ),
+    ])
+}
+
+fn read_job_run(path: &Path) -> Option<Learned> {
+    let v = Value::decode_lenient(&fs::read(path).ok()?).ok()?;
+    Some(Learned {
+        memory_peak: num(&v, &["memory_peak_bytes"]),
+        wall_ms: num(&v, &["wall_ms"]),
+    })
 }
 
 fn read_group_runs(path: &Path) -> Vec<Value> {
@@ -112,38 +156,17 @@ fn num(v: &Value, path: &[&str]) -> Option<u64> {
     }
 }
 
+/// The estimates of the groups of the graph's builds, from the store's cache; a job's own
+/// last run is read when it is queued ([`Estimates::load_job`], D-171).
 pub(super) fn learn(store: &Store, graph: &Graph, order: &[String]) -> Estimates {
     let mut out = Estimates::default();
-    let latest = crate::locations::latest_results(store).unwrap_or_default();
-    let mut groups = BTreeSet::new();
-    for id in order {
-        let Node::Build(b) = &graph.nodes[id] else {
-            continue;
-        };
-        let group = b.group(id);
-        groups.insert(group.clone());
-        let Some((ih, _)) = latest.get(id) else {
-            continue;
-        };
-        let Ok(records) = store.exec_records(ih) else {
-            continue;
-        };
-        // The newest record of a run (copies, D-45, have no usage).
-        let Some(rec) = records
-            .iter()
-            .rev()
-            .map(|(_, r)| r)
-            .find(|r| num(r, &["resources", "used", "memory_peak_bytes"]).is_some())
-        else {
-            continue;
-        };
-        let l = Learned {
-            memory_peak: num(rec, &["resources", "used", "memory_peak_bytes"]),
-            wall_ms: num(rec, &["wall_ms"]),
-        };
-        out.jobs.insert(id.clone(), l);
-        out.add(&group, l);
-    }
+    let groups: BTreeSet<String> = order
+        .iter()
+        .filter_map(|id| match &graph.nodes[id] {
+            Node::Build(b) => Some(b.group(id)),
+            _ => None,
+        })
+        .collect();
     for group in groups {
         for run in read_group_runs(&estimates_path(store, &group)) {
             out.add(
@@ -169,20 +192,25 @@ pub(super) fn reservation(b: &BuildNode, learned: Option<Learned>) -> u64 {
 }
 
 /// Per node: the expected time from its start to the end of the longest chain of
-/// dependents (each build counts its last wall time, at least 1 ms).
+/// dependents (each build counts its estimated wall time, [`own_wall`]); and per build, its
+/// own share of that.
 pub(super) fn critical_paths(
     graph: &Graph,
     needs: &Needs,
     order: &[String],
     learned: &Estimates,
-) -> HashMap<String, u64> {
+) -> (HashMap<String, u64>, HashMap<String, u64>) {
     let mut out: HashMap<String, u64> = HashMap::new();
+    let mut owns = HashMap::new();
     for id in order.iter().rev() {
         let own = match &graph.nodes[id] {
-            Node::Build(b) => learned.get(id, &b.group(id)).and_then(|l| l.wall_ms),
-            _ => None,
+            Node::Build(b) => {
+                let own = own_wall(learned.get(id, &b.group(id)));
+                owns.insert(id.clone(), own);
+                own
+            }
+            _ => own_wall(None),
         };
-        let own = own.unwrap_or(0).max(1);
         let after = needs
             .neighbors_directed(id, Incoming)
             .map(|d| out[d])
@@ -190,7 +218,12 @@ pub(super) fn critical_paths(
             .unwrap_or(0);
         out.insert(id.clone(), own + after);
     }
-    out
+    (out, owns)
+}
+
+/// A build's own share of a critical path: its estimated wall time, at least 1 ms.
+pub(super) fn own_wall(learned: Option<Learned>) -> u64 {
+    learned.and_then(|l| l.wall_ms).unwrap_or(0).max(1)
 }
 
 #[cfg(test)]
@@ -212,7 +245,7 @@ mod tests {
         let g = e.get("a/9", "a/*").unwrap();
         assert_eq!((g.memory_peak, g.wall_ms), (Some(300), Some(30)));
         // A job's own history comes first.
-        e.jobs.insert("a/1".into(), l(5, 5));
+        e.jobs.insert("a/1".into(), Some(l(5, 5)));
         assert_eq!(e.get("a/1", "a/*").unwrap().memory_peak, Some(5));
         for i in 0..GROUP_RUNS {
             e.add("a/*", l(1, i as u64));
@@ -222,5 +255,36 @@ mod tests {
             Some(1),
             "only the last runs count"
         );
+    }
+
+    #[test]
+    fn a_jobs_own_run_is_read_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+        let l = |m: u64, w: u64| Learned {
+            memory_peak: Some(m),
+            wall_ms: Some(w),
+        };
+        let mut e = Estimates::default();
+        e.record(&store, "a/*", "a/1", l(100, 10));
+        e.record(&store, "a/*", "a/2", l(300, 30));
+        // A later evaluation: the group's runs from the start, the job's own once loaded.
+        let mut e = Estimates::default();
+        for run in read_group_runs(&estimates_path(&store, "a/*")) {
+            e.add(
+                "a/*",
+                Learned {
+                    memory_peak: num(&run, &["memory_peak_bytes"]),
+                    wall_ms: num(&run, &["wall_ms"]),
+                },
+            );
+        }
+        assert_eq!(e.get("a/1", "a/*").unwrap().memory_peak, Some(300));
+        e.load_job(&store, "a/1");
+        let own = e.get("a/1", "a/*").unwrap();
+        assert_eq!((own.memory_peak, own.wall_ms), (Some(100), Some(10)));
+        // A job that never ran: its group's.
+        e.load_job(&store, "a/3");
+        assert_eq!(e.get("a/3", "a/*").unwrap().memory_peak, Some(300));
     }
 }

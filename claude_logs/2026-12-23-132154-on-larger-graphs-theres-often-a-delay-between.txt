@@ -1,0 +1,1212 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ on larger graphs, there's often a delay between "IDF done' and the first      
+  output regarding job state. Can we quantify that?                             
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Looking for where the "IFD done" message is printed and what runs between it
+  and the first job-state line.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now tracing what the build does between returning from the program and the
+  first job-state line.
+
+  Ran 6 shell commands · 1 failed (ctrl+o to expand)
+
+● Reading the engine's startup, to see what runs before it reports the first
+  job.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I'm adding temporary timing marks along that path to profile a large synthetic
+  graph, and next I'll check Run::new, run.start, and the reporting callbacks. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Adding the timing helper (temporary, behind XIN_PHASES=1) and marks.
+
+● Bash(cd /project/xin/xin; cat > xin-store/src/phase.rs <<'EOF'
+      //! TEMPORARY: phase timing marks on stderr with `XIN_PHASES=1`.…)
+  ⎿  5:pub mod archive;
+     6:pub mod canon;
+     7:pub mod codec;
+  ⎿  Created xin/xin-store/src/phase.rs +19
+       1 +//! TEMPORARY: phase timing marks on stderr with `XIN_PHASES=1`
+         +.                                                              
+       2 +use std::sync::{Mutex, OnceLock};                              
+       3 +use std::time::Instant;                                        
+       4 +                                                               
+       5 +static START: OnceLock<Instant> = OnceLock::new();             
+       6 +static LAST: Mutex<Option<Instant>> = Mutex::new(None);        
+       7 +                                                               
+       8 +pub fn mark(what: &str) {                                      
+       9 +    static ON: OnceLock<bool> = OnceLock::new();               
+      10 +    if !*ON.get_or_init(|| std::env::var_os("XIN_PHASES").is_so
+         +me()) {                                                        
+      11 +        return;                                                
+      12 +    }                                                          
+      13 +    let now = Instant::now();                                  
+      14 +    let start = *START.get_or_init(|| now);                    
+      15 +    let mut last = LAST.lock().unwrap();                       
+      16 +    let d = last.map_or(0.0, |l| (now - l).as_secs_f64());     
+      17 +    *last = Some(now);                                         
+      18 +    eprintln!("[phase {:8.3}s +{:7.3}s] {what}", (now - start).
+         +as_secs_f64(), d);                                             
+      19 +}                                                              
+
+● Bash(cd /project/xin/xin; sed -i '5i pub mod phase;' xin-store/src/lib.rs
+      python3 - <<'EOF'…)
+  ⎿  Traceback (most recent call last):
+       File "<stdin>", line 17, in <module>
+       File "<stdin>", line 5, in ed
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/lib.rs +1
+      14  pub mod lock;
+      15  pub mod nar;
+      16  pub mod nix;
+      17 +pub mod phase;                                                 
+      18  pub mod place;
+      19  pub mod prune;
+      20  pub mod reference;
+  ⎿  Updated xin/xin-cli/src/program.rs +6
+      296          profile: profile.then_some(root),
+      297          waited: None,
+      298      };
+      299 +    xin_store::phase::mark("program start");                  
+      300      let start = Instant::now();
+      301      let r = std::env::current_exe()
+      302          .pass()
+     ...
+      313              ))
+      314          );
+      315      }
+      316 +    xin_store::phase::mark("program returned (IFD done printed
+          +)");                                                          
+      317      let mut loaded = host.loaded;
+      318      if loaded.is_empty() {
+      319          loaded.insert(
+     ...
+      328              root
+      329          });
+      330      }
+      331 +    xin_store::phase::mark("old views removed");              
+      332      (r, loaded)
+      333  }
+      334 
+     ...
+      418      } else {
+      419          made_from.clone()
+      420      };
+      421 +    xin_store::phase::mark("graph text in hand");             
+      422      let graph =
+      423          xin_graph::parse(&text).map_err(|e| fail(err!("{}: {e}
+           ", file.display()), &watch))?;
+      424 +    xin_store::phase::mark("graph parsed");                   
+      425      // What this build targets (D-61): checked before anything
+            runs.
+      426      let target = graph
+      427          .target(targets)
+      428          .map_err(|e| fail(err!("{}: {e}", file.display()), &wa
+           tch))?;
+      429 +    xin_store::phase::mark("target resolved");                
+      430      Ok(Loaded {
+      431          file,
+      432          text,
+  ⎿  Updated xin/xin-store/src/phase.rs +5 -1
+      15      let mut last = LAST.lock().unwrap();
+      16      let d = last.map_or(0.0, |l| (now - l).as_secs_f64());
+      17      *last = Some(now);
+      18 -    eprintln!("[phase {:8.3}s +{:7.3}s] {what}", (now - start).
+         -as_secs_f64(), d);                                             
+      18 +    eprintln!(                                                 
+      19 +        "[phase {:8.3}s +{:7.3}s] {what}",                     
+      20 +        (now - start).as_secs_f64(),                           
+      21 +        d                                                      
+      22 +    );                                                         
+      23  }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      def ed(path, pairs):…)
+  ⎿  Updated xin/xin-cli/src/build.rs +14 -1
+      630      let file = file.as_path();
+      631      // The error names the store: the graph's file (maybe one 
+           made from the program) is noise.
+      632      let attached = graph.open_stores(&root, &store).pass()?;
+      633 +    xin_store::phase::mark("stores opened");                  
+      634      for (name, s) in &attached {
+      635          if !s.writable() {
+      636              eprintln!(
+     ...
+      640      }
+      641      let open = graph.open_remotes(&xin_remote::default_marks_d
+           ir());
+      642      let remotes = xin_graph::world::tiers(&open);
+      643 +    xin_store::phase::mark("remotes opened");                 
+      644      let ecx = xin_graph::Context {
+      645          store: &store,
+      646          sup: &sup,
+     ...
+      670          },
+      671      )
+      672      .pass()?;
+      673 +    xin_store::phase::mark("snapshot begun");                 
+      674      rounds.hand_builds_to(&snap);
+      675 +    xin_store::phase::mark("builds handed to snapshot");      
+      676      let mut watcher = match watching {
+      677          true => {
+      678              let program = program
+     ...
+      722          rounds: Some(&rounds),
+      723          for_program: false,
+      724      };
+      725 +    xin_store::phase::mark("evaluate_versions called");       
+      726      let result = xin_graph::eval::evaluate_versions(
+      727          &ecx,
+      728          first,
+     ...
+      792  impl Progress<'_> {
+      793      /// A job settled.
+      794      fn settled(&self, id: &str, st: &Status) {
+      795 +        static FIRST: std::sync::Once = std::sync::Once::new()
+          +;                                                             
+      796 +        FIRST.call_once(|| xin_store::phase::mark("first settl
+          +ed callback"));                                               
+      797          let Some(line) = self.line(id, st) else {
+      798              return;
+      799          };
+     ...
+      804              eprintln!("xin: {id}: can't write to the snapshot'
+           s journal: {e}");
+      805          }
+     … +24 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +17
+      272              Mode::Threads { more } => (more, None),
+      273              Mode::Sim(sim) => (!sim.versions.is_empty(), Some(
+           sim)),
+      274          };
+      275 +        xin_store::phase::mark("engine new");                 
+      276          let lock = LockFile::load(cx.lock).pass()?;
+      277 +        xin_store::phase::mark("lock loaded");                
+      278          let mut estimates = Estimates::default();
+      279          let run = Run::new(cx, first, &mut estimates)?;
+      280 +        xin_store::phase::mark("Run::new done");              
+      281          Ok(Engine {
+      282              cx,
+      283              forbidden,
+     ...
+      330                  });
+      331              }
+      332              (self.on.started)(&self.run.version, &[]);
+      333 +            xin_store::phase::mark("started cb returned");    
+      334              self.run.start(self.on.progress);
+      335 +            xin_store::phase::mark("run.start done");         
+      336 +            let mut it = 0u32;                                
+      337              loop {
+      338 +                it += 1;                                      
+      339 +                let tr = it <= 3 || it % 1000 == 0;           
+      340 +                if tr {                                       
+      341 +                    xin_store::phase::mark(&format!("loop {it}
+          +: top"));                                                     
+      342 +                }                                             
+      343                  self.interrupt(&stop);
+      344                  if self.fatal.is_none() && self.interrupted.is
+           _none() && !self.draining() {
+      345                      self.queue_leaves();
+      346                      if !self.run.sched.lookups.is_empty() {
+      347                          self.look_up();
+      348 +                        if tr {                               
+      349 +                            xin_store::phase::mark(&format!("l
+          +oop {it}: look_up done"));                                    
+      350 +                        }                                     
+      351                          // Finished hits may have readied more
+            nodes: look them up first.
+      352                          continue;
+      353                      }
+     ...
+      367                      }
+      368                      self.reprioritize();
+      369                      self.admit(scope);
+      370 +                    if tr {                                   
+     … +5 lines (ctrl+o to expand)
+
+● Built. Now a synthetic large program with an IFD read. Checking an example for
+  the API:
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● Debug builds would skew timings; building release too.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Cold run: the gap from "IFD done" to the first job line is ~60 ms on 3,000
+  jobs. Now a warm run, where every job is already cached:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Warm: ~200 ms, and 138 ms of that is Run::new, which took 8 ms on the cold
+  run. It grows with cached history, so I'll check how it scales on a wider
+  graph.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Run::new reads each job's past runs to estimate durations (learn). Adding
+  sub-marks there and trying a wide 20,000-job graph:
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      p='xin-graph/src/eval/run.rs'; s=open(p).read()…)
+  ⎿          deps = [prev[i // 2]] if i else []
+             prev.append(sh.build(f"j/{i}", script=t"echo {i} {n} {deps} >
+     o.txt"))
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated xin/xin-graph/src/eval/run.rs +6
+      46          let graph = version.graph.clone();
+      47          let targets = version.targets.as_deref();
+      48          let order = topo_order(&graph, targets).pass()?;
+      49 +        xin_store::phase::mark("  topo order");                
+      50          let needs = graph.needs(order.iter().map(String::as_str
+          ));
+      51 +        xin_store::phase::mark("  needs");                     
+      52          *estimates = learn(cx.store, &graph, &order);
+      53 +        xin_store::phase::mark("  learn (estimates)");         
+      54          let mut priority = critical_paths(&graph, &needs, &orde
+          r, estimates);
+      55 +        xin_store::phase::mark("  critical paths");            
+      56          check::priorities(cx, &mut priority);
+      57 +        xin_store::phase::mark("  check priorities");          
+      58          let wanted = wanted(&needs, &order, &version.linked);
+      59          // Builds and fetches only builds use: their bytes come
+           only when one of those runs
+      60          // (D-146). A fetch is lazy only if pinned (see `known_
+          fetch`).
+     ...
+      83                  *memory = memory.and_then(|m| Some(Some(m?.max(
+          b.resources.memory_bytes?))));
+      84              }
+      85          }
+      86 +        xin_store::phase::mark("  wanted/lazy/hosts");         
+      87          let host_jobs = host_jobs
+      88              .into_iter()
+      89              .map(|(k, (j, m))| (k, (j, m.flatten())))
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The 20,000-job cold build is running in the background; I'll do a warm rerun
+  after it finishes, since that's where learn showed growth.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● learn reads exec records from disk for every job with history, so its cost
+  grows with that history and is paid before the first line. I'm waiting for the
+  big build to finish. · summary
+
+● The 20,000-job cold build is still running. I'll get a notification when it
+  finishes, so there's nothing to poll.
+
+  Results so far (3,000-job graph, release build):
+
+  ┌───────────────────────────────────────┬────────┬───────────────────┐
+  │ From "IFD done" to the first job line │  cold  │ warm (all cached) │
+  ├───────────────────────────────────────┼────────┼───────────────────┤
+  │ total                                 │ ~60 ms │ ~200 ms           │
+  ├───────────────────────────────────────┼────────┼───────────────────┤
+  │ re-reading xin.json (parse + target)  │ 19 ms  │ 26 ms             │
+  ├───────────────────────────────────────┼────────┼───────────────────┤
+  │ snapshot::begin                       │ 28 ms  │ 21 ms             │
+  ├───────────────────────────────────────┼────────┼───────────────────┤
+  │ Run::new                              │ 8 ms   │ 138 ms            │
+  ├───────────────────────────────────────┼────────┼───────────────────┤
+  │ everything else                       │ <10 ms │ <10 ms            │
+  └───────────────────────────────────────┴────────┴───────────────────┘
+
+  So on a synthetic graph, nothing after "IFD done" accounts for a noticeable
+  delay. The only part that grows is Run::new, and only in its warm case. That's
+  learn in xin-graph/src/eval/estimates.rs:115: before the first job is
+  reported, it reads the stored run records of every job that has run before, to
+  estimate durations. That's file I/O proportional to the number of jobs with
+  history.
+
+  Two things could still explain what you see on your real graphs. I'll check
+  both once the big run is done:
+  - learn at scale: I'll rerun the 20,000-job graph warm to see whether this
+    grows to seconds.
+  - The first line is quiet: with --quiet, cached jobs print nothing. If many
+    jobs settle that way, the first line you see is the first job that actually
+    runs, which can be much later. My trace marks "first settled" and "first
+    printed" separately to tell these apart.
+
+  The timing marks are temporary and only print with XIN_PHASES=1. They're in
+  the working copy, uncommitted, in xin-store/src/phase.rs and at marks in
+  program.rs, build.rs, engine.rs and run.rs. You could run XIN_PHASES=1 xin 
+  build on one of your real graphs: the lines after program returned (IFD done 
+  printed) show directly which step takes the time. After that I can turn this
+  into a proper timing option or take it out.
+
+✻ Brewed for 8m 48s · done 12:56 PM
+
+● Background command "S=/tmp/claude/claude-1001/s/109247923845/scratchpad; cd
+  $S/big; X=/project/xin/xin/target_claude/release/xin; (time XIN_PHASES=1
+  BIG_N=20000 $X build > out3.txt 2> err3.txt); grep phase err3.txt | sed -n
+  '/IFD done/,/first job line/p'; sed -n '/IFD done/,+2p' out3.txt; tail -3
+  out3.txt" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+● That run still built only 3,000 jobs: the program doesn't see BIG_N from the
+  environment. I'll hardcode N=20000 and run again.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● On a warm 20,000-job graph, the gap from "IFD done" to the first line is 5.0
+  s, and learn accounts for 4.6 s of it, growing faster than the job count. I'm
+  checking what learn reads next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● latest_results decodes every snapshot in the project's history, so its cost
+  grows with each build. I'm splitting the two parts of learn next to confirm
+  it. · summary
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      p='xin-graph/src/eval/estimates.rs'; s=open(p).read()…)
+  ⎿  acks
+     b
+     cache
+     … +37 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated xin/xin-graph/src/eval/estimates.rs +1
+      115  pub(super) fn learn(store: &Store, graph: &Graph, order: &[Str
+           ing]) -> Estimates {
+      116      let mut out = Estimates::default();
+      117      let latest = crate::locations::latest_results(store).unwra
+           p_or_default();
+      118 +    xin_store::phase::mark("    learn: latest_results (all sna
+          +pshots)");                                                    
+      119      let mut groups = BTreeSet::new();
+      120      for id in order {
+      121          let Node::Build(b) = &graph.nodes[id] else {
+  ⎿  (timeout 10m)
+
+● I measured it: on a warm build, almost all of the time between "IFD done" and
+  the first job line goes to one step, and that step grows with the graph and
+  with your build history.
+
+  Where the time goes (release build, synthetic graph):
+
+  ┌───────────────────────────────┬───────┬───────────────┬─────────────────┐
+  │ From "IFD done" to the first  │  3k   │ 20k jobs, 1st │ 20k jobs, later │
+  │           job line            │ jobs  │    rebuild    │     rebuilds    │
+  ├───────────────────────────────┼───────┼───────────────┼─────────────────┤
+  │ total                         │ 0.2 s │ 5.0 s         │ 0.8–1.4 s       │
+  ├───────────────────────────────┼───────┼───────────────┼─────────────────┤
+  │ learn: reading the newest run │ 0.1 s │ 4.5 s         │ 0.55–1.25 s     │
+  │  record of every job          │       │               │                 │
+  ├───────────────────────────────┼───────┼───────────────┼─────────────────┤
+  │ learn: latest_results         │ 0.03  │ 0.1 s         │ 0.12 → 0.16 →   │
+  │                               │ s     │               │ 0.19 s          │
+  ├───────────────────────────────┼───────┼───────────────┼─────────────────┤
+  │ parsing xin.json again        │ 0.02  │ 0.17 s        │ ~0.17 s         │
+  │                               │ s     │               │                 │
+  ├───────────────────────────────┼───────┼───────────────┼─────────────────┤
+  │ snapshot, engine setup,       │ <0.1  │ ~0.15 s       │ ~0.15 s         │
+  │ priorities, live view         │ s     │               │                 │
+  └───────────────────────────────┴───────┴───────────────┴─────────────────┘
+
+  On a cold build (nothing cached yet) the gap was ~60 ms, because there is no
+  history to read.
+
+  What's slow: before scheduling anything, the engine estimates each job's
+  duration and memory from its previous runs (learn in
+  xin-graph/src/eval/estimates.rs:115).
+  - Reading run records: for every build job it lists the job's records
+    directory and decodes those files, one at a time. With 20,000 jobs that's
+    tens of thousands of small file reads.
+    - Right after a big build, those files aren't yet in the OS's memory cache,
+      which is where the 4.5 s comes from.
+    - Once they are, it's 0.5–1.3 s.
+    - It goes up and down with the cache, so it hurts most on a first run after
+      a big build or a reboot.
+  - latest_results: it decodes every snapshot in the project's history, not just
+    the newest. It's small today, but it grows by ~35 ms with each 20k-job
+    build, so it keeps growing.
+    - It also runs once more inside the IFD round, which adds ~0.15 s before
+      "IFD done".
+
+  Possible fixes, smallest first:
+  1. Read only what's needed: in learn, read only the newest record, not all of
+     each job's records. In latest_results, stop once every job in the graph is
+     found, instead of reading every snapshot.
+  2. Defer learn: cached jobs need no estimate. Run learn only for jobs that
+     will actually run, after the cache lookups, so cached jobs can print right
+     away.
+  3. One index for estimates: keep the estimates in a single file per project,
+     updated when a run finishes. Startup is then one read.
+
+  I'd go with 2. It removes the delay for the common case of a mostly cached
+  graph, and the first line no longer waits for disk reads.
+
+  The timing marks are in the working copy and nothing is committed. With
+  XIN_PHASES=1, xin build prints them to stderr. Running it on your real graph
+  would confirm that learn is the culprit there too. Should I take the marks
+  out, or keep them as a proper timing option, and do you want me to start on 2?
+
+✻ Cooked for 4m 35s · done 1:00 PM
+
+❯ what are we using the estimate for anyway.                                    
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The estimates are used for two scheduling decisions, and both matter only for
+  jobs that actually run.
+
+  1. Memory reservation (reservation, estimates.rs:164)
+  - A job that doesn't declare memory is admitted with a reservation of its last
+    peak plus 25%.
+  - If the job has no history, its group's largest recent peak is used instead;
+    with neither, 1 GiB.
+  - The engine starts queued jobs only while their reservations fit in the
+    memory budget.
+  - So the estimate decides how many such jobs run at once without risking OOM
+    kills.
+
+  2. Queue priority (critical_paths, estimates.rs:175)
+  - Each node's priority is its expected wall time plus the longest chain of
+    dependents after it, measured with the same per-job or group wall-time
+    estimates.
+  - When CPUs or memory free up, the job at the head of the longest remaining
+    chain starts first, which keeps the total time short.
+  - reprioritize refreshes the memory reservations of queued jobs as members of
+    their groups finish.
+
+  Why that makes the slow part mostly wasted work:
+  - A cached job is never queued, so its reservation is never needed.
+  - Its wall time does feed into the priorities of what's upstream, but that's
+    arguably the wrong number: a cached job costs ~0 s in this build, not its
+    last run time.
+  - Yet learn reads run records from disk for every job with history, before
+    anything is reported. On a mostly cached graph, that's almost all of them.
+  - The group estimates are already cheap: they come from one small file per
+    group in cache/estimates/.
+
+  What I'd change (variant of option 2 from before):
+  - Reservations: look up a job's own last run only when it's queued
+    (queue_build), not up front. That's one record read per job that runs, and
+    none for cached ones.
+  - Priorities: compute the initial critical paths from the group estimates
+    only, with no per-job file reads. When a job is queued, its own reading
+    replaces the group figure.
+    - Priorities would be a bit less exact for heterogeneous groups. But
+      priorities only reorder the queue: they don't affect correctness or what
+      gets built.
+  - Fix latest_results either way. Without per-job reads at startup, learn no
+    longer needs it, but other callers would still pay for scanning all
+    snapshots.
+
+  With that, the time from "IFD done" to the first line on the 20k graph should
+  drop from 0.8–5 s to roughly the 0.3 s of graph parsing and setup.
+
+  The one open choice is the priority trade-off: group-only estimates at
+  startup, refined as jobs queue. Shall I go ahead with that, or would you
+  rather keep exact per-job priorities and load them in the background instead?
+
+✻ Cooked for 20s · done 1:05 PM
+
+※ recap: You asked to measure the wait between "IFD done" and the first job line; on 20,000 cached jobs it's 1 to 5 seconds, mostly from reading past run records. Next, you decide whether I compute priorities from group estimates only, which removes most of that wait. (turn off recaps in /config)
+
+❯ group-only is fine!                                                           
+
+● Going ahead. First, the code that records and uses estimates, plus the other
+  callers of latest_results:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● learn will read only the per-group estimate files, with each job's own
+  estimate stored in its own small cache file. When a job is queued, that
+  estimate replaces the group figure; I'm checking a few more pieces next. 
+  · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I'll put the per-job files in cache/job-estimates/, so the existing per-group
+  directory stays as it is (its test counts that directory's files). Writing the
+  changes:
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      p='xin-graph/src/eval/estimates.rs'; s=open(p).read()…)
+  ⎿  4:use std::collections::{BTreeSet, HashMap, VecDeque};
+     8:use petgraph::Direction::Incoming;
+     11:use crate::format::{BuildNode, Graph, Needs, Node};
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/estimates.rs +78 -52
+      13  /// The memory reserved for a build that declares none and has 
+          no history (D-46).
+      14  const DEFAULT_RESERVATION: u64 = 1 << 30;
+      15 
+      16 -/// What earlier runs of a job used (H-3), from the execution r
+         -ecord of its latest result.                                    
+      16 +/// What earlier runs of a job used (H-3): its last run's, or i
+         +ts group's.                                                    
+      17  #[derive(Clone, Copy, Debug, Default)]
+      18  pub(super) struct Learned {
+      19      pub(super) memory_peak: Option<u64>,
+     ...
+      23  /// Runs kept per group in `cache/estimates/` (D-53).
+      24  const GROUP_RUNS: usize = 32;
+      25 
+      26 -/// What jobs are expected to use (D-53): a job's own last run,
+         - else its group's runs (the                                    
+      27 -/// graph's other members with history, and `cache/estimates/`)
+         -, which grow as members finish.                                
+      26 +/// What jobs are expected to use (D-53): a job's own last run,
+         + else its group's runs                                         
+      27 +/// (`cache/estimates/`), which grow as members finish. A job's
+         + own is read only when it is                                   
+      28 +/// queued (D-171): most jobs of a large graph are cached and n
+         +eed none.                                                      
+      29  #[derive(Default)]
+      30  pub(super) struct Estimates {
+      30 -    jobs: HashMap<String, Learned>,                            
+      31 +    /// A job's own last run, `None` if it has none; absent if 
+         +not read yet.                                                  
+      32 +    jobs: HashMap<String, Option<Learned>>,                    
+      33      groups: HashMap<String, VecDeque<Learned>>,
+      34  }
+      35 
+      36  impl Estimates {
+      37 +    /// A job's own last run if read ([`Self::load_job`]), else
+         + its group's.                                                  
+      38      pub(super) fn get(&self, id: &str, group: &str) -> Option<L
+          earned> {
+      36 -        if let Some(l) = self.jobs.get(id) {                   
+      39 +        if let Some(Some(l)) = self.jobs.get(id) {             
+      40              return Some(*l);
+      41          }
+      42 +        self.group(group)                                      
+      43 +    }                                                          
+      44 +                                                               
+      45 +    /// What the runs of `group` used: the biggest peak, the me
+         +dian time.                                                     
+      46 +    fn group(&self, group: &str) -> Option<Learned> {          
+      47          let runs = self.groups.get(group).filter(|r| !r.is_empt
+          y())?;
+      48          let mut walls: Vec<u64> = runs.iter().filter_map(|l| l.
+          wall_ms).collect();
+      49          walls.sort_unstable();
+     ...
+      62          }
+     … +161 lines (ctrl+o to expand)
+
+● Now the engine side: keep jobs' own estimates across versions, read a job's
+  estimate when it's queued, and adjust its priority.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      def ed(path, pairs):…)
+  ⎿  27:use crate::format::{Cpus, Node};
+  ⎿  Updated xin/xin-graph/src/eval/estimates.rs +10 -4
+      192  }
+      193 
+      194  /// Per node: the expected time from its start to the end of t
+           he longest chain of
+      195 -/// dependents (each build counts its estimated wall time, [`o
+          -wn_wall`]).                                                   
+      195 +/// dependents (each build counts its estimated wall time, [`o
+          +wn_wall`]); and per build, its                                
+      196 +/// own share of that.                                        
+      197  pub(super) fn critical_paths(
+      198      graph: &Graph,
+      199      needs: &Needs,
+      200      order: &[String],
+      201      learned: &Estimates,
+      201 -) -> HashMap<String, u64> {                                   
+      202 +) -> (HashMap<String, u64>, HashMap<String, u64>) {           
+      203      let mut out: HashMap<String, u64> = HashMap::new();
+      204 +    let mut owns = HashMap::new();                            
+      205      for id in order.iter().rev() {
+      206          let own = match &graph.nodes[id] {
+      205 -            Node::Build(b) => own_wall(learned.get(id, &b.grou
+          -p(id))),                                                      
+      207 +            Node::Build(b) => {                               
+      208 +                let own = own_wall(learned.get(id, &b.group(id
+          +)));                                                          
+      209 +                owns.insert(id.clone(), own);                 
+      210 +                own                                           
+      211 +            }                                                 
+      212              _ => own_wall(None),
+      213          };
+      214          let after = needs
+     ...
+      218              .unwrap_or(0);
+      219          out.insert(id.clone(), own + after);
+      220      }
+      215 -    out                                                       
+      221 +    (out, owns)                                               
+      222  }
+      223 
+      224  /// A build's own share of a critical path: its estimated wall
+            time, at least 1 ms.
+  ⎿  Updated xin/xin-graph/src/eval/run.rs +8 -2
+      21      pub(super) order: Vec<String>,
+      22      pub(super) sched: Sched,
+      23      pub(super) priority: HashMap<String, u64>,
+      24 +    /// Per build: its own wall time in `priority`, from the es
+         +timates when the version came                                  
+      25 +    /// (its group's, unless its own was read already, D-171). 
+      26 +    pub(super) own_wall: HashMap<String, u64>,                 
+      27      /// Builds that may stay without their outputs here (D-146,
+           generalising D-115): only
+      28      /// builds use them, and they aren't wanted. Their bytes co
+          me when a job that runs needs
+      29      /// them.
+     ...
+      52          xin_store::phase::mark("  topo order");
+      53          let needs = graph.needs(order.iter().map(String::as_str
+          ));
+      54          xin_store::phase::mark("  needs");
+      52 -        *estimates = learn(cx.store, &graph, &order);          
+      55 +        let mut learned = learn(cx.store, &graph, &order);     
+      56 +        learned.keep_jobs(estimates);                          
+      57 +        *estimates = learned;                                  
+      58          xin_store::phase::mark("  learn (estimates)");
+      54 -        let mut priority = critical_paths(&graph, &needs, &orde
+         -r, estimates);                                                 
+      59 +        let (mut priority, own_wall) = critical_paths(&graph, &
+         +needs, &order, estimates);                                     
+      60          xin_store::phase::mark("  critical paths");
+      61          check::priorities(cx, &mut priority);
+      62          xin_store::phase::mark("  check priorities");
+     ...
+       99              version,
+      100              order,
+      101              priority,
+      102 +            own_wall,                                         
+      103              lazy,
+      104              tasks: HashMap::new(),
+      105              reported: false,
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +18 -3
+      16 
+      17  use super::build::{Built, Ready, build_task, job_objects, netbu
+          ild_pin_value};
+      18  use super::check::{self, CHECKED_COLD};
+      19 -use super::estimates::{Estimates, reservation};                
+      19 +use super::estimates::{Estimates, own_wall, reservation};      
+      20  use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};
+      21  use super::run::{Run, supersede};
+      22  use super::transfers::{After, Maker, Transfers, again, remake_f
+          ailure, remake_of};
+     ...
+      893              }
+      894          };
+      895          let id = ready.id.clone();
+      896 +        // Its own last run, read only now that it runs (D-171
+          +).                                                            
+      897 +        self.estimates.load_job(cx.store, &id);               
+      898          // A job made again waits apart from the job itself (w
+           hich may wait for its outputs).
+      899          let key = if ready.remake.is_some() {
+      900              again(&id)
+     ...
+      904          let q = Queued {
+      905              cpus: check::cpus(cx, &id, b),
+      906              reserve: reservation(b, self.estimates.get(&id, &b
+           .group(&id))),
+      905 -            priority: self.run.priority[&id],                 
+      907 +            priority: self.build_priority(&id, b),            
+      908              alone: false,
+      909              work: Work::Build(Box::new(ready)),
+      910          };
+     ...
+      913          }
+      914      }
+      915 
+      916 +    /// A queued build's priority: its critical path, with its
+          + own estimated wall time now in                               
+      917 +    /// place of the one the path was computed with (its own r
+          +un is read once it is queued,                                 
+      918 +    /// D-171). A check's ranks stay as they are.             
+      919 +    fn build_priority(&self, id: &str, b: &BuildNode) -> u64 {
+      920 +        let p = self.run.priority[id];                        
+      921 +        match (self.cx.check, self.run.own_wall.get(id)) {    
+      922 +            (None, Some(&then)) => {                          
+      923 +                (p - then.min(p)).saturating_add(own_wall(self
+          +.estimates.get(id, &b.group(id))))                            
+      924 +            }                                                 
+      925 +            _ => p,                                           
+      926 +        }                                                     
+      927 +    }                                                         
+      928 +                                                              
+     … +11 lines (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin; sed -i '27s/.*/use crate::format::{BuildNode, Cpus,
+      Node};/' xin-graph/src/eval/engine.rs; cargo fmt && cargo build --release
+      -p xin-cli 2>…)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +1 -1
+      24      Carried, Context, EvalError, EvalResult, Evaluation, Hit, L
+          oad, NodeResult, Status, Task,
+      25      Version, Watch, failed_status,
+      26  };
+      27 -use crate::format::{Cpus, Node};                               
+      27 +use crate::format::{BuildNode, Cpus, Node};                    
+      28  use crate::hosts::{Candidate, HostEvent, Hosts};
+      29  use crate::sched::{Admission, Budget, pin_thread};
+      30 
+  ⎿  (timeout 10m)
+
+● Builds cleanly. Measuring the warm 20,000-job graph again:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Startup learn dropped from 0.5–4.6 s to under 10 ms, and the warm build now
+  takes 1.6–1.9 s instead of 5.1 s. Next I'm adding a unit test for the per-job
+  cache, removing the timing marks, and writing the design-doc entry. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      p='xin-graph/src/eval/estimates.rs'; s=open(p).read()…)
+  ⎿  xin-cli/src/program.rs
+     xin-cli/src/build.rs
+     xin-graph/src/eval/engine.rs
+     xin-graph/src/eval/run.rs
+  ⎿  Updated xin/xin-graph/src/eval/estimates.rs +31
+      256              "only the last runs count"
+      257          );
+      258      }
+      259 +                                                              
+      260 +    #[test]                                                   
+      261 +    fn a_jobs_own_run_is_read_when_asked() {                  
+      262 +        let tmp = tempfile::tempdir().unwrap();               
+      263 +        let store = Store::init(&tmp.path().join("store"), Def
+          +ault::default()).unwrap();                                    
+      264 +        let l = |m: u64, w: u64| Learned {                    
+      265 +            memory_peak: Some(m),                             
+      266 +            wall_ms: Some(w),                                 
+      267 +        };                                                    
+      268 +        let mut e = Estimates::default();                     
+      269 +        e.record(&store, "a/*", "a/1", l(100, 10));           
+      270 +        e.record(&store, "a/*", "a/2", l(300, 30));           
+      271 +        // A later evaluation: the group's runs from the start
+          +, the job's own once loaded.                                  
+      272 +        let mut e = Estimates::default();                     
+      273 +        for run in read_group_runs(&estimates_path(&store, "a/
+          +*")) {                                                        
+      274 +            e.add(                                            
+      275 +                "a/*",                                        
+      276 +                Learned {                                     
+      277 +                    memory_peak: num(&run, &["memory_peak_byte
+          +s"]),                                                         
+      278 +                    wall_ms: num(&run, &["wall_ms"]),         
+      279 +                },                                            
+      280 +            );                                                
+      281 +        }                                                     
+      282 +        assert_eq!(e.get("a/1", "a/*").unwrap().memory_peak, S
+          +ome(300));                                                    
+      283 +        e.load_job(&store, "a/1");                            
+      284 +        let own = e.get("a/1", "a/*").unwrap();               
+      285 +        assert_eq!((own.memory_peak, own.wall_ms), (Some(100),
+          + Some(10)));                                                  
+      286 +        // A job that never ran: its group's.                 
+      287 +        e.load_job(&store, "a/3");                            
+      288 +        assert_eq!(e.get("a/3", "a/*").unwrap().memory_peak, S
+          +ome(300));                                                    
+      289 +    }                                                         
+      290  }
+  ⎿  Deleted xin/xin-store/src/phase.rs -23
+       1 -//! TEMPORARY: phase timing marks on stderr with `XIN_PHASES=1`
+         -.                                                              
+       2 -use std::sync::{Mutex, OnceLock};                              
+       3 -use std::time::Instant;                                        
+       4 -                                                               
+       5 -static START: OnceLock<Instant> = OnceLock::new();             
+       6 -static LAST: Mutex<Option<Instant>> = Mutex::new(None);        
+       7 -                                                               
+       8 -pub fn mark(what: &str) {                                      
+       9 -    static ON: OnceLock<bool> = OnceLock::new();               
+      10 -    if !*ON.get_or_init(|| std::env::var_os("XIN_PHASES").is_so
+         -me()) {                                                        
+      11 -        return;                                                
+      12 -    }                                                          
+      13 -    let now = Instant::now();                                  
+      14 -    let start = *START.get_or_init(|| now);                    
+      15 -    let mut last = LAST.lock().unwrap();                       
+      16 -    let d = last.map_or(0.0, |l| (now - l).as_secs_f64());     
+      17 -    *last = Some(now);                                         
+      18 -    eprintln!(                                                 
+      19 -        "[phase {:8.3}s +{:7.3}s] {what}",                     
+      20 -        (now - start).as_secs_f64(),                           
+      21 -        d                                                      
+      22 -    );                                                         
+      23 -}                                                              
+  ⎿  Updated xin/xin-store/src/lib.rs -1
+      14  pub mod lock;
+      15  pub mod nar;
+      16  pub mod nix;
+      17 -pub mod phase;                                                 
+      17  pub mod place;
+      18  pub mod prune;
+      19  pub mod reference;
+
+● The timing marks are out of the store crate. program.rs and build.rs held
+  nothing but marks, so I'll restore them from the parent commit and clean
+  engine.rs and run.rs by hand:
+
+● Bash(cd /project/xin/xin; jj restore xin-cli/src/program.rs
+      xin-cli/src/build.rs 2>&1 | tail -1; grep -n "phase::mark\|let mut it\|it
+      += 1\|let tr\|if tr" xin-graph/…)
+  ⎿    jj config set --user user.email "someone@example.com"
+     xin-graph/src/eval/run.rs:52:        xin_store::phase::mark("  topo or
+     der");
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -14
+      630      let file = file.as_path();
+      631      // The error names the store: the graph's file (maybe one 
+           made from the program) is noise.
+      632      let attached = graph.open_stores(&root, &store).pass()?;
+      633 -    xin_store::phase::mark("stores opened");                  
+      633      for (name, s) in &attached {
+      634          if !s.writable() {
+      635              eprintln!(
+     ...
+      639      }
+      640      let open = graph.open_remotes(&xin_remote::default_marks_d
+           ir());
+      641      let remotes = xin_graph::world::tiers(&open);
+      643 -    xin_store::phase::mark("remotes opened");                 
+      642      let ecx = xin_graph::Context {
+      643          store: &store,
+      644          sup: &sup,
+     ...
+      668          },
+      669      )
+      670      .pass()?;
+      673 -    xin_store::phase::mark("snapshot begun");                 
+      671      rounds.hand_builds_to(&snap);
+      675 -    xin_store::phase::mark("builds handed to snapshot");      
+      672      let mut watcher = match watching {
+      673          true => {
+      674              let program = program
+     ...
+      718          rounds: Some(&rounds),
+      719          for_program: false,
+      720      };
+      725 -    xin_store::phase::mark("evaluate_versions called");       
+      721      let result = xin_graph::eval::evaluate_versions(
+      722          &ecx,
+      723          first,
+     ...
+      787  impl Progress<'_> {
+      788      /// A job settled.
+      789      fn settled(&self, id: &str, st: &Status) {
+      795 -        static FIRST: std::sync::Once = std::sync::Once::new()
+          -;                                                             
+      796 -        FIRST.call_once(|| xin_store::phase::mark("first settl
+          -ed callback"));                                               
+      790          let Some(line) = self.line(id, st) else {
+      791              return;
+      792          };
+     ...
+      797              eprintln!("xin: {id}: can't write to the snapshot'
+           s journal: {e}");
+      798          }
+     … +24 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/program.rs -6
+      296          profile: profile.then_some(root),
+      297          waited: None,
+      298      };
+      299 -    xin_store::phase::mark("program start");                  
+      299      let start = Instant::now();
+      300      let r = std::env::current_exe()
+      301          .pass()
+     ...
+      312              ))
+      313          );
+      314      }
+      316 -    xin_store::phase::mark("program returned (IFD done printed
+          -)");                                                          
+      315      let mut loaded = host.loaded;
+      316      if loaded.is_empty() {
+      317          loaded.insert(
+     ...
+      326              root
+      327          });
+      328      }
+      331 -    xin_store::phase::mark("old views removed");              
+      329      (r, loaded)
+      330  }
+      331 
+     ...
+      415      } else {
+      416          made_from.clone()
+      417      };
+      421 -    xin_store::phase::mark("graph text in hand");             
+      418      let graph =
+      419          xin_graph::parse(&text).map_err(|e| fail(err!("{}: {e}
+           ", file.display()), &watch))?;
+      424 -    xin_store::phase::mark("graph parsed");                   
+      420      // What this build targets (D-61): checked before anything
+            runs.
+      421      let target = graph
+      422          .target(targets)
+      423          .map_err(|e| fail(err!("{}: {e}", file.display()), &wa
+           tch))?;
+      429 -    xin_store::phase::mark("target resolved");                
+      424      Ok(Loaded {
+      425          file,
+      426          text,
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      import re…)
+  ⎿  xin-graph/src/eval/engine.rs    |  23 ++++-
+     xin-graph/src/eval/estimates.rs | 170 ++++++++++++++++++++++++++++----
+     ----------
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs -17
+      272              Mode::Threads { more } => (more, None),
+      273              Mode::Sim(sim) => (!sim.versions.is_empty(), Some(
+           sim)),
+      274          };
+      275 -        xin_store::phase::mark("engine new");                 
+      275          let lock = LockFile::load(cx.lock).pass()?;
+      277 -        xin_store::phase::mark("lock loaded");                
+      276          let mut estimates = Estimates::default();
+      277          let run = Run::new(cx, first, &mut estimates)?;
+      280 -        xin_store::phase::mark("Run::new done");              
+      278          Ok(Engine {
+      279              cx,
+      280              forbidden,
+     ...
+      327                  });
+      328              }
+      329              (self.on.started)(&self.run.version, &[]);
+      333 -            xin_store::phase::mark("started cb returned");    
+      330              self.run.start(self.on.progress);
+      335 -            xin_store::phase::mark("run.start done");         
+      336 -            let mut it = 0u32;                                
+      331              loop {
+      338 -                it += 1;                                      
+      339 -                let tr = it <= 3 || it % 1000 == 0;           
+      340 -                if tr {                                       
+      341 -                    xin_store::phase::mark(&format!("loop {it}
+          -: top"));                                                     
+      342 -                }                                             
+      332                  self.interrupt(&stop);
+      333                  if self.fatal.is_none() && self.interrupted.is
+           _none() && !self.draining() {
+      334                      self.queue_leaves();
+      335                      if !self.run.sched.lookups.is_empty() {
+      336                          self.look_up();
+      348 -                        if tr {                               
+      349 -                            xin_store::phase::mark(&format!("l
+          -oop {it}: look_up done"));                                    
+      350 -                        }                                     
+      337                          // Finished hits may have readied more
+            nodes: look them up first.
+      338                          continue;
+      339                      }
+     ...
+      353                      }
+      354                      self.reprioritize();
+      355                      self.admit(scope);
+      370 -                    if tr {                                   
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/run.rs -6
+      49          let graph = version.graph.clone();
+      50          let targets = version.targets.as_deref();
+      51          let order = topo_order(&graph, targets).pass()?;
+      52 -        xin_store::phase::mark("  topo order");                
+      52          let needs = graph.needs(order.iter().map(String::as_str
+          ));
+      54 -        xin_store::phase::mark("  needs");                     
+      53          let mut learned = learn(cx.store, &graph, &order);
+      54          learned.keep_jobs(estimates);
+      55          *estimates = learned;
+      58 -        xin_store::phase::mark("  learn (estimates)");         
+      56          let (mut priority, own_wall) = critical_paths(&graph, &
+          needs, &order, estimates);
+      60 -        xin_store::phase::mark("  critical paths");            
+      57          check::priorities(cx, &mut priority);
+      62 -        xin_store::phase::mark("  check priorities");          
+      58          let wanted = wanted(&needs, &order, &version.linked);
+      59          // Builds and fetches only builds use: their bytes come
+           only when one of those runs
+      60          // (D-146). A fetch is lazy only if pinned (see `known_
+          fetch`).
+     ...
+      83                  *memory = memory.and_then(|m| Some(Some(m?.max(
+          b.resources.memory_bytes?))));
+      84              }
+      85          }
+      91 -        xin_store::phase::mark("  wanted/lazy/hosts");         
+      86          let host_jobs = host_jobs
+      87              .into_iter()
+      88              .map(|(k, (j, m))| (k, (j, m.flatten())))
+
+  Ran 1 shell command (ctrl+o to expand)
+● The diff is clean. Now the docs: a new D-171 in design.md, a pointer from
+  D-53, and the store layout page.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin; python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿          PASS [   7.989s] (390/392) xin-graph::sim a_chain_of_remote_hi
+     ts_downloads_only_its_end
+             PASS [  20.387s] (391/392) xin-graph::sim scenarios
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +22 -2
+      1586    (references, env values, the rest of `argv`). `align/s01..s
+            96` with one script are one
+      1587    group; `qc/fastqc` and `qc/multiqc` are not. Its name is `<
+            parent>/*~<12 hex of shape>`.
+      1588    Execution records carry `group`.
+      1589 -- **Estimates** (H-3, D-46): same job id (its latest result's
+           - record), else its group, else                               
+      1590 -  the defaults. A group's memory estimate is the **maximum** 
+           -of its recent peaks (an OOM costs a                          
+      1589 +- **Estimates** (H-3, D-46): same job id (its last run, read 
+           +when it is queued: D-171), else                              
+      1590 +  its group, else the defaults. A group's memory estimate is 
+           +the **maximum** of its recent peaks (an OOM costs a          
+      1591    run; plus 25% as for a job's own peak), its time estimate t
+            he **median** wall time. Sources:
+      1592    the graph's other members of the group with history, and `c
+            ache/estimates/<H(group)>.json`
+      1593    (the last 32 runs per group, written after each run; derive
+            d, deletable), so a new batch of
+     ...
+      5243  - **Not:** telling "running" from "killed" (that needs a live
+            ness check of the build's
+      5244    process), jobs built for the graph program's reads (they se
+            ttle in a build of their own, with
+      5245    no snapshot, D-153), and the journal in `xin snapshot show`
+             (it shows results only).
+      5246 +                                                             
+      5247 +**D-171. A job's own estimate is read when it is queued, not 
+           +when the graph arrives**                                     
+      5248 +(implemented: `learn`, `Estimates::load_job` in `xin-graph/sr
+           +c/eval/estimates.rs`,                                        
+      5249 +`build_priority` in `xin-graph/src/eval/engine.rs`; the test 
+      5250 +`a_jobs_own_run_is_read_when_asked`; refines D-53). Before re
+           +porting anything, each version read                          
+      5251 +every job's latest result from *all* snapshots in the history
+           +, then each such job's execution                             
+      5252 +records: on a cached 20,000-job graph that took 0.5 s (files 
+           +in the page cache) to 4.6 s (not),                           
+      5253 +between the program's end and the first job line, and it grew
+           + with each build. Nearly all of it                           
+      5254 +was for cached jobs, which are never queued, so need no memor
+           +y reservation; and in a priority a                           
+      5255 +cached job's last wall time is the wrong figure anyway (it co
+           +sts nothing now).                                            
+      5256 +- **When a version arrives**, only the groups' runs are read 
+           +(`cache/estimates/`, one file per                            
+      5257 +  group): the critical-path priorities start from group estim
+           +ates.                                                        
+      5258 +- **A job's own last run** is kept in `cache/job-estimates/<H
+           +(job id)>.json` (memory peak and                             
+      5259 +  wall time; written after each run, like the group's; derive
+           +d, deletable) and read once, when                            
+      5260 +  the job is queued. Its reservation uses it, and its priorit
+           +y swaps the group's wall time for                            
+      5261 +  its own (not under `xin check`, whose ranks are the priorit
+           +ies). A store from before has no                             
+      5262 +  such files: its jobs fall back to their groups until they r
+           +un once.                                                     
+      5263 +- **Given up:** exact per-job priorities from the start. A jo
+           +b's own wall time no longer                                  
+      5264 +  reaches the priorities of what comes before it, only its gr
+           +oup's; priorities only order the                             
+      5265 +  queue, so this costs at most some wall time, never a result
+           +.                                                            
+  ⎿  Updated docs/content/reference/store-layout.md +1
+      56  ├── cache/ingest/<hash of path>.json     per-file stat cache fo
+          r ingested data (rebuildable)
+      57  ├── cache/reference/<hash of path>.json  …and for referenced da
+          ta (D-62)
+      58  ├── cache/estimates/<hash of group>.json the last runs of a job
+           group, for estimates (D-53)
+      59 +├── cache/job-estimates/<hash of job>.json  a job's last run, r
+         +ead when it is queued (D-171)                                  
+      60  ├── tmp/<rand>/…                         staging areas, one per
+           lease
+      61  ├── tmp/<rand>/roots                     temp roots of that lea
+          se (shared stores, D-42)
+      62  │
+  ⎿  (timeout 10m)
+
+● All 392 tests pass and clippy is clean. Checking that a real build writes the
+  per-job files: the synthetic graph's all job fails and reruns on every build,
+  so it should have one.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No files were written. Checking whether all actually ran:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That all failure is replayed from the store (0.0 s), so nothing ran. That's
+  expected behaviour, not a bug. I'll check with a tiny copy of the project
+  instead:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The delay is gone. On the warm 20,000-job graph, the time from "IFD done" to
+  the first job line dropped from 0.8–5 s to about 0.37 s, and the whole warm
+  build from 5.1 s to 1.6–1.9 s. Tests pass and clippy is clean; it isn't
+  committed yet.
+
+  What changed:
+  - At startup the engine now reads only one small estimates file per job group,
+    for the initial priorities. That step went from 0.5–4.6 s to under 10 ms.
+    It no longer scans every snapshot in the history or reads each job's run
+    records.
+  - Per-job estimates are now kept in a small cache file per job,
+    cache/job-estimates/<hash of job id>.json, written after each run. A job's
+    file is read only when the job is queued to run, so cached jobs cost
+    nothing.
+  - When a job is queued, its memory reservation uses its own last run, and its
+    priority swaps the group's wall time for its own. That swap is skipped under
+    xin check, which sets its own priorities.
+  - Watch mode: in xin watch, per-job estimates already read are kept when a new
+    version of the graph arrives.
+
+  Docs: a new decision D-171 in docs/design.md (with the measurements and the
+  trade-off), a pointer to it from D-53's estimates rule, and the new directory
+  in store-layout.md.
+
+  Checks: a new unit test covers writing an estimate and reading it back. I also
+  confirmed on a small project that real runs write the per-job files.
+
+  Things to know:
+  - Existing stores have no per-job files yet, so their jobs use group estimates
+    until each has run once under the new code. It's a cache, so nothing
+    breaks.
+  - Failed runs still record no estimate, same as before.
+  - What's left of the ~0.37 s is mostly re-parsing xin.json (0.17 s), which the
+    program has just written.
+  - latest_results still scans the whole history for its other callers, xin 
+    remote and the store-location code, but no longer on every build.
+
+  I removed the temporary XIN_PHASES timing marks. Want me to commit this as one
+  change?
+
+✻ Brewed for 4m 24s · done 1:17 PM
+
+❯ yes.                                                                          
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I committed the change as rsppmpyk: "Estimates: a job's own read when it is
+  queued, not when the graph arrives (D-171)". It holds the code, the new unit
+  test and the docs (D-171, the pointer in D-53, and store-layout.md). The
+  timing marks aren't in it.
+
+✻ Baked for 8s · done 1:19 PM
