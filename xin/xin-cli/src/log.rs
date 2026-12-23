@@ -879,7 +879,10 @@ pub fn log(
         None if all => runs.iter().collect(),
         None => runs.iter().rfind(with_logs).into_iter().collect(),
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = LineEnd {
+        to: std::io::stdout().lock(),
+        mid_line: false,
+    };
     for (i, r) in shown.iter().enumerate() {
         let idx = if all {
             i + 1
@@ -901,6 +904,11 @@ pub fn log(
             };
             // A single stream of a single run is printed bare.
             if streams.len() > 1 || all {
+                // A log that doesn't end its last line would have the header on it. The newline
+                // goes with the header, to stderr: stdout stays exactly what the job wrote.
+                if std::mem::take(&mut out.mid_line) {
+                    writeln!(err).pass()?;
+                }
                 writeln!(err, "── {which} of run {idx}/{n}{empty} ──").pass()?;
                 err.flush().pass()?;
             } else if log.is_none() {
@@ -918,6 +926,25 @@ pub fn log(
         out.flush().pass()?;
     }
     Ok(true)
+}
+
+/// Passes what is written on to `to`, and knows whether that ended in the middle of a line.
+struct LineEnd<W> {
+    to: W,
+    mid_line: bool,
+}
+
+impl<W: Write> Write for LineEnd<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.to.write(buf)?;
+        if let Some(last) = buf[..n].last() {
+            self.mid_line = *last != b'\n';
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
 }
 
 /// The end of one of a run's logs, for the `FAILED` block of a build.

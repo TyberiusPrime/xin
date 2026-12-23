@@ -139,6 +139,42 @@ fn the_log_of_every_version_of_a_job() {
 }
 
 #[test]
+fn log_headers_start_a_line() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // Neither log ends in a newline.
+    project(
+        dir,
+        &[("j", "r1", "echo -n out; echo -n err >&2; cat $in_r > f")],
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // Both streams into one file, as in `xin job log j > file 2>&1`.
+    let path = dir.join("both");
+    let file = fs_err::File::create(&path).unwrap().into_parts().0;
+    let status = Command::new(XIN)
+        .args(["job", "log", "j"])
+        .current_dir(dir)
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let both = fs_err::read_to_string(&path).unwrap();
+    assert!(
+        both.ends_with("\n── stdout of run 1/1 ──\nout\n── stderr of run 1/1 ──\nerr"),
+        "{both}"
+    );
+    // The added newline is not in the log itself.
+    let o = xin(dir, &["job", "log", "j"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "outerr");
+}
+
+#[test]
 fn the_log_of_one_run_and_what_it_used() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
         return;
