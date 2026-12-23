@@ -62,6 +62,13 @@ FAILED    report (ih_2fc9a945c41e)
 An older build: `xin snapshot failed HEAD~1` (or a bookmark, or a snapshot hash). `--json`
 prints each failed job's entry as the snapshot records it, for scripts and agents.
 
+## See when each job ran and how long it took
+
+`xin snapshot times` lists a build's jobs, the last one started at the bottom; `--sort took` puts
+the slowest there. A cached job's line is about the run that made its result. It works while the
+build is still running too, for the jobs done so far. Piped, it is tab-separated with the time in
+seconds; `--json` is for scripts.
+
 ## Read the log
 
 ```console

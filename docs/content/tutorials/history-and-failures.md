@@ -60,12 +60,14 @@ $ xin snapshot diff HEAD~2 HEAD~1
 
 ```console
 $ xin job history means
-TIME (UTC)           SNAPSHOT  REFS  STATE   CHANGED  IH               OUTPUTS
-2026-12-12 18:59:01  ec4fceda        built            ih_55d33e20658e  out=oh_e9c52915563a
-2026-12-12 18:59:01  06f01bfa        cached           ih_55d33e20658e  out=oh_e9c52915563a
-2026-12-12 18:59:06  99d430f3        built            ih_004f9a316d96  out=oh_e9c52915563a
-2026-12-12 18:59:07  f62b87d8  HEAD  built   *        ih_f200b08963e5  out=oh_e29be97667bb
+TIME (UTC)           SNAPSHOT  REFS  STATE   TOOK  CHANGED  IH               OUTPUTS
+2026-12-12 18:59:01  ec4fceda        built   0.0s           ih_55d33e20658e  out=oh_e9c52915563a
+2026-12-12 18:59:01  06f01bfa        cached  0.0s           ih_55d33e20658e  out=oh_e9c52915563a
+2026-12-12 18:59:06  99d430f3        built   0.0s           ih_004f9a316d96  out=oh_e9c52915563a
+2026-12-12 18:59:07  f62b87d8  HEAD  built   0.0s  *        ih_f200b08963e5  out=oh_e29be97667bb
 ```
+
+TOOK is how long the job ran; for a cached one, the run that made its result.
 
 Two hashes are at work here. The *IH* (input hash) names what the job computes: its script,
 its tools and the content of its inputs. The *OH* (output hash) names what came out. The IH

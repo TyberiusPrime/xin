@@ -27,6 +27,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin snapshot list`](#xin-snapshot-list)
   - [`xin snapshot show`](#xin-snapshot-show)
   - [`xin snapshot failed`](#xin-snapshot-failed)
+  - [`xin snapshot times`](#xin-snapshot-times)
   - [`xin snapshot clone`](#xin-snapshot-clone)
   - [`xin snapshot link`](#xin-snapshot-link)
   - [`xin snapshot diff`](#xin-snapshot-diff)
@@ -292,7 +293,7 @@ Commands:
   accessed  What the latest traced run of a job used, per input
   enter     A shell in a job's sandbox, its command in /etc/xin/rerun
   diff      How a job's result changed: its definition and its outputs' files
-  history   A job's states and outputs over the snapshots
+  history   A job's states, wall times and outputs over the snapshots
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -535,9 +536,10 @@ Options:
 ### xin job history {#xin-job-history}
 
 ```text
-A job's states and outputs over the snapshots.
+A job's states, wall times and outputs over the snapshots.
 
-With a glob (quoted: `'align/*'`), every matching job's.
+The time of a cached job is that of the run that made its result. Piped, it is in seconds. With a
+glob (quoted: `'align/*'`), every matching job's.
 
 Usage: xin job history [OPTIONS] <JOB>
 
@@ -747,6 +749,7 @@ Commands:
   list      The dated history of builds (snapshots), newest last
   show      Show a snapshot: its jobs, their states and outputs, and the files it keeps
   failed    The jobs that failed in a build, also while it is still running [alias: errors]
+  times     When each job of a build was built and how long it took, also while it is still running
   clone     Make a new working directory from a snapshot, to rebuild or branch off from it
   link      Link a snapshot's results into a directory, laid out like that build's view
   diff      Compare two snapshots by job id
@@ -863,6 +866,54 @@ Options:
           
           [default: auto]
           [possible values: auto, always, never]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin snapshot times {#xin-snapshot-times}
+
+```text
+When each job of a build was built and how long it took, also while it is still running.
+
+Default: the latest build (HEAD), finished or not. A line per job, the last one started at the
+bottom. A cached job's line is about the run that made its result, in whichever build that was. Jobs
+without a run on record (skipped, or their result came from elsewhere) have no time; inputs that
+took no run are only counted. Piped, the table is tab-separated, with the time taken in seconds.
+
+Usage: xin snapshot times [OPTIONS] [SNAPSHOT]
+
+Arguments:
+  [SNAPSHOT]
+          `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix
+          
+          [default: HEAD]
+
+Options:
+      --sort <BY>
+          What to sort by; the latest or the slowest is at the bottom
+
+          Possible values:
+          - started: When the job started
+          - took:    How long it took
+          
+          [default: started]
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --json
+          Print JSON: each job's state, ih, start and wall time (in milliseconds) and run record
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

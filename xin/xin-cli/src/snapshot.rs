@@ -1,4 +1,4 @@
-//! `xin snapshot list|show|failed|diff|link|clone|bookmark` and `xin job history` (§4.7, D-38, D-55, D-72).
+//! `xin snapshot list|show|failed|times|diff|link|clone|bookmark` and `xin job history` (§4.7, D-38, D-55, D-72).
 
 use crate::err;
 use crate::error::{Context, Wrap};
@@ -14,7 +14,7 @@ use fs_err as fs;
 use xin_store::{HistoryEntry, Ih, Oh, Pass, Snap, Store, TypedId, Value};
 
 use crate::context::Ctx;
-use crate::format::{id_cell, id_width, utc};
+use crate::format::{duration, id_cell, id_width, utc};
 use crate::{Res, complete};
 
 pub(crate) type Jobs = BTreeMap<String, BTreeMap<String, Value>>;
@@ -57,6 +57,25 @@ pub(crate) enum SnapshotCmd {
         #[arg(add = ArgValueCompleter::new(complete::snapshots), default_value = "HEAD")]
         snapshot: String,
         /// Print JSON: the failed jobs' entries, as the snapshot records them.
+        #[arg(long)]
+        json: bool,
+    },
+    // D-183
+    /// When each job of a build was built and how long it took, also while it is still running.
+    ///
+    /// Default: the latest build (HEAD), finished or not. A line per job, the last one started at
+    /// the bottom. A cached job's line is about the run that made its result, in whichever build
+    /// that was. Jobs without a run on record (skipped, or their result came from elsewhere) have
+    /// no time; inputs that took no run are only counted. Piped, the table is tab-separated, with
+    /// the time taken in seconds.
+    Times {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), default_value = "HEAD")]
+        snapshot: String,
+        /// What to sort by; the latest or the slowest is at the bottom.
+        #[arg(long, value_enum, value_name = "BY", default_value_t = TimesSort::Started)]
+        sort: TimesSort,
+        /// Print JSON: each job's state, ih, start and wall time (in milliseconds) and run record.
         #[arg(long)]
         json: bool,
     },
@@ -116,6 +135,15 @@ pub(crate) enum SnapshotCmd {
     },
 }
 
+/// `xin snapshot times --sort`.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimesSort {
+    /// When the job started.
+    Started,
+    /// How long it took.
+    Took,
+}
+
 /// `xin snapshot …`.
 pub(crate) fn run(cx: &Ctx, cmd: SnapshotCmd) -> Res<ExitCode> {
     let s = cx.open()?;
@@ -136,6 +164,14 @@ pub(crate) fn run(cx: &Ctx, cmd: SnapshotCmd) -> Res<ExitCode> {
         SnapshotCmd::Failed { snapshot, json } => {
             let snap = resolve_snap(&s, &snapshot)?;
             failed(&s, &snap, json)?;
+        }
+        SnapshotCmd::Times {
+            snapshot,
+            sort,
+            json,
+        } => {
+            let snap = resolve_snap(&s, &snapshot)?;
+            times(&s, &snap, sort, json)?;
         }
         SnapshotCmd::Clone { snapshot, dir } => {
             let snap = resolve_snap(&s, &snapshot)?;
@@ -848,10 +884,10 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
 /// result broke a rule (an ephemeral job that gave other outputs).
 const FAILED: [&str; 2] = ["failed", "differs"];
 
-/// `xin snapshot failed` (D-170): the failed jobs of `snap`, from its result, or from its
-/// journal while it has none.
-fn failed(store: &Store, snap: &Snap, json: bool) -> Res<()> {
-    let (finished, jobs): (bool, Vec<(String, Value)>) = match store.snapshot_result(snap).pass()? {
+/// The jobs of `snap` and whether it is finished: from its result, or from its journal while
+/// it has none (D-170).
+fn settled(store: &Store, snap: &Snap) -> Res<(bool, Vec<(String, Value)>)> {
+    Ok(match store.snapshot_result(snap).pass()? {
         Some(r) => {
             let jobs = obj(&r)
                 .and_then(|m| m.get("jobs"))
@@ -867,7 +903,187 @@ fn failed(store: &Store, snap: &Snap, json: bool) -> Res<()> {
                 .pass()?
                 .unwrap_or_default(),
         ),
+    })
+}
+
+/// The line above a report on a build: on a terminal it goes with the report; piped, the
+/// report alone is on stdout.
+fn build_header(store: &Store, snap: &Snap, how: &str) -> Res<()> {
+    let marks = markers(store, snap, store.head().pass()?)?.replacen("  ", " ", 1);
+    let build = format!("build {}", snap8(snap));
+    match tty() {
+        true => println!("{}{marks}: {how}", style::header(&build)),
+        false => eprintln!("{build}{marks}: {how}"),
+    }
+    Ok(())
+}
+
+/// The states of a job that ran in the build itself.
+const RAN: [&str; 3] = ["built", "failed", "differs"];
+
+/// The run behind a job's entry in `snap` (D-183): the one the entry names, else the last one
+/// started for `snap`, else, for a job with a result, the last successful one from before
+/// `until` (the build's end): what a cached job's result was made by. Copies between stores and
+/// `xin check`'s runs made no result.
+fn run_behind(
+    store: &Store,
+    snap: &Snap,
+    job: &BTreeMap<String, Value>,
+    until: i64,
+) -> Res<Option<crate::log::Run>> {
+    let Some(ih) = parse_id::<Ih>(s(job, "ih")) else {
+        return Ok(None);
     };
+    let mut runs = crate::log::runs_of(store, &[ih])?;
+    let named = s(job, "record");
+    let of_snap = snap.to_string();
+    let at = runs
+        .iter()
+        .rposition(|r| !named.is_empty() && r.rel == named)
+        .or_else(|| {
+            runs.retain(|r| r.str("kind") != "copy" && r.str("check").is_empty());
+            runs.iter().rposition(|r| r.str("snapshot") == of_snap)
+        })
+        .or_else(|| {
+            job.contains_key("outputs")
+                .then(|| {
+                    runs.iter()
+                        .rposition(|r| r.str("status") == "ok" && r.int("start_ms") <= until)
+                })
+                .flatten()
+        });
+    Ok(at.map(|i| runs.swap_remove(i)))
+}
+
+/// Milliseconds as text: `4m05s`.
+fn took(ms: i64) -> String {
+    duration(std::time::Duration::from_millis(ms.max(0) as u64))
+}
+
+/// A run's wall time in a [`table`]: piped, seconds as a plain number.
+fn took_cell(ms: i64) -> String {
+    match tty() {
+        true => took(ms),
+        false => format!("{:.3}", ms as f64 / 1000.0),
+    }
+}
+
+/// `xin snapshot times` (D-183): when each job of `snap` ran and how long it took.
+fn times(store: &Store, snap: &Snap, sort: TimesSort, json: bool) -> Res<()> {
+    let (finished, jobs) = settled(store, snap)?;
+    let v = store.snapshot(snap).pass()?;
+    let ms = |k: &str| match obj(&v).and_then(|m| m.get(k)) {
+        Some(Value::Int(i)) => Some(*i),
+        _ => None,
+    };
+    let end = ms("end_ms");
+    struct Row<'a> {
+        id: &'a str,
+        state: &'a str,
+        ih: &'a str,
+        /// Start, wall time (ms) and record.
+        run: Option<(i64, i64, String)>,
+    }
+    let mut rows = Vec::new();
+    let mut inputs = 0;
+    for (id, e) in &jobs {
+        let Some(m) = obj(e) else { continue };
+        let run = run_behind(store, snap, m, end.unwrap_or(i64::MAX))?
+            .map(|r| (r.int("start_ms"), r.int("wall_ms"), r.rel));
+        let state = s(m, "state");
+        if run.is_none() && (LEAVES.contains(&state) || state == "written") {
+            inputs += 1;
+            continue;
+        }
+        rows.push(Row {
+            id,
+            state,
+            ih: s(m, "ih"),
+            run,
+        });
+    }
+    // Those without a time first: the last lines are next to the prompt.
+    rows.sort_by_key(|r| {
+        let key = r.run.as_ref().map(|(start, wall, _)| match sort {
+            TimesSort::Started => (*start, *wall),
+            TimesSort::Took => (*wall, *start),
+        });
+        (key, r.id)
+    });
+    if json {
+        let int = |i: Option<i64>| i.map_or(Value::Null, Value::Int);
+        let text = |t: &str| match t {
+            "" => Value::Null,
+            t => Value::str(t),
+        };
+        let v = Value::object([
+            ("snapshot", Value::id(*snap)),
+            ("finished", Value::Bool(finished)),
+            ("start_ms", int(ms("time_ms"))),
+            ("end_ms", int(end)),
+            (
+                "jobs",
+                Value::object(rows.iter().map(|r| {
+                    let run = r.run.as_ref();
+                    let e = Value::object([
+                        ("state", Value::str(r.state)),
+                        ("ih", text(r.ih)),
+                        ("start_ms", int(run.map(|r| r.0))),
+                        ("wall_ms", int(run.map(|r| r.1))),
+                        ("record", text(run.map_or("", |r| &r.2))),
+                    ]);
+                    (r.id.to_owned(), e)
+                })),
+            ),
+        ]);
+        std::io::Write::write_all(&mut std::io::stdout().lock(), &v.pretty()).pass()?;
+        return Ok(());
+    }
+    let ran: Vec<i64> = rows
+        .iter()
+        .filter(|r| RAN.contains(&r.state))
+        .filter_map(|r| Some(r.run.as_ref()?.1))
+        .collect();
+    let mut how = match (finished, ms("time_ms"), end) {
+        (true, Some(a), Some(b)) => format!("finished in {}", took(b - a)),
+        (true, ..) => "finished".to_owned(),
+        (false, ..) => format!(
+            "no result yet (still running, or xin was killed), {} node(s) settled so far",
+            jobs.len()
+        ),
+    };
+    how += &format!(": {} job(s) ran", ran.len());
+    if !ran.is_empty() {
+        how += &format!(", {} in all", took(ran.iter().sum()));
+    }
+    if inputs > 0 {
+        how += &format!(" ({inputs} input(s) not shown)");
+    }
+    build_header(store, snap, &how)?;
+    let cells: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| {
+            let (start, wall) = match &r.run {
+                Some((start, wall, _)) => (utc(*start), took_cell(*wall)),
+                None => Default::default(),
+            };
+            vec![
+                start,
+                wall,
+                r.state.to_owned(),
+                r.id.to_owned(),
+                short(r.ih),
+            ]
+        })
+        .collect();
+    table(&["STARTED (UTC)", "TOOK", "STATE", "JOB", "IH"], &cells);
+    Ok(())
+}
+
+/// `xin snapshot failed` (D-170): the failed jobs of `snap`, from its result, or from its
+/// journal while it has none.
+fn failed(store: &Store, snap: &Snap, json: bool) -> Res<()> {
+    let (finished, jobs) = settled(store, snap)?;
     let state = |e: &Value| obj(e).map_or("", |m| s(m, "state")).to_owned();
     let count = |st: &str| jobs.iter().filter(|(_, e)| state(e) == st).count();
     let (skipped, blocked) = (count("skipped"), count("blocked"));
@@ -912,13 +1128,7 @@ fn failed(store: &Store, snap: &Snap, json: bool) -> Res<()> {
             jobs.len()
         ),
     };
-    let marks = markers(store, snap, store.head().pass()?)?.replacen("  ", " ", 1);
-    let build = format!("build {}", snap8(snap));
-    // On a terminal, the header goes with the jobs; piped, the jobs alone are on stdout.
-    match tty() {
-        true => println!("{}{marks}: {how}", style::header(&build)),
-        false => eprintln!("{build}{marks}: {how}"),
-    }
+    build_header(store, snap, &how)?;
     // Each failed job as the build said it (D-174).
     for (id, e) in &bad {
         let m = obj(e);
@@ -1324,7 +1534,11 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             let mut row_times = Vec::new();
             let mut prev: BTreeMap<String, String> = BTreeMap::new();
             for e in entries.iter().rev() {
-                let (_, jobs) = jobs(store, &e.snap)?;
+                let (m, jobs) = jobs(store, &e.snap)?;
+                let end = match m.get("end_ms") {
+                    Some(Value::Int(i)) => *i,
+                    _ => i64::MAX,
+                };
                 for (id, j) in &jobs {
                     if !(if many { glob.is_match(id) } else { id == job }) {
                         continue;
@@ -1350,8 +1564,11 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                     if many {
                         row.push(id.clone());
                     }
+                    let took = run_behind(store, &e.snap, j, end)?
+                        .map_or_else(String::new, |r| took_cell(r.int("wall_ms")));
                     row.extend([
                         s(j, "state").to_owned(),
+                        took,
                         if changed { "*" } else { "" }.to_owned(),
                         short(s(j, "ih")),
                         result,
@@ -1376,11 +1593,13 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             if many {
                 header.push("JOB");
             }
-            header.extend(["STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"]);
+            header.extend(["STATE", "TOOK", "CHANGED", "IH", "OUTPUTS", "NOTE"]);
             let notes = prune_notes(store, &all, before_ms, &row_times)?;
             table_with(&header, &rows, usize::MAX, None, &notes);
             if tty() {
-                println!("(CHANGED * = outputs differ from the row above)");
+                println!(
+                    "(TOOK of a cached job = the run that made its result; CHANGED * = outputs differ from the row above)"
+                );
             }
         }
     }

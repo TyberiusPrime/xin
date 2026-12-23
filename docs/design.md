@@ -5424,3 +5424,19 @@ bare `o/<sh>/<hex>`: its path held everywhere, but tools that go by the suffix (
   too. Under another name on a remote only, it is downloaded from its URL.
 - **Costs:** jobs that get a fetched file run once more. A mirror put first whose file is called
   otherwise renames the file; `name=` keeps it.
+
+**D-183. `xin snapshot times`: when each job of a build ran and how long it took** (implemented:
+`times`, `run_behind` in `xin-cli/src/snapshot.rs`; the test `the_times_of_a_builds_jobs`; refines
+D-170). The build's lines say it once and scroll away; `xin job log --list` says it per job.
+- **From the execution records**, not the snapshot: its entries have a wall time only for jobs that
+  ran, and no start. So nothing new is stored, and builds from before have their times too.
+- **A cached job shows the run that made its result** (its last successful run from before the
+  build's end), so every job has a time, whichever build made it; STATE tells the two apart. Runs of
+  `xin check` and copies between stores made no result and don't count.
+- **Jobs without a run** (skipped, blocked, a result from a remote) have empty cells; inputs without
+  one are only counted. While a build runs: the jobs settled so far, from its journal.
+- **The last one started is at the bottom**, next to the prompt; `--sort took`: the slowest. Piped:
+  tab-separated, with seconds as a plain number. `--json` has milliseconds and the run's record.
+- **`xin job history` has a TOOK column** by the same rule: the wall time of the run behind each row.
+- **Not: the build's whole output again.** The times and `xin snapshot failed` say what one looks
+  for in it, and each job's own log is kept (`xin job log`).

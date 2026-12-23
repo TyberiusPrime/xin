@@ -581,3 +581,102 @@ fn the_failed_jobs_of_a_build_finished_or_running() {
         "{out}"
     );
 }
+
+/// `xin snapshot times` (D-183): when each job ran and how long it took; a cached job's is the
+/// run that made it, and a build still running has those settled so far.
+#[test]
+fn the_times_of_a_builds_jobs() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // The table's rows: job id → its cells.
+    let times = |args: &[&str]| -> (Vec<Vec<String>>, String) {
+        let o = xin(dir, &[&["snapshot", "times"], args].concat());
+        assert!(o.status.success(), "{}", text(&o));
+        let rows = String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.split('\t').map(str::to_owned).collect())
+            .collect();
+        (rows, String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let row = |rows: &[Vec<String>], id: &str| -> Vec<String> {
+        rows.iter()
+            .find(|r| r[3] == id)
+            .unwrap_or_else(|| panic!("no {id}: {rows:?}"))
+            .clone()
+    };
+    let slow = ("slow", "r1", "sleep 1; cat $in_r > f");
+    project(
+        dir,
+        &[
+            slow,
+            ("next", "slow", "cat $in_r/f > f"),
+            ("bad", "next", "exit 3"),
+            ("after", "bad", "cat $in_r > f"),
+        ],
+    );
+    assert!(!xin(dir, &["build"]).status.success());
+    let (first, err) = times(&[]);
+    assert_eq!(first[0], ["STARTED (UTC)", "TOOK", "STATE", "JOB", "IH"]);
+    let ids: Vec<&str> = first[1..].iter().map(|r| r[3].as_str()).collect();
+    assert_eq!(ids, ["after", "slow", "next", "bad"], "{first:?}");
+    let r = row(&first, "slow");
+    assert!(
+        r[1].parse::<f64>().unwrap() >= 1.0 && r[2] == "built",
+        "{r:?}"
+    );
+    let r = row(&first, "after");
+    assert!(
+        r[0].is_empty() && r[1].is_empty() && r[2] == "skipped",
+        "{r:?}"
+    );
+    assert_eq!(row(&first, "bad")[2], "failed");
+    assert!(
+        err.contains("[HEAD]: finished in ") && err.contains(": 3 job(s) ran, "),
+        "{err}"
+    );
+    let (by, _) = times(&["--sort", "took"]);
+    assert_eq!(by.last().unwrap()[3], "slow", "{by:?}");
+
+    // Cached: the run that made it, also in a build that is still running.
+    project(dir, &[slow, ("long", "slow", "sleep 30; cat $in_r/f > f")]);
+    let mut child = Command::new(XIN)
+        .args(["--no-status", "build"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let (rows, err) = loop {
+        let (rows, err) = times(&[]);
+        if err.contains("no result yet") && rows.iter().any(|r| r[3] == "slow") {
+            break (rows, err);
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{rows:?} {err}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (now, then) = (row(&rows, "slow"), row(&first, "slow"));
+    assert_eq!(now[2], "cached");
+    assert_eq!(now[..2], then[..2]);
+    assert!(err.contains(": 0 job(s) ran"), "{err}");
+    // The job's history has the wall time too.
+    let o = xin(dir, &["job", "history", "slow"]);
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let lines: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(lines[0][3..5], ["STATE", "TOOK"], "{out}");
+    assert_eq!(lines[1][3..5], ["built", then[1].as_str()], "{out}");
+    let o = xin(dir, &["snapshot", "times", "HEAD~1", "--json"]);
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        out.contains("\"finished\": true")
+            && out.contains("\"slow\": {")
+            && out.contains("\"wall_ms\": "),
+        "{out}"
+    );
+}

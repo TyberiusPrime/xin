@@ -136,8 +136,9 @@ pub(crate) enum JobCmd {
         )]
         snap: Option<String>,
     },
-    /// A job's states and outputs over the snapshots.
+    /// A job's states, wall times and outputs over the snapshots.
     ///
+    /// The time of a cached job is that of the run that made its result. Piped, it is in seconds.
     /// With a glob (quoted: `'align/*'`), every matching job's.
     History {
         /// A job id, a glob, a path into the store (in `results/` or any other result view) or
