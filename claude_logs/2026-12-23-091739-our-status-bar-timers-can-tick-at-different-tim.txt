@@ -1,0 +1,234 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ our status bar timers can 'tick' at different times - worst case they drift   
+  to be half a second apart, and that looks very weird, even though of course   
+  it's technically correct. I think we should only update those once a second,  
+  so they change in unison.                                                     
+
+  Searched for 1 pattern, read 1 file, listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../../../CLAUDE.md
+
+● The status line's timers start at different times and roll over out of step.
+  I'm switching the line to one shared clock that counts whole seconds from the
+  build's start, so every timer updates together. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the change.
+
+● Bash(python3 - <<'EOF'
+      p='statusbar.rs'…)
+  ⎿  mod tests {
+         use super::*;
+         use xin_graph::Task;
+     … +73 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +33 -8
+      21 
+      22  use crate::style;
+      23 
+      24 -/// How often the line is redrawn while something runs (the clo
+         -cks move)…                                                     
+      25 -const BUSY: Duration = Duration::from_millis(200);             
+      26 -/// …and while nothing does (the CPU and memory figures still c
+         -hange).                                                        
+      24 +/// How often the line is redrawn: the clocks move once a secon
+         +d (see [`State::tick`]), the CPU                               
+      25 +/// and memory figures change too.                             
+      26  const IDLE: Duration = Duration::from_secs(1);
+      27  /// Seconds the times and the usage each show when they take tu
+          rns (D-136).
+      28  const TURN: u64 = 3;
+     ...
+      49      changes: u64,
+      50  }
+      51 
+      52 +impl State {                                                   
+      53 +    /// The "now" the line's clocks count to: it moves in whole
+         + seconds from the start of the                                 
+      54 +    /// current version, so all clocks change together, not eac
+         +h when its own second is up                                    
+      55 +    /// (up to a second apart). A clock started after it shows 
+         +0:00.                                                          
+      56 +    fn tick(&self) -> Instant {                                
+      57 +        let now = Instant::now();                              
+      58 +        match self.since {                                     
+      59 +            Some(s) => s + Duration::from_secs(now.saturating_d
+         +uration_since(s).as_secs()),                                   
+      60 +            None => now,                                       
+      61 +        }                                                      
+      62 +    }                                                          
+      63 +                                                               
+      64 +    /// How long until [`Self::tick`] moves on.                
+      65 +    fn until_tick(&self) -> Duration {                         
+      66 +        let now = Instant::now();                              
+      67 +        (self.tick() + Duration::from_secs(1)).saturating_durat
+         +ion_since(now)                                                 
+      68 +    }                                                          
+      69 +}                                                              
+      70 +                                                               
+      71  /// What is known about the build now; cheap to clone, shared b
+          etween threads.
+      72  #[derive(Clone, Default)]
+      73  pub struct Status {
+     ...
+      358              // Times: so far and the running tasks' ages; or h
+           ow long it took, and when.
+      359              if running {
+      360                  if let Some(s) = st.since {
+      343 -                    let mut t = clock(s.elapsed());           
+     … +31 lines (ctrl+o to expand)
+
+● The test takes its job times from a separate Instant::now(), so the 62-second
+  job shows 1:01 against the new whole-second clock. I'm switching the test to
+  start its jobs from the build's own start time. · summary
+
+● Bash(python3 - <<'EOF'
+      p='statusbar.rs'…)
+  ⎿      Checking xin-graph v0.1.0 (/project/xin/xin/xin-graph)
+         Checking xin-cli v0.1.0 (/project/xin/xin/xin-cli)
+         Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.76
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +3 -6
+      363                      let mut t = age(s);
+      364                      match (l.jobs.last(), l.jobs.first()) {
+      365                          (Some(newest), Some(oldest)) if l.jobs
+           .len() > 1 => {
+      366 -                            t += &format!(                    
+      367 -                                " · {}–{}",                   
+      368 -                                age(newest.started),          
+      369 -                                age(oldest.started)           
+      370 -                            );                                
+      366 +                            t += &format!(" · {}–{}", age(newe
+          +st.started), age(oldest.started));                            
+      367                          }
+      368                          (Some(only), _) => t += &format!(" · {
+           }", age(only.started)),
+      369                          _ => {}
+     ...
+      738          assert_eq!(line(&s, None), "running xinfile.py");
+      739          s.phase(None);
+      740          s.version_started();
+      745 -        let now = Instant::now();                             
+      741 +        // The clocks count in whole seconds from the version'
+          +s start (`State::tick`).                                      
+      742 +        let now = s.read(|st| st.since).unwrap();             
+      743          let jobs = vec![
+      744              Task {
+      745                  id: "a/slow".to_owned(),
+
+● Clippy is clean and the tests pass. Next I'll add this to D-136's Times bullet
+  in the design doc:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  ---
+     title: The status line
+     weight: 10
+     … +31 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +3 -1
+      4101       anew with each version), then the age of the newest and
+            of the oldest running task,
+      4102       `0:03–1:58`, or one time with one task, none with none.
+            Tasks are what `▸` and `↓`'s
+      4103       fetches and netbuilds count; a lookup or download isn't
+            one. A job carried over from an
+      4104 -     earlier version can be older than the total; that is rig
+           -ht.                                                          
+      4104 +     earlier version can be older than the total; that is rig
+           +ht. All times count to the same                              
+      4105 +     "now", which moves in whole seconds from the version's s
+           +tart, so they change together:                               
+      4106 +     each counting its own seconds, they turned over up to a 
+           +second apart, which looked wrong.                            
+      4107    5. **CPU and memory**, as D-107; only while something runs
+            (`↯` included).
+      4108  - **Marks, not words**: words looked as if they explained the
+            mselves; a mark says there is a
+      4109    legend. Each is one column wide (no emoji-style glyphs, whi
+            ch terminals draw two wide).
+
+● Two descriptions still say the line is "redrawn a few times a second", which
+  is no longer true. I'll update them:
+
+● Bash(sed -i 's/^It is redrawn a few times a second, and everything else
+      scrolls above it:/It is redrawn when something changes and once a second
+      (all its times move…)
+  ⎿  //! watcher does, `x`), where the nodes ended up, what they are doing
+     (running, on the network,
+     //! queued, waiting for inputs), the times, the CPUs and memory our sc
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/ui/status-line.md +2 -1
+       6  # The status line
+       7 
+       8  While `xin build`, `xin watch` or `xin check` runs on a termina
+          l, the bottom row says what is happening.
+       9 -It is redrawn a few times a second, and everything else scrolls
+         - above it:                                                     
+       9 +It is redrawn when something changes and once a second (all its
+         + times move together), and                                     
+      10 +everything else scrolls above it:                              
+      11 
+      12  ```text
+      13  ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ∘22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem
+           3.1 GiB
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-cli/src/statusbar.rs'…)
+  ⎿  0
+       jj config set --user user.name "Some One"
+       jj config set --user user.email "someone@example.com"
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +2 -2
+      1  //! The status line of `xin build`, `xin watch` and `xin check` 
+         on a terminal (D-107, D-135,
+      2  //! D-136): one row at the bottom that says what is going on now
+         , in groups: messages (what the
+      3  //! watcher does, `x`), where the nodes ended up, what they are 
+         doing (running, on the network,
+      4 -//! queued, waiting for inputs), the times, the CPUs and memory 
+        -our scope uses. Redrawn a few                                   
+      5 -//! times a second, while everything else scrolls above it.     
+      4 +//! queued, waiting for inputs), the times, the CPUs and memory 
+        +our scope uses. Redrawn on                                      
+      5 +//! every change and once a second, while everything else scroll
+        +s above it.                                                     
+      6  //!
+      7  //! [`Status`] is what is known, shared by the evaluating thread
+         , the watcher's thread and the
+      8  //! drawing thread; it exists without a terminal too (the watche
+         r asks it whether jobs run).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The timers in the status line now change together, once a second. It's
+  committed with jj.
+
+  What changed (xin-cli/src/statusbar.rs): every timer in the line used to count
+  from its own start time, so each turned over at a different moment. Now they
+  all count to one shared "now" that moves forward in whole seconds from when
+  the current version started. The total time and the newest and oldest job ages
+  all change in the same redraw. A job that started since the last tick shows
+  0:00.
+
+  Redraws: while something runs, the line used to redraw every 200 ms. Now it
+  redraws just after each tick, and still right away whenever the status itself
+  changes. When nothing runs it stays at once a second.
+
+  Also updated:
+  - The says_what_runs test, so its job start times are counted from the
+    version's start.
+  - The D-136 Times bullet in docs/design.md.
+  - docs/content/reference/ui/status-line.md and the module comment, which both
+    said "redrawn a few times a second".
+
+  cargo fmt is done, clippy has zero warnings, and the xin-cli tests pass (121
+  passed, 1 skipped). I only ran the xin-cli tests, not the whole workspace,
+  because the change touches only that crate.
+
+✻ Worked for 1m 14s · done 9:14 AM
+
+※ recap: The status line's timers now all change together, once a second. The change is committed, clippy is clean and the xin-cli tests pass. Next, you could watch a real `xin build` on a terminal to check it looks right. (turn off recaps in /config)

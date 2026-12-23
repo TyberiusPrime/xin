@@ -4101,7 +4101,9 @@ whether one runs for very long.
      anew with each version), then the age of the newest and of the oldest running task,
      `0:03–1:58`, or one time with one task, none with none. Tasks are what `▸` and `↓`'s
      fetches and netbuilds count; a lookup or download isn't one. A job carried over from an
-     earlier version can be older than the total; that is right.
+     earlier version can be older than the total; that is right. All times count to the same
+     "now", which moves in whole seconds from the version's start, so they change together:
+     each counting its own seconds, they turned over up to a second apart, which looked wrong.
   5. **CPU and memory**, as D-107; only while something runs (`↯` included).
 - **Marks, not words**: words looked as if they explained themselves; a mark says there is a
   legend. Each is one column wide (no emoji-style glyphs, which terminals draw two wide).

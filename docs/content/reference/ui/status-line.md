@@ -6,7 +6,8 @@ weight: 10
 # The status line
 
 While `xin build`, `xin watch` or `xin check` runs on a terminal, the bottom row says what is happening.
-It is redrawn a few times a second, and everything else scrolls above it:
+It is redrawn when something changes and once a second (all its times move together), and
+everything else scrolls above it:
 
 ```text
 ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ∘22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB

@@ -1,8 +1,8 @@
 //! The status line of `xin build`, `xin watch` and `xin check` on a terminal (D-107, D-135,
 //! D-136): one row at the bottom that says what is going on now, in groups: messages (what the
 //! watcher does, `x`), where the nodes ended up, what they are doing (running, on the network,
-//! queued, waiting for inputs), the times, the CPUs and memory our scope uses. Redrawn a few
-//! times a second, while everything else scrolls above it.
+//! queued, waiting for inputs), the times, the CPUs and memory our scope uses. Redrawn on
+//! every change and once a second, while everything else scrolls above it.
 //!
 //! [`Status`] is what is known, shared by the evaluating thread, the watcher's thread and the
 //! drawing thread; it exists without a terminal too (the watcher asks it whether jobs run).
@@ -21,9 +21,8 @@ use xin_graph::Load;
 
 use crate::style;
 
-/// How often the line is redrawn while something runs (the clocks move)…
-const BUSY: Duration = Duration::from_millis(200);
-/// …and while nothing does (the CPU and memory figures still change).
+/// How often the line is redrawn: the clocks move once a second (see [`State::tick`]), the CPU
+/// and memory figures change too.
 const IDLE: Duration = Duration::from_secs(1);
 /// Seconds the times and the usage each show when they take turns (D-136).
 const TURN: u64 = 3;
@@ -48,6 +47,25 @@ struct State {
     skipped: usize,
     /// Bumped on every change: the drawing thread redraws at once.
     changes: u64,
+}
+
+impl State {
+    /// The "now" the line's clocks count to: it moves in whole seconds from the start of the
+    /// current version, so all clocks change together, not each when its own second is up
+    /// (up to a second apart). A clock started after it shows 0:00.
+    fn tick(&self) -> Instant {
+        let now = Instant::now();
+        match self.since {
+            Some(s) => s + Duration::from_secs(now.saturating_duration_since(s).as_secs()),
+            None => now,
+        }
+    }
+
+    /// How long until [`Self::tick`] moves on.
+    fn until_tick(&self) -> Duration {
+        let now = Instant::now();
+        (self.tick() + Duration::from_secs(1)).saturating_duration_since(now)
+    }
 }
 
 /// What is known about the build now; cheap to clone, shared between threads.
@@ -340,16 +358,14 @@ impl Status {
             // Times: so far and the running tasks' ages; or how long it took, and when.
             if running {
                 if let Some(s) = st.since {
-                    let mut t = clock(s.elapsed());
+                    let now = st.tick();
+                    let age = |t: Instant| clock(now.saturating_duration_since(t));
+                    let mut t = age(s);
                     match (l.jobs.last(), l.jobs.first()) {
                         (Some(newest), Some(oldest)) if l.jobs.len() > 1 => {
-                            t += &format!(
-                                " · {}–{}",
-                                clock(newest.started.elapsed()),
-                                clock(oldest.started.elapsed())
-                            );
+                            t += &format!(" · {}–{}", age(newest.started), age(oldest.started));
                         }
-                        (Some(only), _) => t += &format!(" · {}", clock(only.started.elapsed())),
+                        (Some(only), _) => t += &format!(" · {}", age(only.started)),
                         _ => {}
                     }
                     line.times.push((t, None));
@@ -632,7 +648,12 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         let (m, cv) = &*status.inner;
         let st = m.lock().unwrap_or_else(|e| e.into_inner());
         let active = st.phase.is_some() || st.load.as_ref().is_some_and(busy);
-        let wait = if active { BUSY } else { IDLE };
+        // While running, redraw just after the clocks move on.
+        let wait = if active {
+            st.until_tick() + Duration::from_millis(10)
+        } else {
+            IDLE
+        };
         let changes = st.changes;
         let st = if changes == seen {
             cv.wait_timeout(st, wait)
@@ -717,7 +738,8 @@ mod tests {
         assert_eq!(line(&s, None), "running xinfile.py");
         s.phase(None);
         s.version_started();
-        let now = Instant::now();
+        // The clocks count in whole seconds from the version's start (`State::tick`).
+        let now = s.read(|st| st.since).unwrap();
         let jobs = vec![
             Task {
                 id: "a/slow".to_owned(),
