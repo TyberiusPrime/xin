@@ -1,4 +1,4 @@
 import xin
 
-xin.store("lab", "/data/xin/lab", default=True)
-xin.store("scratch", "/scratch/xin", default=True)
+xin.project.store("lab", "/data/xin/lab", default=True)
+xin.project.store("scratch", "/scratch/xin", default=True)

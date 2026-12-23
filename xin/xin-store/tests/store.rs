@@ -1323,7 +1323,7 @@ fn opening_declared_stores() {
     );
     // Missing: says what to do.
     let gone = open_attached(&project, &[decl("x", &tmp.path().join("nope"), None)]).unwrap_err();
-    snap!(gone.to_string(), @r#"store "x" is not at [tmp]/nope: nothing is there (moved, or its disk not mounted?). If it moved, change its path in xin.store("x", …) in the program, then run `xin store attach`"#);
+    snap!(gone.to_string(), @r#"store "x" is not at [tmp]/nope: nothing is there (moved, or its disk not mounted?). If it moved, change its path in xin.project.store("x", …) in the program, then run `xin store attach`"#);
     // Given as `<project>/../x`: said as the path it means.
     let up = tmp.path().join("p/../nope");
     let gone = open_attached(&project, &[decl("x", &up, None)]).unwrap_err();

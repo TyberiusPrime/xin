@@ -32,7 +32,7 @@ def qc(reads: Node) -> Node:
 ```
 
 The library pins its own nixpkgs and binds its own base: it works the same in every project.
-A project that wants one nixpkgs for everything says `xin.follow("nixpkgs", …)`.
+A project that wants one nixpkgs for everything says `xin.project.follow("nixpkgs", …)`.
 
 ## Use it more than once
 

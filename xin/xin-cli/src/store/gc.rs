@@ -40,7 +40,7 @@ pub(crate) struct GcArgs {
     #[arg(short, long)]
     yes: bool,
     /// The retention window of --trim and --prune: how many earlier days with changes keep
-    /// their earliest and median build (default: the program's `xin.retention`, else 30).
+    /// their earliest and median build (default: the program's `xin.project.retention`, else 30).
     #[arg(long, requires = "window", conflicts_with = "before")]
     days: Option<usize>,
     /// Instead of the retention window: the snapshots made before this UTC date or time
@@ -274,7 +274,7 @@ pub(super) fn sweep(s: &Store, dry_run: bool) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The program's `xin.retention` (D-116), from HEAD's graph; `None`: not declared (or no
+/// The program's `xin.project.retention` (D-116), from HEAD's graph; `None`: not declared (or no
 /// HEAD, or a graph this xin can't read).
 pub(super) fn declared_retention(s: &Store) -> Option<xin_graph::format::RetentionDecl> {
     let head = s.head().ok()??;

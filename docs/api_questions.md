@@ -526,7 +526,7 @@ Format per entry:
       return sh.build("count", script=t"wc -l < {reads} > n")
 
   # main.py: every flake named "nixpkgs", the libraries' too, uses this one
-  xin.follow("nixpkgs", "github:NixOS/nixpkgs/<project rev>")
+  xin.project.follow("nixpkgs", "github:NixOS/nixpkgs/<project rev>")
   ```
   - Duplication comes from revisions, not bases: bases from one revision share all their
     packages (a `buildEnv` is just links), and identical base recipes are one node.
@@ -956,7 +956,7 @@ Format per entry:
 
 ## Two store names for the same path
 
-- **Q:** What happens with `xin.store("shared", pathXY)` and `xin.store("other_shared", pathXY)`,
+- **Q:** What happens with `xin.project.store("shared", pathXY)` and `xin.project.store("other_shared", pathXY)`,
   the same path under two names?
 - **A (current behaviour, since D-130):** One store under two names. The graph parser makes the
   second name an alias of the first (same path, compared by components); jobs naming
@@ -968,7 +968,7 @@ Format per entry:
     the message says to declare both with the same path.
   - That check compares the stores' ids: an attached store that is the project store itself is
     refused too (`store "shared" is the project store itself`); for that,
-    `xin.store("shared", local=True)` (D-129).
+    `xin.project.store("shared", local=True)` (D-129).
 - **Refs:** D-42, D-129, D-130; `xin-graph/src/format.rs` (`parse_stores`, `parse_store_name`),
   `xin-store/src/shared.rs` (`open_attached`), `xin-py/py/xin/_core.py` (`declare_store`).
 
@@ -1110,11 +1110,11 @@ Format per entry:
   the script or Nix code adds the file name: `"$in_cfg/cfg.toml"`, `"${inputs.cfg}/cfg.toml"`.
 - **Refs:** D-85; `xin-py/py/xin/_core.py` (`literal_file`, `_one_file`, `_ref`).
 
-## What `xin.follow` reaches
+## What `xin.project.follow` reaches
 
-- **Q:** Does `xin.follow` only affect top-level definitions, or can I override individual
+- **Q:** Does `xin.project.follow` only affect top-level definitions, or can I override individual
   flakes?
-- **A:** It matches flakes by name, and names are global: `xin.follow("nixpkgs", url)` changes
+- **A:** It matches flakes by name, and names are global: `xin.project.follow("nixpkgs", url)` changes
   every `xin.flake("nixpkgs", …)`, the project's and every library's, wherever it was declared
   (also before the `follow`, as long as nothing was read from it yet). There is no way to make
   one library follow and another not; a library that must keep its own pin uses another name.

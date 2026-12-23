@@ -36,7 +36,7 @@ This is how a library's jobs are used more than once. Each argument is optional:
 - `base`: the base of the jobs of libraries that take the caller's
   (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain [`xin.build`](jobs.md#build) without a
   base stays an error;
-- `store`: where builds that don't name a store put their outputs ([`xin.store`](project.md#store)), ids unchanged:
+- `store`: where builds that don't name a store put their outputs ([`xin.project.store`](project.md#store)), ids unchanged:
   `with xin.under(store=lab): …`;
 - `export`: where the exports made inside go, a library's included: `False` nowhere,
   `"qc"` all into the export `qc`, or by name, `{"default": "qc", "plots": False}`. A

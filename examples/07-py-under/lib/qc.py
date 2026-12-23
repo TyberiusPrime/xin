@@ -1,6 +1,6 @@
 """A library that declares a subtree. It doesn't know which prefix it is used under, and it
 takes the caller's base: only `/bin/sh` comes from there. Its tools come from its own
-flake, which a project can make its own with `xin.follow("nixpkgs", …)`."""
+flake, which a project can make its own with `xin.project.follow("nixpkgs", …)`."""
 
 import xin
 from xin import Node

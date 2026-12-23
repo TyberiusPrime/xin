@@ -67,13 +67,13 @@ isn't asked for many at once. Fetches from other servers run meanwhile. A server
 more:
 
 ```python
-xin.configure_fetch("data.example.org", concurrent=3)
+xin.project.configure_fetch("data.example.org", concurrent=3)
 ```
 
 A server that still refuses one download right after another wants a pause between them:
 
 ```python
-xin.configure_fetch("data.example.org", delay="2s")
+xin.project.configure_fetch("data.example.org", delay="2s")
 ```
 
 Each download from it then starts two seconds after the last one ended.

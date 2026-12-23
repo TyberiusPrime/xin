@@ -101,16 +101,16 @@ What the declaring functions return.
 
 ## [Project settings](project.md)
 
-Stores, servers and rules for the whole project. They declare no job.
+`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.
 
 | | |
 |---|---|
-| [`xin.store`](project.md#store) | Another store of the project: for its results, and to put outputs in. |
-| [`xin.remote`](project.md#remote) | A xin server (`xin serve`) to take signed results from, asked after the stores. |
-| [`xin.follow`](project.md#follow) | Make every flake named `name`, the libraries' too, use `url`. |
-| [`xin.configure_fetch`](project.md#configure_fetch) | How downloads from one server are spaced: how many at once, how long between them. |
-| [`xin.retention`](project.md#retention) | Which builds the garbage collector keeps the results of. |
-| [`xin.editor`](project.md#editor) | Let editors see a node's Python packages in the files of a directory. |
+| [`xin.project.store`](project.md#store) | Another store of the project: for its results, and to put outputs in. |
+| [`xin.project.remote`](project.md#remote) | A xin server (`xin serve`) to take signed results from, asked after the stores. |
+| [`xin.project.follow`](project.md#follow) | Make every flake named `name`, the libraries' too, use `url`. |
+| [`xin.project.configure_fetch`](project.md#configure_fetch) | How downloads from one server are spaced: how many at once, how long between them. |
+| [`xin.project.retention`](project.md#retention) | Which builds the garbage collector keeps the results of. |
+| [`xin.project.editor`](project.md#editor) | Let editors see a node's Python packages in the files of a directory. |
 
 ## [Types](types.md)
 
@@ -131,10 +131,10 @@ For annotations in libraries; a program rarely names them.
 | [`xin.NixValue`](types.md#NixValue) | What a Nix expression's t-string takes as a value: data, or Nix code as a t-string. |
 | [`xin.Read`](types.md#Read) | A question to xin about a node's output ([`xin.read_text`](reads.md#read_text), [`xin.ls`](reads.md#ls), `node.version`, …), asked when it is made, so reads made before any is awaited are sent together. |
 | [`xin.Ref`](types.md#Ref) | What stands for a job's output: a node, one of its outputs, code from [`xin.use`](graph.md#use), or a job id. |
-| [`xin.Remote`](types.md#Remote) | A xin server, from [`xin.remote`](project.md#remote). |
+| [`xin.Remote`](types.md#Remote) | A xin server, from [`xin.project.remote`](project.md#remote). |
 | [`xin.Secret`](types.md#Secret) | A secret, by name, from [`xin.secret`](jobs.md#secret). |
 | [`xin.Selection`](types.md#Selection) | The nodes a `tree[...]` pattern matches. |
-| [`xin.Store`](types.md#Store) | One of the project's other stores, from [`xin.store`](project.md#store). |
+| [`xin.Store`](types.md#Store) | One of the project's other stores, from [`xin.project.store`](project.md#store). |
 | [`xin.Tree`](types.md#Tree) | All nodes, by job id, to change many at once: `xin.tree["align/*"].set(cpus=4)`. |
 
 ## Common parameters {#common}
@@ -187,3 +187,5 @@ def samtools() -> xin.Node:
 
 **Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
+
+**Project settings**, such as other stores and one nixpkgs for all, are in `xin.project`.

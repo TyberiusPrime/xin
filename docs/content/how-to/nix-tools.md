@@ -118,7 +118,7 @@ tools = xin.flake("labtools", "github:ourlab/tools/<commit>",
 
 `labtools`' packages are then built from your nixpkgs (and shared with yours), and so is
 every input of it that follows its nixpkgs. The value is a flake declared here (its url, also
-after `xin.follow`) or a url; an input of an input is `"utils/nixpkgs"`. The flake may not
+after `xin.project.follow`) or a url; an input of an input is `"utils/nixpkgs"`. The flake may not
 work with another revision of its input: that's the choice you make here.
 
 ## One nixpkgs for all libraries
@@ -127,7 +127,7 @@ A library pins its own nixpkgs (`xin.flake("nixpkgs", …)`). To make every flak
 use one revision, so their packages are shared, say so in the project:
 
 ```python
-xin.follow("nixpkgs", "github:NixOS/nixpkgs/<commit>")
+xin.project.follow("nixpkgs", "github:NixOS/nixpkgs/<commit>")
 ```
 
 This changes the `xin.flake("nixpkgs", …)` calls, the project's and every library's, and

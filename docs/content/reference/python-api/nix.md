@@ -35,7 +35,7 @@ py = xin.nix("/tools/py", flake=nixpkgs,
 Use the node as a job's `base`, in its `path=[...]`, or in a script (`{samtools}/bin/samtools`).
 `nixpkgs.pkg("samtools")` ([`Flake.pkg`](#Flake.pkg)) is shorter for a package.
 
-**From a flake**: `flake` is a named flake ([`xin.flake`](#flake), which the project can [`xin.follow`](project.md#follow)), or
+**From a flake**: `flake` is a named flake ([`xin.flake`](#flake), which the project can [`xin.project.follow`](project.md#follow)), or
 any flake reference (`github:NixOS/nixpkgs/<rev>`, `./tools/x`). `attr` picks a package, `expr`
 applies a function to the package set instead; without either, the flake's default package. The
 package set is the flake's own `legacyPackages.<system>` (or `packages.<system>`), so it is
@@ -90,14 +90,14 @@ base = nixpkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")
 unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
 ```
 
-`name` isn't a job id but the key [`xin.follow`](project.md#follow) matches: one word. A library pins its own flake
-and works on its own; the project can make every flake of a name one with [`xin.follow`](project.md#follow). One name
+`name` isn't a job id but the key [`xin.project.follow`](project.md#follow) matches: one word. A library pins its own flake
+and works on its own; the project can make every flake of a name one with [`xin.project.follow`](project.md#follow). One name
 with several pins (and no `follow`) is a warning. `url` is any flake reference; a branch is
 resolved on first use and kept in `xin.lock`.
 
 `override_inputs` replaces the flake's own inputs, those its `flake.lock` pins, as Nix's
 `--override-input` does: input path → a flake url, or a flake declared here (its url, after
-[`xin.follow`](project.md#follow)):
+[`xin.project.follow`](project.md#follow)):
 
 ```python
 labtools = xin.flake("labtools", "github:ourlab/tools/<rev>",
@@ -114,10 +114,10 @@ the flake with its inputs replaced (`f.inputs.nixpkgs` too).
 
 A named flake, from [`xin.flake`](#flake): its packages with [`Flake.pkg`](#Flake.pkg), [`Flake.expr`](#Flake.expr) and [`Flake.with_`](#Flake.with_).
 
-Or as `xin.nix(…, flake=)`. The project's [`xin.follow`](project.md#follow) replaces `url` for every flake of that
+Or as `xin.nix(…, flake=)`. The project's [`xin.project.follow`](project.md#follow) replaces `url` for every flake of that
 name.
 
-- `name: str`: The name [`xin.follow`](project.md#follow) matches.
+- `name: str`: The name [`xin.project.follow`](project.md#follow) matches.
 - `url: str`: The pin of whoever declared it (a library's own, unless the project follows).
 - `override_inputs: tuple[tuple[str, str | Flake], ...]`: The flake's own inputs replaced, by input path, sorted.
 
@@ -161,7 +161,7 @@ def Flake.source_node(id: str | None = None, *, export: Export = False) -> Node
 The flake's source tree, as Nix fetched it (its `outPath`), as a job: to export,
 read, or give to a job as input. At `/flakes/<flake name>` unless `id=` names it:
 `xin.flake("caveman", url).source_node(export=True)` is `/flakes/caveman`. It follows
-[`xin.follow`](project.md#follow) as the flake's packages do. The same as
+[`xin.project.follow`](project.md#follow) as the flake's packages do. The same as
 `xin.nix(id, flake=, expr="_: f.outPath")`.
 
 ### `Flake.export` {#Flake.export}
@@ -230,7 +230,7 @@ def Packages.with_(
 These packages, changed (this set stays as it is):
 - `under`: the prefix of default ids (`/unfree` → `/unfree/<attr>`), as [`xin.under`](graph.md#under)'s
   (relative: under the [`xin.under`](graph.md#under) where a package is declared). Only ids change:
-  [`xin.follow`](project.md#follow) still matches the flake's name;
+  [`xin.project.follow`](project.md#follow) still matches the flake's name;
 - `config`: nixpkgs' config, over this set's (`{"cudaSupport": True}`);
   `allow_unfree=True` is `config={"allowUnfree": True}`;
 - `overlays`: Nix code, `final: prev: { … }`, after this set's. A t-string's values become

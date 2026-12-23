@@ -5344,3 +5344,16 @@ say so.
   `memory=`, as one writes it.
 - **The docs call `memory`, `pids` and `timeout` limits,** not hints. They are as unhashed as before.
 - An execution record says `timeout_ms` (was `walltime_ms`; nothing reads it).
+
+**D-178. `xin.project` holds what configures the project; `xin` what declares jobs** (implemented:
+`py/xin/project.py`, `PUBLIC` in `_stubs.py`, `write_stubs` in `xin-py/src/lib.rs`; the test
+`project_settings_are_in_a_module_of_their_own`). `xin` had 61 public names on one level.
+- **The rule:** what declares no job and decides something for the whole project is in
+  `xin.project`: `store`, `remote`, `follow`, `configure_fetch`, `retention`, `editor`. `flake`
+  stays in `xin`: a library pins its own.
+- **Not on a builder.** `Builder` has the functions of `xin` (`sh.ingest`), so that a library can
+  use the builder alone; `sh.retention` was there only because everything was.
+- **No aliases** (as in D-70): `xin.store` is an error that says where it is. Decisions before this
+  one use the old names.
+- **A stub per public module.** Their names come from the child, which runs the program, so the
+  parent takes only `<identifier>.pyi`.

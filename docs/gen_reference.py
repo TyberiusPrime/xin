@@ -98,12 +98,18 @@ def cli(xin: str) -> str:
 
 @dataclass(frozen=True)
 class Page:
-    """One page of the Python API: a topic and the names it documents, in this order."""
+    """One page of the Python API: a topic and the names it documents, in this order. `module`:
+    the public submodule they are in (`project` for `xin.project`); "": `xin` itself."""
 
     slug: str
     title: str
     intro: str
     names: tuple[str, ...]
+    module: str = ""
+
+    def full(self, name: str) -> str:
+        """The name as a program writes it: `xin.project.store`."""
+        return f"xin.{self.module}.{name}" if self.module else f"xin.{name}"
 
 
 PAGES = [
@@ -114,7 +120,7 @@ PAGES = [
     Page("reads", "Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ("read", "read_text", "read_tsv", "read_csv", "read_json", "read_toml", "ls", "lines")),
     Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "node", "CALLER")),
     Page("nodes", "Nodes and outputs", "What the declaring functions return.", ("Node", "Output", "SubPath", "XinError")),
-    Page("project", "Project settings", "Stores, servers and rules for the whole project. They declare no job.", ("store", "remote", "follow", "configure_fetch", "retention", "editor")),
+    Page("project", "Project settings", "`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.", ("store", "remote", "follow", "configure_fetch", "retention", "editor"), "project"),
     Page(
         "types", "Types", "For annotations in libraries; a program rarely names them.",
         ("Arg", "Caller", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "NixValue", "Read", "Ref", "Remote", "Secret", "Selection", "Store", "Tree"),
@@ -154,7 +160,7 @@ def is_overload(node: ast.AST) -> bool:
 
 def find(name: str) -> tuple[ast.stmt, str]:
     """The definition of a public name, and the docstring written after it (a type alias's)."""
-    for mod in ("__init__", "_core", "_nix", "_io", "_write"):
+    for mod in ("__init__", "project", "_core", "_nix", "_io", "_write"):
         body = MODS[mod].body
         for i, node in enumerate(body):
             named = (
@@ -248,7 +254,7 @@ def targets() -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
     for p in PAGES:
         for name in p.names:
-            out[f"xin.{name}"] = (p.slug, name)
+            out[p.full(name)] = (p.slug, name)
             node, _ = find(name)
             if isinstance(node, (ast.ClassDef, ast.TypeAlias)):
                 out[name] = (p.slug, name)
@@ -375,15 +381,15 @@ def check_params(what: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, text: st
             UNDOCUMENTED.append(f"{what}: {a.arg}")
 
 
-def function(name: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, page: str) -> str:
-    check_params(f"xin.{name}", fn, doc(fn))
+def function(name: str, full: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, page: str) -> str:
+    check_params(full, fn, doc(fn))
     opts = options_class(fn)
     note = f"\n{options_note(opts)}" if opts else ""
-    return f"## `xin.{name}` {{#{name}}}\n\n```python\n{signature(fn)}\n```\n{note}\n{linked(doc(fn), page, name)}\n"
+    return f"## `{full}` {{#{name}}}\n\n```python\n{signature(fn)}\n```\n{note}\n{linked(doc(fn), page, name)}\n"
 
 
-def class_entry(name: str, c: ast.ClassDef, page: str) -> str:
-    out = [f"## `xin.{name}` {{#{name}}}\n\n{linked(doc(c), page, name)}\n"]
+def class_entry(name: str, full_name: str, c: ast.ClassDef, page: str) -> str:
+    out = [f"## `{full_name}` {{#{name}}}\n\n{linked(doc(c), page, name)}\n"]
     attrs = []
     for i, item in enumerate(c.body):
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name) and not item.target.id.startswith("_"):
@@ -418,23 +424,24 @@ def described(name: str) -> str:
     return doc(node)
 
 
-def entry(name: str, page: str) -> str:
+def entry(name: str, p: Page) -> str:
     node, after = find(name)
+    page, full = p.slug, p.full(name)
     if not described(name):
         raise SystemExit(f"xin.{name} has no documentation")
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return function(name, node, page)
+        return function(name, full, node, page)
     if isinstance(node, ast.ClassDef):
-        return class_entry(name, node, page)
+        return class_entry(name, full, node, page)
     if isinstance(node, ast.TypeAlias):
-        return f"## `xin.{name}` {{#{name}}}\n\n```python\ntype {name} = {ast.unparse(node.value)}\n```\n\n{linked(after, page, name)}\n"
+        return f"## `{full}` {{#{name}}}\n\n```python\ntype {name} = {ast.unparse(node.value)}\n```\n\n{linked(after, page, name)}\n"
     # A module-level instance: its own text, then what its class's `[…]` does.
     text = linked(described(name), page, name)
     if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
         for m in methods(cls(ast.unparse(node.value.func))):
             if m.name == "__getitem__":
-                text += f"\n\n```python\nxin.{name}[{m.args.args[1].arg}]\n```\n\n{linked(doc(m), page, name)}"
-    return f"## `xin.{name}` {{#{name}}}\n\n{text}\n"
+                text += f"\n\n```python\n{full}[{m.args.args[1].arg}]\n```\n\n{linked(doc(m), page, name)}"
+    return f"## `{full}` {{#{name}}}\n\n{text}\n"
 
 
 def index() -> str:
@@ -449,7 +456,7 @@ def index() -> str:
         parts.append(f"## [{p.title}]({p.slug}.md)\n\n{linked(p.intro, '')}\n")
         rows = ["| | |", "|---|---|"]
         for n in p.names:
-            rows.append(f"| [`xin.{n}`]({p.slug}.md#{n}) | {linked(summary(described(n)), '', n)} |")
+            rows.append(f"| [`{p.full(n)}`]({p.slug}.md#{n}) | {linked(summary(described(n)), '', n)} |")
         parts.append("\n".join(rows) + "\n")
         if i == 0:
             names = ", ".join(f"[`{o.name}`]({OPTIONS}.md#{o.name})" for g in groups("Fields") for o in options(g))
@@ -463,21 +470,25 @@ def index() -> str:
 
 def python_api() -> dict[str, str]:
     """The pages, by file name."""
-    names = all_names(MODS["__init__"])
-    placed = [n for p in PAGES for n in p.names]
-    if bad := [n for n in names if n not in placed]:
-        raise SystemExit(f"on no page of PAGES: {', '.join(bad)}")
-    if bad := [n for n in placed if n not in names]:
-        raise SystemExit(f"in PAGES but not public: {', '.join(bad)}")
-    if bad := sorted({n for n in placed if placed.count(n) > 1}):
-        raise SystemExit(f"on more than one page of PAGES: {', '.join(bad)}")
+    for module in sorted({p.module for p in PAGES}):
+        where = f"xin.{module}".rstrip(".")
+        names = all_names(MODS[module or "__init__"])
+        placed = [n for p in PAGES if p.module == module for n in p.names]
+        if bad := [n for n in names if n not in placed]:
+            raise SystemExit(f"{where}: on no page of PAGES: {', '.join(bad)}")
+        if bad := [n for n in placed if n not in names]:
+            raise SystemExit(f"{where}: in PAGES but not public: {', '.join(bad)}")
+        if bad := sorted({n for n in placed if placed.count(n) > 1}):
+            raise SystemExit(f"{where}: on more than one page of PAGES: {', '.join(bad)}")
+    if bad := [m for m in MODS if not m.startswith("_") and m not in {p.module for p in PAGES}]:
+        raise SystemExit(f"public modules without a page: {', '.join(bad)}")
     TARGETS.update(targets())
     out = {"_index.md": index()}
     weight = 0
     for p in PAGES:
         weight += 10
         body = [HEADER.format(title=p.title, weight=weight, extra=""), f"# {p.title}\n", linked(p.intro, p.slug) + "\n"]
-        out[f"{p.slug}.md"] = "\n".join(body + [entry(n, p.slug) for n in p.names])
+        out[f"{p.slug}.md"] = "\n".join(body + [entry(n, p) for n in p.names])
         if p.slug == "jobs":
             weight += 10
             out[f"{OPTIONS}.md"] = options_page(weight)

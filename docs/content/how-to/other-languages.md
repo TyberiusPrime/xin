@@ -45,7 +45,7 @@ Same date and packages, same environment, on any machine and in a year.
 
 ## Completion in the editor
 
-`xin.editor(py_env, root="scripts")` lets your editor complete the environment's packages in
+`xin.project.editor(py_env, root="scripts")` lets your editor complete the environment's packages in
 the scripts under `scripts/`: see [Get completion for your scripts' packages in the
 editor](../editor-completion/).
 

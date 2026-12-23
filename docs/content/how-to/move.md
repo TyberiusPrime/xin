@@ -41,15 +41,15 @@ $ xin store mv /data/xin/lab /data2/xin/lab
 moved store 5050abe3-… from /data/xin/lab to /data2/xin/lab
 /home/me/project: pointed 12 link(s) into the store and 3 result link(s) at its new place
 still to do:
-  /home/me/project: change the path of this store in its xin.store(…) to /data2/xin/lab
-  /home/ann/rnaseq (uid 1002 on node7): change the path of this store in its xin.store(…) to /data2/xin/lab, then run `xin store attach` there
+  /home/me/project: change the path of this store in its xin.project.store(…) to /data2/xin/lab
+  /home/ann/rnaseq (uid 1002 on node7): change the path of this store in its xin.project.store(…) to /data2/xin/lab, then run `xin store attach` there
 ```
 
 The store knows the projects that use it. Yours on this machine are repaired; in each, change
 the store's path in the program (its `id` stays the same):
 
 ```python
-lab = xin.store("lab", "/data2/xin/lab", id="5050abe3-…")
+lab = xin.project.store("lab", "/data2/xin/lab", id="5050abe3-…")
 ```
 
 Other users' projects, and projects on other machines, are listed with what to run there. A

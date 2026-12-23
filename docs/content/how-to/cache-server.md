@@ -25,7 +25,7 @@ It speaks plain HTTP: put TLS and access control in front of it (a reverse proxy
 ## Use it in a project
 
 ```python
-cache = xin.remote("cache", "https://xin.example.org", keys=["lab-server-1:Zl4o/57PgeUG6LGQYgzjJe7Kv4KfY2bwq7v8qt2uE2E="])
+cache = xin.project.remote("cache", "https://xin.example.org", keys=["lab-server-1:Zl4o/57PgeUG6LGQYgzjJe7Kv4KfY2bwq7v8qt2uE2E="])
 ```
 
 It's asked after the project's stores. Results signed by one of `keys` count as built. A
@@ -38,7 +38,7 @@ key later doesn't undo that.
 The server's store is filled by pushing over ssh:
 
 ```python
-cache = xin.remote(
+cache = xin.project.remote(
     "cache", "https://xin.example.org",
     keys=["lab-server-1:Zl4o/57PgeUG6LGQYgzjJe7Kv4KfY2bwq7v8qt2uE2E="],
     ssh="xin@xin.example.org:/data/xin/lab",

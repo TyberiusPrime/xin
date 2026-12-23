@@ -361,10 +361,13 @@ fn finish(
         }
     }
     let stubs = match obj(&done)?.get("stubs") {
-        Some(Value::Str(s)) => Some(s.as_str()),
+        Some(files @ Value::Object(names)) => {
+            let text = |name: &String| Ok((name.clone(), str_field(files, name)?.to_owned()));
+            Some(names.keys().map(text).collect::<Result<Stubs>>()?)
+        }
         _ => None,
     };
-    py_tree(root, &modules, stubs).pass()?;
+    py_tree(root, &modules, stubs.as_ref()).pass()?;
     let mut made_from = served;
     made_from.entry(program.to_owned()).or_insert(program_fp);
     Ok((Evaluation { text, made_from }, graph))
@@ -1299,14 +1302,44 @@ fn stubs_stale(root: &Path) -> bool {
     }
 }
 
-/// Write the stubs (`.xin/py/xin/__init__.pyi` and `py.typed`).
-fn write_stubs(root: &Path, stubs: &str) -> io::Result<()> {
-    let path = stubs_path(root);
-    let dir = path.parent().expect("has a parent");
+/// The stubs by file name: `__init__.pyi`, and one per public submodule (`project.pyi`).
+type Stubs = BTreeMap<String, String>;
+
+/// Whether the child may have this stub written: it runs the program, so a name it sends must
+/// not lead out of `.xin/py/xin/`.
+fn is_stub_name(name: &str) -> bool {
+    name.strip_suffix(".pyi")
+        .is_some_and(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+/// Write the stubs into `.xin/py/xin/`, with `py.typed`. `__init__.pyi` last: its mark says
+/// that all are there.
+fn write_stubs(root: &Path, stubs: &Stubs) -> io::Result<()> {
+    let init = stubs_path(root);
+    let dir = init.parent().expect("has a parent");
     fs::create_dir_all(dir)?;
-    let text = format!("{}{stubs}", stubs_mark());
-    place_atomically_overwrite(&sibling_tmp(&path), &path, &text, Opts::default())?;
-    fs::write(dir.join("py.typed"), "")
+    fs::write(dir.join("py.typed"), "")?;
+    let write = |path: &Path, text: &str| {
+        place_atomically_overwrite(&sibling_tmp(path), path, text, Opts::default())
+    };
+    let mut first = None;
+    for (name, text) in stubs {
+        if !is_stub_name(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the graph program sent a stub named {name:?}"),
+            ));
+        }
+        if name == "__init__.pyi" {
+            first = Some(text);
+        } else {
+            write(&dir.join(name), text)?;
+        }
+    }
+    if let Some(text) = first {
+        write(&init, &format!("{}{text}", stubs_mark()))?;
+    }
+    Ok(())
 }
 
 /// `.xin/py/`: what language servers need to resolve `import` after `xin.use` (D-59): stubs
@@ -1315,7 +1348,7 @@ fn write_stubs(root: &Path, stubs: &str) -> io::Result<()> {
 fn py_tree(
     root: &Path,
     modules: &BTreeMap<String, PathBuf>,
-    stubs: Option<&str>,
+    stubs: Option<&Stubs>,
 ) -> io::Result<()> {
     ignore_xin_dir(root)?;
     let tree = root.join(".xin/py");
@@ -1353,7 +1386,7 @@ pub fn ensure_stubs(root: &Path) -> Result<bool> {
     }
     pyo3::append_to_inittab!(_xin);
     init_python();
-    let stubs = Python::attach(|py| -> PyResult<String> {
+    let stubs = Python::attach(|py| -> PyResult<Stubs> {
         install_library(py)?;
         py.import("xin._stubs")?.call_method0("render")?.extract()
     })

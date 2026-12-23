@@ -1,3 +1,3 @@
 import xin
 
-lab = xin.store("lab", "~/xin/lab")
+lab = xin.project.store("lab", "~/xin/lab")

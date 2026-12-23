@@ -93,7 +93,7 @@ fn open_attached_as(
                 };
                 let why = format!(
                     "store {name:?} is not at {at}: {what} (moved, or its disk not mounted?). \
-                     If it moved, change its path in xin.store({name:?}, …) in the program, \
+                     If it moved, change its path in xin.project.store({name:?}, …) in the program, \
                      then run `xin store attach`",
                     name = a.name,
                     at = at.display(),

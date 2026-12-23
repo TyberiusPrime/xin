@@ -50,7 +50,7 @@ How the job is scheduled and where its outputs are kept. Changing them never reb
 |---|---|---|
 | [`cpus`](#cpus) | `1` | How many CPUs the job gets, for itself. |
 | [`group`](#group) | jobs from the same template | Which jobs are alike, for time and memory estimates: jobs with the same `group` are. |
-| [`store`](#store) | the project store, or the one declared with `default=True` | Which of the project's stores the outputs go to ([`xin.store`](project.md#store)). |
+| [`store`](#store) | the project store, or the one declared with `default=True` | Which of the project's stores the outputs go to ([`xin.project.store`](project.md#store)). |
 | [`ephemeral`](#ephemeral) | `False` | For an intermediate too big to keep: the build removes the outputs once every job that uses them has succeeded (`xin store gc` collects them otherwise), unless a result view links them. |
 | [`trace`](#trace) | `False` | Record which inputs the job actually uses, for `xin job accessed`. |
 
@@ -219,7 +219,7 @@ Default: jobs from the same template.
 store: str | Store
 ```
 
-Which of the project's stores the outputs go to ([`xin.store`](project.md#store)).
+Which of the project's stores the outputs go to ([`xin.project.store`](project.md#store)).
 
 Default: the project store, or the one declared with `default=True`.
 
@@ -272,7 +272,7 @@ hosts: str | Sequence[str]
 ```
 
 The servers the job downloads from: `"example.org"`, or a list. It waits for their fetches
-and netbuilds as a fetch does, one at a time unless [`xin.configure_fetch`](project.md#configure_fetch) allows more.
+and netbuilds as a fetch does, one at a time unless [`xin.project.configure_fetch`](project.md#configure_fetch) allows more.
 Changing it never runs the job again.
 
 ### `secrets` {#secrets}

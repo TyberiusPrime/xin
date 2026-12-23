@@ -60,7 +60,7 @@ impl Default for HostLimit {
     }
 }
 
-/// The program's `xin.retention` (D-116).
+/// The program's `xin.project.retention` (D-116).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetentionDecl {
     pub keep: xin_store::Retention,

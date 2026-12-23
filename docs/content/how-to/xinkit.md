@@ -62,7 +62,7 @@ that anything iterated in hash order (a set of strings) comes out the same every
 number does; another one is another environment.
 
 For completion of the environment's packages in your scripts, add
-`xin.editor(py_env, root="scripts")`: see [Get completion for your scripts' packages in the
+`xin.project.editor(py_env, root="scripts")`: see [Get completion for your scripts' packages in the
 editor](../editor-completion/).
 
 ## An R environment
@@ -136,8 +136,8 @@ what `xin.fetch` takes for a URL: mirrors as a list, `unpack="tar"` or `"zip"` a
 `user_agent=` (default wget's own) and `headers=`, and also `wget_args=` (`["--timeout=600"]`).
 
 It takes turns at its server with the fetches there: one download at a time, unless
-`xin.configure_fetch` allows more. A server that turns away one request right after another
-wants a pause: `xin.configure_fetch("example.org", delay="2s")`.
+`xin.project.configure_fetch` allows more. A server that turns away one request right after another
+wants a pause: `xin.project.configure_fetch("example.org", delay="2s")`.
 
 The first download is pinned in `xin.lock`, and later builds use the pin. Unlike a fetch, it
 is identified by its recipe until then: another URL or another nixpkgs downloads again (the

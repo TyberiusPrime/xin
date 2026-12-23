@@ -149,10 +149,10 @@ all of them.
 
 **Servers that turn xin away**: `user_agent` replaces `xin/<version>` and `headers` adds
 request headers: `headers={"Referer": "https://example.org/"}`. They don't change the pin.
-They are in the graph and the job log: no secrets. [`xin.configure_fetch`](project.md#configure_fetch) spaces the downloads.
+They are in the graph and the job log: no secrets. [`xin.project.configure_fetch`](project.md#configure_fetch) spaces the downloads.
 
 **Where it is kept**: `store` is which of the project's stores the download goes to
-([`xin.store`](project.md#store); default: the project store, or the one declared with `default=True`). Content found
+([`xin.project.store`](project.md#store); default: the project store, or the one declared with `default=True`). Content found
 elsewhere stays where it is; `xin store locations` moves it. `ephemeral=True` is for a download
 too big to keep (a large archive only unpacked by a job): the build removes it once every job that
 uses it has succeeded (`xin store gc` collects it otherwise), unless a result view links it, and

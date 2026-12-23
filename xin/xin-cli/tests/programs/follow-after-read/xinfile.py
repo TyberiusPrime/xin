@@ -8,5 +8,5 @@ async def main() -> None:
     hi = sh.build("hi", script=t"echo hi > hi.txt")
     asked = xin.read(hi, "hi.txt")  # asking already freezes hi and what it is built from
     # Too late: what is read comes from the first revision.
-    xin.follow("nixpkgs", "github:NixOS/nixpkgs/2222222222222222222222222222222222222222")
+    xin.project.follow("nixpkgs", "github:NixOS/nixpkgs/2222222222222222222222222222222222222222")
     print(await asked)

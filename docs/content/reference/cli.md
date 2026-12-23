@@ -1362,8 +1362,8 @@ It keeps ingested data whose source has changed or is gone (it may be the only c
 --trim, --prune and --failed do more, in that order, and only show what they would do unless given
 --yes. The retention window of --trim and --prune: HEAD, bookmarks, snapshots a result view is named
 after (`results@<snapshot>/`), today, the last earlier day with changes, and the earliest and median
-build of each earlier day with changes (see --days, and the program's `xin.retention`); or with
---before, those made since a date. Every snapshot inside it keeps its outputs.
+build of each earlier day with changes (see --days, and the program's `xin.project.retention`); or
+with --before, those made since a date. Every snapshot inside it keeps its outputs.
 
 --prune forgets the snapshots outside the window, and with them the recipes, execution records and
 logs of jobs no remaining snapshot has and whose result is gone from the store, the failed runs of
@@ -1407,7 +1407,7 @@ Options:
 
       --days <DAYS>
           The retention window of --trim and --prune: how many earlier days with changes keep their
-          earliest and median build (default: the program's `xin.retention`, else 30)
+          earliest and median build (default: the program's `xin.project.retention`, else 30)
 
       --before <DATE>
           Instead of the retention window: the snapshots made before this UTC date or time
@@ -1707,7 +1707,7 @@ process uses the store.
 A project store leaves a link behind at `.xin/store` (and moving it back onto that link replaces the
 link); the project and its clones are repaired as `xin store attach` would. A shared store: the
 projects that use it are repaired if they are yours and on this host; in each, change the store's
-path in its `xin.store(…)`. The others are listed with what to run there.
+path in its `xin.project.store(…)`. The others are listed with what to run there.
 
 Usage: xin store mv [OPTIONS] <[FROM] TO>...
 

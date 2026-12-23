@@ -13,12 +13,12 @@ modules in it. Your editor doesn't know about that environment, so `import panda
 ```python
 async def main() -> None:
     env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas", "scipy"])
-    xin.editor(env, root="scripts")
+    xin.project.editor(env, root="scripts")
     python = sh.builder(env, "bin/python3")
     python.build("stats", script=xin.ingest("scripts/stats.py"), args=[table])
 ```
 
-`xin.editor(python, root="scripts")` does the same: a builder stands for the node its
+`xin.project.editor(python, root="scripts")` does the same: a builder stands for the node its
 interpreter is in. `root` is a directory of the project (required). The files below it see the environment's
 packages; the rest of the project stays as it was (`xinfile.py` still sees xin itself and
 Python 3.14). `language` is `"python"`, the only one so far.
@@ -57,13 +57,13 @@ an output without one (a directory of modules) is put in `extraPaths` as it is.
 One call per directory; deeper directories may see another environment:
 
 ```python
-xin.editor(py_env, root="scripts")
-xin.editor(old_env, root="scripts/2024")
+xin.project.editor(py_env, root="scripts")
+xin.project.editor(old_env, root="scripts/2024")
 ```
 
 xin puts its entries first, deeper roots first, since pyright uses the first entry whose
 `root` holds the file. Your own `executionEnvironments` entries stay, after xin's; one for a
-root that `xin.editor` names is replaced. Remove the call and the next evaluation removes its
+root that `xin.project.editor` names is replaced. Remove the call and the next evaluation removes its
 entry (xin keeps the list of the roots it wrote in `.xin/editor.json`).
 
 ## Editors and checkers

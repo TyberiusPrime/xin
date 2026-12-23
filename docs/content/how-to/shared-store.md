@@ -25,7 +25,7 @@ not only the group.
 ## Use it in a project
 
 ```python
-lab = xin.store("lab", "/data/xin/lab", id="5050abe3-5b7c-47b1-9fc2-e13cb3694508")
+lab = xin.project.store("lab", "/data/xin/lab", id="5050abe3-5b7c-47b1-9fc2-e13cb3694508")
 ```
 
 The `id` is what `xin store init` printed: if another store is ever at that path, the build
@@ -43,7 +43,7 @@ index = sh.build("ref/index", script=t"…", store=lab)
 xin.tree["ref/**"].set(store=lab)
 with xin.under(store=lab):
     reference_jobs()
-lab = xin.store("lab", "/data/xin/lab", id="…", default=True)   # every build without store=
+lab = xin.project.store("lab", "/data/xin/lab", id="…", default=True)   # every build without store=
 ```
 
 Where a result goes doesn't change what it is: moving a job between stores never rebuilds it.
@@ -62,7 +62,7 @@ A library may put its results into a store it names, `store="shared"`, that your
 doesn't have. Say the name stands for your project's own store:
 
 ```python
-xin.store("shared", local=True)
+xin.project.store("shared", local=True)
 ```
 
 Its jobs then put their results where jobs naming no store do.

@@ -8,9 +8,9 @@ weight: 90
 
 # Project settings
 
-Stores, servers and rules for the whole project. They declare no job.
+`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.
 
-## `xin.store` {#store}
+## `xin.project.store` {#store}
 
 ```python
 def store(
@@ -26,7 +26,7 @@ def store(
 Another store of the project: for its results, and to put outputs in.
 
 ```python
-lab = xin.store("lab", "/data/shared/xin/lab", id="<store_id>")
+lab = xin.project.store("lab", "/data/shared/xin/lab", id="<store_id>")
 sh.build("align", script=t"…", store=lab)
 ```
 
@@ -39,12 +39,12 @@ it instead of building, downloading or copying. The lookup order is the order of
 - `default=True`: builds that name no store put their outputs here;
 - `local=True` (no `path`): the name stands for the project store. A library's jobs that put
   their outputs into `store="shared"` put them into this project's own store after
-  `xin.store("shared", local=True)`.
+  `xin.project.store("shared", local=True)`.
 
 Declaring it again with the same values (e.g. in a library) is fine. Another `name` with the same
 path is that store too: two libraries' names for one lab store.
 
-## `xin.remote` {#remote}
+## `xin.project.remote` {#remote}
 
 ```python
 def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) -> Remote
@@ -53,14 +53,14 @@ def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) 
 A xin server (`xin serve`) to take signed results from, asked after the stores.
 
 ```python
-cache = xin.remote("cache", "https://xin.example.org", keys=["lab-server-1:Zl4o/57P…"])
+cache = xin.project.remote("cache", "https://xin.example.org", keys=["lab-server-1:Zl4o/57P…"])
 ```
 
 Results signed by one of `keys` (`<name>:<base64>`, as `xin key public` prints them) count as
 built, and are downloaded from `url` only where needed. `ssh` (`[user@]host:/absolute/store/path`)
 is where `xin push <name>` copies results to; `name` is the remote's name there.
 
-## `xin.follow` {#follow}
+## `xin.project.follow` {#follow}
 
 ```python
 def follow(name: str, url: str) -> None
@@ -69,7 +69,7 @@ def follow(name: str, url: str) -> None
 Make every flake named `name`, the libraries' too, use `url`.
 
 ```python
-xin.follow("nixpkgs", "github:NixOS/nixpkgs/<rev>")
+xin.project.follow("nixpkgs", "github:NixOS/nixpkgs/<rev>")
 ```
 
 Like Nix flakes' `inputs.nixpkgs.follows`: one nixpkgs revision for all, so their packages are
@@ -77,7 +77,7 @@ shared. A library may break on a revision it wasn't tested with: that's the proj
 Applies to nodes declared before it too, but a node the program already read can't change:
 follow before the first read.
 
-## `xin.configure_fetch` {#configure_fetch}
+## `xin.project.configure_fetch` {#configure_fetch}
 
 ```python
 def configure_fetch(
@@ -91,7 +91,7 @@ def configure_fetch(
 How downloads from one server are spaced: how many at once, how long between them.
 
 ```python
-xin.configure_fetch("example.org", concurrent=2)
+xin.project.configure_fetch("example.org", concurrent=2)
 ```
 
 For fetches from `host` (`"example.org"`, as in their URLs), and netbuilds that name it (`hosts=`).
@@ -105,7 +105,7 @@ For fetches from `host` (`"example.org"`, as in their URLs), and netbuilds that 
 A host is matched exactly (`files.example.org` is another one); a fetch with mirrors counts
 against each of their hosts.
 
-## `xin.retention` {#retention}
+## `xin.project.retention` {#retention}
 
 ```python
 def retention(
@@ -120,7 +120,7 @@ def retention(
 Which builds the garbage collector keeps the results of.
 
 ```python
-xin.retention(days=None, last=10)  # the last ten builds
+xin.project.retention(days=None, last=10)  # the last ten builds
 ```
 
 `xin store gc --trim` keeps the results, and `--prune` the snapshots at all, of HEAD and
@@ -133,7 +133,7 @@ bookmarks always, and of every snapshot one of these rules keeps:
 `prune_pins=False`: `xin store gc --prune` leaves `xin.lock` alone. Once per program; without
 it, `days=30` alone.
 
-## `xin.editor` {#editor}
+## `xin.project.editor` {#editor}
 
 ```python
 def editor(
@@ -148,11 +148,11 @@ Let editors see a node's Python packages in the files of a directory.
 
 ```python
 env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas"])
-xin.editor(env, root="scripts")  # `import pandas` completes in scripts/
+xin.project.editor(env, root="scripts")  # `import pandas` completes in scripts/
 ```
 
 `root` is a directory of the project. `node` is the node with the Python; a builder stands for the
-node its interpreter is in: `xin.editor(python, root="scripts")` for
+node its interpreter is in: `xin.project.editor(python, root="scripts")` for
 `python = sh.builder(env, "bin/python3")`.
 
 After the program, the node is built (in a build of its own, into

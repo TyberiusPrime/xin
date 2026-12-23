@@ -1,4 +1,4 @@
-//! Editors see a node's Python (D-102): after the program, the nodes `xin.editor` declared are
+//! Editors see a node's Python (D-102): after the program, the nodes `xin.project.editor` declared are
 //! built into a view of their own, and `pyproject.toml` gets a pyright execution environment
 //! per root, pointing at each output's `site-packages`.
 
@@ -19,7 +19,7 @@ pub const EDITOR_VIEW: &str = ".xin/views/xin-editor";
 /// The roots whose `executionEnvironments` entries xin wrote: the next evaluation's to replace.
 const MANAGED: &str = ".xin/editor.json";
 
-/// One `xin.editor` declaration.
+/// One `xin.project.editor` declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Editor {
     pub root: String,
@@ -387,7 +387,7 @@ fn pyright_table(doc: &mut DocumentMut) -> Result<&mut Table, String> {
         .ok_or_else(|| "tool.pyright is not a table".into())
 }
 
-/// A root as written (`scripts/`, `./scripts`) as `xin.editor` normalizes it.
+/// A root as written (`scripts/`, `./scripts`) as `xin.project.editor` normalizes it.
 fn root_of(r: Option<&str>) -> Option<String> {
     let r = r?;
     let parts: Vec<&str> = r

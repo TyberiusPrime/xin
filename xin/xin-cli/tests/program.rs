@@ -120,11 +120,11 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("flake-pins", None),
     (
         "follow-conflict",
-        Some(&["xin.follow('nixpkgs'): two urls"]),
+        Some(&["xin.project.follow('nixpkgs'): two urls"]),
     ),
     (
         "follow-nothing",
-        Some(&["xin.follow('nixpgks'): no flake has this name (declared: nixpkgs)"]),
+        Some(&["xin.project.follow('nixpgks'): no flake has this name (declared: nixpkgs)"]),
     ),
     (
         "f-string",
@@ -133,7 +133,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     (
         "follow-after-read",
         Some(&[
-            "xin.follow('nixpkgs') would change tools/base, which the program read before",
+            "xin.project.follow('nixpkgs') would change tools/base, which the program read before",
             "read:\n    xinfile.py:9",
             "followed:\n    xinfile.py:11",
         ]),
@@ -892,7 +892,7 @@ fn slow_server() -> (
     (port, most, times)
 }
 
-/// Fetches from one server run one at a time, unless `xin.configure_fetch` allows more (D-121).
+/// Fetches from one server run one at a time, unless `xin.project.configure_fetch` allows more (D-121).
 #[test]
 fn fetches_per_host() {
     if !sandbox_tests() {
@@ -900,7 +900,10 @@ fn fetches_per_host() {
     }
     for (configure, want) in [
         ("", 1),
-        ("xin.configure_fetch(\"127.0.0.1\", concurrent=2)", 2),
+        (
+            "xin.project.configure_fetch(\"127.0.0.1\", concurrent=2)",
+            2,
+        ),
     ] {
         let (port, most, _) = slow_server();
         let tmp = tempfile::tempdir().unwrap();
@@ -975,7 +978,7 @@ fn fetch_delay() {
         dir.join("xinfile.py"),
         format!(
             r#"import xin
-xin.configure_fetch("127.0.0.1", delay=1)
+xin.project.configure_fetch("127.0.0.1", delay=1)
 for i in range(3):
     xin.fetch(f"f{{i}}", url=f"http://127.0.0.1:{port}/{{i}}", export=True)
 "#
@@ -993,7 +996,7 @@ for i in range(3):
     }
 }
 
-/// `xin.configure_fetch` again with another value names both places (D-121).
+/// `xin.project.configure_fetch` again with another value names both places (D-121).
 #[test]
 fn configure_fetch_twice() {
     if !sandbox_tests() {
@@ -1003,16 +1006,16 @@ fn configure_fetch_twice() {
     let dir = tmp.path();
     fs::write(
         dir.join("xinfile.py"),
-        "import xin\nxin.configure_fetch(\"Example.org\", concurrent=2)\n\
-         xin.configure_fetch(\"example.org\", concurrent=2)\n\
-         xin.configure_fetch(\"example.org\", concurrent=3)\n",
+        "import xin\nxin.project.configure_fetch(\"Example.org\", concurrent=2)\n\
+         xin.project.configure_fetch(\"example.org\", concurrent=2)\n\
+         xin.project.configure_fetch(\"example.org\", concurrent=3)\n",
     )
     .unwrap();
     let o = xin(dir, &["eval"]);
     assert!(!o.status.success());
     let t = text(&o);
     assert!(
-        t.contains("xin.configure_fetch('example.org'): concurrent=2 and concurrent=3")
+        t.contains("xin.project.configure_fetch('example.org'): concurrent=2 and concurrent=3")
             && t.contains("xinfile.py:2")
             && t.contains("xinfile.py:4"),
         "{t}"
@@ -1256,7 +1259,7 @@ fn package_sets() {
         // A flake's name is the key `follow` matches, not a job id; a flake isn't a job.
         (
             "xin.flake('flakes/caveman', 'github:a/b')",
-            "It isn't a job id: it is the key `xin.follow` matches",
+            "It isn't a job id: it is the key `xin.project.follow` matches",
         ),
         (
             "xin.flake('flakes/caveman', 'github:a/b')",
@@ -1850,7 +1853,7 @@ lt = xin.flake("labtools", "github:lab/tools/bbb",
                override_inputs={"nixpkgs": np, "utils/nixpkgs": "github:x/y"})
 lt.pkg("tool")
 np.pkg("hello")
-xin.follow("nixpkgs", "github:NixOS/nixpkgs/ccc")
+xin.project.follow("nixpkgs", "github:NixOS/nixpkgs/ccc")
 "##,
     )
     .unwrap();
@@ -1913,11 +1916,11 @@ b.set(ephemeral=True)
 xin.fetch("c/d", url="https://example.org/d")
 xin.tree["c/*"].set(ephemeral=True)
 xin.fetch("e", url="https://example.org/e")
-lab = xin.store("lab", "/srv/lab")
+lab = xin.project.store("lab", "/srv/lab")
 xin.fetch("p", url="https://example.org/p", store=lab)
 xin.fetch("q", url="https://example.org/q").set(store="lab")
 xin.fetch("r", url="https://example.org/r", store="here")
-xin.store("here", local=True)
+xin.project.store("here", local=True)
 "#,
     )
     .unwrap();
@@ -2301,7 +2304,7 @@ sh = xin.with_base(xin.ingest("base"))
 f = xin.fetch("f", url="file://{}")
 b = sh.build("b", script="echo b > out.txt", export=True)
 ed = sh.build("ed", script="echo X=1 > foo.py")
-xin.editor(ed, root="scripts")
+xin.project.editor(ed, root="scripts")
 
 
 async def main() -> None:
@@ -3066,7 +3069,7 @@ fn missing_data_fails_where_declared() {
     );
 }
 
-/// `xin.store(name, local=True)`: the name stands for the project store, so jobs that name it
+/// `xin.project.store(name, local=True)`: the name stands for the project store, so jobs that name it
 /// (a library's `store="shared"`) put their outputs there, as jobs naming no store do.
 #[test]
 fn local_store_names() {
@@ -3080,8 +3083,8 @@ fn local_store_names() {
         dir.join("xinfile.py"),
         r#"import xin
 
-shared = xin.store("shared", local=True)
-xin.store("shared", local=True)  # again, the same: fine
+shared = xin.project.store("shared", local=True)
+xin.project.store("shared", local=True)  # again, the same: fine
 sh = xin.with_base(xin.ingest("base"))
 sh.build("by-name", script=t"true", store="shared")
 sh.build("by-object", script=t"true", store=shared)
@@ -3097,15 +3100,15 @@ sh.build("by-object", script=t"true", store=shared)
     );
     for (bad, want) in [
         (
-            r#"xin.store("shared", "/x", local=True)"#,
-            "xin.store('shared', local=True): the project store: no path, id or default",
+            r#"xin.project.store("shared", "/x", local=True)"#,
+            "xin.project.store('shared', local=True): the project store: no path, id or default",
         ),
         (
-            r#"xin.store("shared")"#,
-            "xin.store('shared'): give its path, or local=True for the project store",
+            r#"xin.project.store("shared")"#,
+            "xin.project.store('shared'): give its path, or local=True for the project store",
         ),
         (
-            "xin.store(\"shared\", local=True)\nxin.store(\"shared\", \"/x\")",
+            "xin.project.store(\"shared\", local=True)\nxin.project.store(\"shared\", \"/x\")",
             "'shared' is declared twice, differently",
         ),
     ] {
@@ -3302,6 +3305,11 @@ fn use_and_py_tree() {
     let stubs = fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi")).unwrap();
     assert!(stubs.starts_with("# xin library "), "{stubs}");
     assert!(stubs.contains("def build("), "{stubs}");
+    // One file per public module; what is in `xin.project` isn't in `xin` itself.
+    assert!(stubs.contains("from . import project as project\n"));
+    assert!(!stubs.contains("def configure_fetch("), "{stubs}");
+    let project = fs::read_to_string(dir.join(".xin/py/xin/project.pyi")).unwrap();
+    assert!(project.contains("def configure_fetch("), "{project}");
     // Unchanged: not rewritten (`xin watch` would wake itself up).
     let before = fs::metadata(dir.join("xin.json"))
         .unwrap()
@@ -3316,6 +3324,33 @@ fn use_and_py_tree() {
             .unwrap(),
         before
     );
+}
+
+/// The project's settings are in `xin.project` (D-178): not in `xin`, whose error says so, and
+/// not on a builder.
+#[test]
+fn project_settings_are_in_a_module_of_their_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for (program, says) in [
+        ("xin.project.retention(last=3)", None),
+        ("from xin.project import retention\nretention(last=3)", None),
+        (
+            "xin.retention(last=3)",
+            Some("module 'xin' has no attribute 'retention': it is xin.project.retention"),
+        ),
+        ("xin.nope", Some("module 'xin' has no attribute 'nope'\n")),
+        (
+            "xin.with_base(xin.literal(\"base\", \"x\")).retention(last=3)",
+            Some("'Builder' object has no attribute 'retention'"),
+        ),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        let t = text(&o);
+        assert_eq!(o.status.success(), says.is_none(), "{program}: {t}");
+        assert!(says.is_none_or(|s| t.contains(s)), "{program}: {t}");
+    }
 }
 
 /// The program's sandbox holds the interpreter and nothing else (D-75): no project files (its
@@ -3778,7 +3813,7 @@ fn fork_host_lines_and_logs() {
     );
 }
 
-/// `xin.editor` (D-102): after the program, the nodes are built into their own view and
+/// `xin.project.editor` (D-102): after the program, the nodes are built into their own view and
 /// `pyproject.toml` gets a pyright execution environment per root, pointing into the store;
 /// the user's entries stay, and xin's go when the program no longer declares them.
 #[test]
@@ -3794,8 +3829,8 @@ fn editor_environments() {
 
 env = xin.literal("env", {"lib/python3.12/site-packages/foo.py": "X = 1\n"})
 mods = xin.literal("mods", {"bar.py": "Y = 2\n"})
-xin.editor(env, root="scripts")
-xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./scripts/old/")  # a builder: its node
+xin.project.editor(env, root="scripts")
+xin.project.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./scripts/old/")  # a builder: its node
 "#;
     fs::write(dir.join("xinfile.py"), program).unwrap();
     let o = xin(dir, &["eval"]);
@@ -3863,28 +3898,28 @@ xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./sc
     let head = "import xin\na = xin.literal(\"a\", \"A\")\nb = xin.literal(\"b\", \"B\")\n";
     for (body, want) in [
         (
-            "xin.editor(a, root=\"r\", language=\"r\")",
+            "xin.project.editor(a, root=\"r\", language=\"r\")",
             "language 'r' isn't supported yet, only \"python\"",
         ),
         (
-            "xin.editor(a, root=\"../x\")",
+            "xin.project.editor(a, root=\"../x\")",
             "root '../x' is not a directory below the project",
         ),
         (
-            "xin.editor(a, root=\".\")",
+            "xin.project.editor(a, root=\".\")",
             "root '.' is not a directory below the project",
         ),
         (
-            "xin.editor(xin.with_base(a), root=\"s\")",
+            "xin.project.editor(xin.with_base(a), root=\"s\")",
             "this builder runs the base's /bin/sh, not an interpreter from a node",
         ),
         (
-            "xin.editor(a, root=\"s\")\nxin.editor(b, root=\"s/\")",
-            "xin.editor: 's' already sees a",
+            "xin.project.editor(a, root=\"s\")\nxin.project.editor(b, root=\"s/\")",
+            "xin.project.editor: 's' already sees a",
         ),
         (
-            "xin.editor(xin.node(\"nope\"), root=\"s\")",
-            "xin.editor: nope (for 's') is not a node of the graph",
+            "xin.project.editor(xin.node(\"nope\"), root=\"s\")",
+            "xin.project.editor: nope (for 's') is not a node of the graph",
         ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("{head}{body}\n")).unwrap();

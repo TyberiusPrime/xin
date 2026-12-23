@@ -453,7 +453,7 @@ CALLER = Caller()
 
 
 class Store:
-    """One of the project's other stores, from `xin.store`.
+    """One of the project's other stores, from `xin.project.store`.
 
     A lookup for builds, fetches and ingests, and a place for outputs (`build(store=lab)`)."""
 
@@ -483,7 +483,7 @@ class Store:
 
 
 class Remote:
-    """A xin server, from `xin.remote`.
+    """A xin server, from `xin.project.remote`.
 
     Its signed results count as built and are downloaded where needed. Not a place for outputs:
     `xin push`."""
@@ -1028,7 +1028,7 @@ class RunFields(TypedDict, total=False):
     """Which jobs are alike, for time and memory estimates: jobs with the same `group` are.
     Default: jobs from the same template."""
     store: str | Store
-    """Which of the project's stores the outputs go to (`xin.store`).
+    """Which of the project's stores the outputs go to (`xin.project.store`).
     Default: the project store, or the one declared with `default=True`."""
     ephemeral: bool
     """For an intermediate too big to keep: the build removes the outputs once every job that uses
@@ -1057,7 +1057,7 @@ class NetbuildOnlyFields(TypedDict, total=False):
     """The expected output (`"oh_…"`), written into the graph instead of pinned in `xin.lock`."""
     hosts: str | Sequence[str]
     """The servers the job downloads from: `"example.org"`, or a list. It waits for their fetches
-    and netbuilds as a fetch does, one at a time unless `xin.configure_fetch` allows more.
+    and netbuilds as a fetch does, one at a time unless `xin.project.configure_fetch` allows more.
     Changing it never runs the job again."""
     secrets: Secret | str | Sequence[Secret | str]
     """The secrets the job reads (`xin.secret`), each a read-only file `/run/secrets/<name>`. Those
@@ -1239,7 +1239,7 @@ class State:
             word = word or "nixpkgs"
             raise XinError(
                 f"xin.flake({name!r}, …): a flake's name is one word of letters, digits and . _ + - (like {word!r}).\n"
-                "It isn't a job id: it is the key `xin.follow` matches, the same for every library (like an input's name in a "
+                "It isn't a job id: it is the key `xin.project.follow` matches, the same for every library (like an input's name in a "
                 "Nix flake), so it can't be put under a prefix.\n"
                 f"Where its jobs go is up to you: {word}.pkg('tool', id='/flakes/{word}/tool'), "
                 f"{word}.with_(under='/flakes/{word}').pkg('tool'), and its source as a job: {word}.source_node() "
@@ -1312,21 +1312,21 @@ class State:
         return out
 
     def configure_fetch(self, host: str, settings: dict[str, Any], stack: Stack) -> None:
-        """`xin.configure_fetch` (D-121): again with the same settings is fine (a library and
+        """`xin.project.configure_fetch` (D-121): again with the same settings is fine (a library and
         the project may both say it), other ones are an error."""
         old = self.fetch_hosts.get(host)
         if old is not None and old[0] != settings:
             said = [", ".join(f"{k}={v!r}" for k, v in s.items()) for s in (old[0], settings)]
             raise XinError(
-                f"xin.configure_fetch({host!r}): {said[0]} and {said[1]}\n"
+                f"xin.project.configure_fetch({host!r}): {said[0]} and {said[1]}\n"
                 + f"{where(old[1], 'declared')}\n{where(stack, 'declared')}"
             )
         self.fetch_hosts.setdefault(host, (settings, stack))
 
     def declare_retention(self, policy: dict[str, Any], stack: Stack) -> None:
-        """`xin.retention` (D-116): once per program."""
+        """`xin.project.retention` (D-116): once per program."""
         if self.retention is not None:
-            raise XinError(f"xin.retention is declared twice\n{where(self.retention[1], 'declared')}\n{where(stack, 'declared')}")
+            raise XinError(f"xin.project.retention is declared twice\n{where(self.retention[1], 'declared')}\n{where(stack, 'declared')}")
         self.retention = (policy, stack)
 
     def check_stores(self, nodes: dict[str, Any]) -> None:
@@ -1346,7 +1346,7 @@ class State:
                 raise XinError(f"{id}: store={name!r} is a remote: outputs get there with `xin push`, not store=\n{where(stack, 'given')}")
             known = ", ".join(n for n, d in self.stores.items() if isinstance(d, Store)) or "none"
             raise XinError(
-                f"{id}: store={name!r} is not declared: `xin.store({name!r}, path)` (declared: {known})\n{where(stack, 'given')}"
+                f"{id}: store={name!r} is not declared: `xin.project.store({name!r}, path)` (declared: {known})\n{where(stack, 'given')}"
             )
 
     def flake_url(self, f: Flake) -> str:
@@ -1362,7 +1362,7 @@ class State:
         if (old := self.follows.get(name)) is not None:
             if old[0] != url:
                 raise XinError(
-                    f"xin.follow({name!r}): two urls\n  {old[0]}\n{where(old[1], 'followed')}\n  {url}\n{where(stack, 'followed')}"
+                    f"xin.project.follow({name!r}): two urls\n  {old[0]}\n{where(old[1], 'followed')}\n  {url}\n{where(stack, 'followed')}"
                 )
             return
         self.follows[name] = (url, stack)
@@ -1375,7 +1375,7 @@ class State:
                 del self.follows[name]
                 self.cache.clear()
                 raise XinError(
-                    f"xin.follow({name!r}) would change {id}, which the program read before: what it read came "
+                    f"xin.project.follow({name!r}) would change {id}, which the program read before: what it read came "
                     f"from the old url, so follow before the first read\n{where(rstack, 'read')}\n{where(stack, 'followed')}"
                 )
 
@@ -1386,7 +1386,7 @@ class State:
                 places = "\n".join(f"  {f.url}\n{where(f.stack, 'declared')}" for f in pins)
                 out.append(
                     f"warning: flake {name!r} has {len(pins)} pins, each with its own packages; "
-                    f"`xin.follow({name!r}, url)` makes them one\n{places}"
+                    f"`xin.project.follow({name!r}, url)` makes them one\n{places}"
                 )
         return out
 
@@ -1558,7 +1558,7 @@ class State:
         for name, (_, stack) in self.follows.items():
             if name not in self.flakes:
                 known = ", ".join(sorted(self.flakes)) or "none"
-                raise XinError(f"xin.follow({name!r}): no flake has this name (declared: {known})\n{where(stack, 'followed')}")
+                raise XinError(f"xin.project.follow({name!r}): no flake has this name (declared: {known})\n{where(stack, 'followed')}")
         self.closure(sorted(self.nodes))  # every reference must name a declared node
         g = self.graph()
         for name, ops in self.unexports.items():
@@ -1756,7 +1756,7 @@ def under(
     - `base`: the base of the jobs of libraries that take the caller's
       (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain `xin.build` without a
       base stays an error;
-    - `store`: where builds that don't name a store put their outputs (`xin.store`), ids unchanged:
+    - `store`: where builds that don't name a store put their outputs (`xin.project.store`), ids unchanged:
       `with xin.under(store=lab): …`;
     - `export`: where the exports made inside go, a library's included: `False` nowhere,
       `"qc"` all into the export `qc`, or by name, `{"default": "qc", "plots": False}`. A
@@ -2038,6 +2038,15 @@ def node(path: str) -> Node:
     when the graph is written.
     """
     return Node(absolute_id(path))
+
+
+def job_output(target: Node | Output) -> tuple[str, str]:
+    """The job id and the output's name."""
+    if isinstance(target, Node):
+        return target.id, "out"
+    if isinstance(target, Output):  # pyright: ignore[reportUnnecessaryIsInstance]
+        return target.id, target.name
+    raise XinError(f"expected a node or an output, not {target!r}")
 
 
 # ---------------------------------------------------------------- templates

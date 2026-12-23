@@ -91,7 +91,7 @@ pub(crate) enum StoreCmd {
     /// unless given --yes. The retention window of --trim and --prune: HEAD, bookmarks,
     /// snapshots a result view is named after (`results@<snapshot>/`), today, the last
     /// earlier day with changes, and the earliest and median build of each earlier day with
-    /// changes (see --days, and the program's `xin.retention`); or with --before, those made
+    /// changes (see --days, and the program's `xin.project.retention`); or with --before, those made
     /// since a date. Every snapshot inside it keeps its outputs.
     ///
     /// --prune forgets the snapshots outside the window, and with them the recipes, execution
@@ -165,7 +165,7 @@ pub(crate) enum StoreCmd {
     /// A project store leaves a link behind at `.xin/store` (and moving it back onto that link
     /// replaces the link); the project and its clones are repaired as `xin store attach` would.
     /// A shared store: the projects that use it are repaired if they are yours and on this host;
-    /// in each, change the store's path in its `xin.store(…)`. The others are listed with what to
+    /// in each, change the store's path in its `xin.project.store(…)`. The others are listed with what to
     /// run there.
     Mv {
         #[arg(num_args = 1..=2, required = true, value_name = "[FROM] TO")]

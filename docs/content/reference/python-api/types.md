@@ -126,7 +126,7 @@ What stands for a job's output: a node, one of its outputs, code from [`xin.use`
 
 ## `xin.Remote` {#Remote}
 
-A xin server, from [`xin.remote`](project.md#remote).
+A xin server, from [`xin.project.remote`](project.md#remote).
 
 Its signed results count as built and are downloaded where needed. Not a place for outputs:
 `xin push`.
@@ -174,7 +174,7 @@ already given needs `override=True`.
 
 ## `xin.Store` {#Store}
 
-One of the project's other stores, from [`xin.store`](project.md#store).
+One of the project's other stores, from [`xin.project.store`](project.md#store).
 
 A lookup for builds, fetches and ingests, and a place for outputs (`build(store=lab)`).
 

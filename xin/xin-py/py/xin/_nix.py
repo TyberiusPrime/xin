@@ -34,12 +34,12 @@ type NixValue = None | bool | int | float | str | Template | Sequence[NixValue] 
 class Flake:
     """A named flake, from `xin.flake`: its packages with `Flake.pkg`, `Flake.expr` and `Flake.with_`.
 
-    Or as `xin.nix(…, flake=)`. The project's `xin.follow` replaces `url` for every flake of that
+    Or as `xin.nix(…, flake=)`. The project's `xin.project.follow` replaces `url` for every flake of that
     name."""
 
     __slots__ = ("name", "override_inputs", "stack", "url")
     name: str
-    """The name `xin.follow` matches."""
+    """The name `xin.project.follow` matches."""
     url: str
     """The pin of whoever declared it (a library's own, unless the project follows)."""
     override_inputs: tuple[tuple[str, str | Flake], ...]
@@ -83,7 +83,7 @@ class Flake:
         """The flake's source tree, as Nix fetched it (its `outPath`), as a job: to export,
         read, or give to a job as input. At `/flakes/<flake name>` unless `id=` names it:
         `xin.flake("caveman", url).source_node(export=True)` is `/flakes/caveman`. It follows
-        `xin.follow` as the flake's packages do. The same as
+        `xin.project.follow` as the flake's packages do. The same as
         `xin.nix(id, flake=, expr="_: f.outPath")`."""
         return Packages(self).expr(id if id is not None else f"/flakes/{self.name}", "_: f.outPath", export=export)
 
@@ -171,7 +171,7 @@ class Packages:
         """These packages, changed (this set stays as it is):
         - `under`: the prefix of default ids (`/unfree` → `/unfree/<attr>`), as `xin.under`'s
           (relative: under the `xin.under` where a package is declared). Only ids change:
-          `xin.follow` still matches the flake's name;
+          `xin.project.follow` still matches the flake's name;
         - `config`: nixpkgs' config, over this set's (`{"cudaSupport": True}`);
           `allow_unfree=True` is `config={"allowUnfree": True}`;
         - `overlays`: Nix code, `final: prev: { … }`, after this set's. A t-string's values become

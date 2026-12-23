@@ -61,9 +61,9 @@ A project that's built on a schedule, or a test project, may want other rules. T
 declares them, and `--trim` and `--prune` follow them:
 
 ```python
-xin.retention(days=None, last=10)        # the last ten builds, and HEAD and bookmarks
-xin.retention(last_per_target=3)         # the window, and the last three of each `xin build <targets>`
-xin.retention(prune_pins=False)          # --prune leaves xin.lock alone
+xin.project.retention(days=None, last=10)        # the last ten builds, and HEAD and bookmarks
+xin.project.retention(last_per_target=3)         # the window, and the last three of each `xin build <targets>`
+xin.project.retention(prune_pins=False)          # --prune leaves xin.lock alone
 ```
 
 A snapshot is inside if any rule keeps it. `--days` on the command line overrides `days`.

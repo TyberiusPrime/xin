@@ -865,7 +865,7 @@ fn gc_keeps_manifests_and_prune_removes_them() {
     assert!(!has_manifest(dir, &v1) && has_manifest(dir, &v2));
 }
 
-/// D-116: the program's `xin.retention` decides which snapshots trimming and pruning keep: here the
+/// D-116: the program's `xin.project.retention` decides which snapshots trimming and pruning keep: here the
 /// last two, no activity window; prune follows it.
 #[test]
 fn the_program_declares_its_retention() {
@@ -877,7 +877,7 @@ fn the_program_declares_its_retention() {
     for n in 1..=4 {
         fs::write(
             dir.join("xinfile.py"),
-            format!("import xin\nxin.retention(days=None, last=2)\nxin.literal(\"a\", \"{n}\")\n"),
+            format!("import xin\nxin.project.retention(days=None, last=2)\nxin.literal(\"a\", \"{n}\")\n"),
         )
         .unwrap();
         let o = xin(dir, &["build"]);
@@ -900,12 +900,12 @@ fn the_program_declares_its_retention() {
     // Twice is an error, and says where.
     fs::write(
         dir.join("xinfile.py"),
-        "import xin\nxin.retention(last=2)\nxin.retention(last=3)\n",
+        "import xin\nxin.project.retention(last=2)\nxin.project.retention(last=3)\n",
     )
     .unwrap();
     let o = xin(dir, &["build"]);
     assert!(
-        !o.status.success() && text(&o).contains("xin.retention is declared twice"),
+        !o.status.success() && text(&o).contains("xin.project.retention is declared twice"),
         "{}",
         text(&o)
     );

@@ -105,7 +105,7 @@ pub(crate) fn mv(cx: &Ctx, paths: &[PathBuf]) -> Res<ExitCode> {
         for r in roots {
             let path = PathBuf::from(String::from_utf8_lossy(&r.path).into_owned());
             let fix = format!(
-                "change the path of this store in its xin.store(…) to {}, then run `xin store attach` there",
+                "change the path of this store in its xin.project.store(…) to {}, then run `xin store attach` there",
                 new.display()
             );
             if r.host != host.trim() || r.uid != uid {
@@ -124,7 +124,7 @@ pub(crate) fn mv(cx: &Ctx, paths: &[PathBuf]) -> Res<ExitCode> {
                         path.display()
                     );
                     todo.push(format!(
-                        "{}: change the path of this store in its xin.store(…) to {}",
+                        "{}: change the path of this store in its xin.project.store(…) to {}",
                         path.display(),
                         new.display()
                     ));
