@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Mutation testing: which changes to the code does no test notice? Arguments go to
+# `cargo mutants`, e.g. `-f xin-store/src/gc.rs`, `--shard 1/50` or `--in-diff <file>`; `-j`
+# is the number of mutants tested at once (4). Results: xin/target/mutants/mutants.out/, with what
+# is missed and has no `//mutants::skip` in missed_filtered.txt. Run it in the dev shell.
+#
+# Mutants are broken versions of code that deletes, moves and chmods files, so they run where
+# they can write only to a scratch directory (their /tmp), the results, /proc, cgroups and caches.
+set -euo pipefail
+tools=$(cd "$(dirname "$0")" && pwd)
+cd "$tools/../xin"
+
+# Up to date before the registry becomes read-only.
+cargo fetch --locked --quiet
+
+# On disk: a build directory per -j is too much for a tmpfs. /tmp inside keeps the paths of
+# Unix sockets short.
+results=$PWD/target/mutants
+mkdir -p "$results" "$HOME/.cache/nix" "$HOME/.cache/xin"
+scratch=$(mktemp -d "$PWD/target/mutants-tmp.XXXXXX")
+trap 'chmod -R u+w "$scratch" || true; rm -rf "$scratch"' EXIT # stores are read-only
+
+# CARGO_TARGET_DIR: relative, so that each copy of the workspace has its own.
+# --jobserver false: its pipe is inherited down to the jobs that tests run, and one of them
+# checks that it has no unexpected file descriptors.
+status=0
+bwrap --ro-bind / / --dev-bind /dev /dev --bind /proc /proc \
+  --bind /sys/fs/cgroup /sys/fs/cgroup \
+  --bind "$scratch" /tmp --bind "$results" "$results" \
+  --bind "$HOME/.cache/nix" "$HOME/.cache/nix" --bind "$HOME/.cache/xin" "$HOME/.cache/xin" \
+  --die-with-parent \
+  env TMPDIR=/tmp CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true \
+  CARGO_BUILD_JOBS=8 NEXTEST_PROFILE=mutants CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS-4}" \
+  cargo mutants --jobserver false --output "$results" "$@" || status=$?
+
+if [ -f "$results/mutants.out/missed.txt" ]; then
+  python3 "$tools/filter_mutants.py" | tee "$results/mutants.out/missed_filtered.txt"
+fi
+exit "$status"

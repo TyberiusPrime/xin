@@ -5,3 +5,10 @@
 # Name a test that takes over 30 s, and kill it after 2 minutes: a hung test fails, named,
 # instead of stalling the run.
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# For tools/mutants.sh, which runs the suite of several mutants at once: fewer tests at a time
+# each, and a test that failed only for the load passes when retried. (A mutant is noticed if a
+# test fails every time.)
+[profile.mutants]
+test-threads = 8
+retries = 2

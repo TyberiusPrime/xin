@@ -1,0 +1,685 @@
+ ▐▛███▛█   Claude Code v2.1.357
+▝▜██████▀  Opus 5.6 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+  Dream even bigger with Opus 5.6 and Sonnet 5.6. /model to switch
+
+❯ We're going to add coverage profiling and mutation testing. We got both in    
+  the fastqrab project which I cloned here.                                     
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● xin is the likely target: it's the most recently touched Rust project and has
+  a CLAUDE.md. I'll read its setup alongside the fastqrab originals.
+
+  Ran 10 shell commands · 1 failed (ctrl+o to expand)
+
+● fastqrab's dev/ci/coverage.py now just runs cargo testmap run, though its docs
+  still describe the old script. I'm checking how testmap is configured before
+  porting it. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● testmap looks like the user's own tool, so that's the coverage half. The catch
+  in xin is that tests re-exec through systemd-run and spawn the xin binary, so
+  I need to see how it handles that.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Coverage looks right since testmap gives each PID its own profile file, but
+  dry runs may fail because fence.rs's Landlock blocks the .profraw write at
+  exit. The mutants workspace lives in xin/ with a different target dir, so I'll
+  add the tools and get a test baseline next. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Baseline is 407 passed, 2 skipped. The build and suite run can now go in
+  parallel with the mutant listing.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Collection took 44s. Spawned and scoped processes came through, but one test
+  failed under instrumentation. I'll check that failure and whether dry-run
+  coverage got lost.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The report's results look off in two places: watch.rs shows 1% despite six
+  end-to-end tests, likely because those processes are killed by a signal before
+  writing their profile, and one tracing test fails only under instrumentation.
+  I'm looking into both next. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Landlock isn't the cause, since only a separate thread is fenced. The watch
+  tests' SIGKILL is what loses the profile, so I'll try LLVM's continuous mode
+  (%c) and rerun the trace test. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● %c now works with counter relocation on, and the trace test passes alone, so
+  the failure seems load-dependent rather than coverage-related. Mutation
+  testing runs deliberately broken code that can delete stores, signal PIDs and
+  move processes between cgroups, so I'll check what those mutants can reach
+  before running any of them. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Cgroup kills are safe since they only target directories the job just created.
+  Mutated GC, relocate and chmod code runs as the real user, so I'm moving the
+  whole run into a read-only bubblewrap sandbox, and the PID handling in
+  watch.rs still needs review. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No mutant can produce a PID of 0 or -1, so signals are safe. The simulator in
+  xin-graph/src/sim/ is only used by tests, so I'll leave it out of mutation.
+
+  Now the scripts.
+
+● Bash(cd /project/xin
+      python3 - <<'E'…)
+  ⎿  #!/usr/bin/env python3
+     """Filter cargo-mutants' missed.txt against //mutants::skip comments.
+     … +55 lines (ctrl+o to expand)
+  ⎿  Updated flake.nix +6
+      74            };
+      75            cargoLock.lockFile = "${src}/Cargo.lock";
+      76            doCheck = false;
+      77 +          # %c: counters live in the mapped profile, so what a 
+         +killed process ran counts too                                  
+      78 +          # (the tests of `xin watch` SIGKILL it). Needs the fl
+         +ag tools/coverage.sh sets.                                     
+      79 +          postPatch = ''                                       
+      80 +            substituteInPlace src/collect/coverage_run.rs \    
+      81 +              --replace-fail '{hash}.%p.profraw' '{hash}.%p%c.p
+         +rofraw'                                                        
+      82 +          '';                                                  
+      83          };
+      84 
+      85          hugo-pinned = pkgs.stdenvNoCC.mkDerivation rec {
+  ⎿  Updated .gitignore +2
+      1  target/
+      2  target_claude/
+      3 +mutants.out/                                                    
+      4 +mutants.out.old/                                                
+      5  result
+      6  result-*
+      7  __pycache__/
+  ⎿  Created xin/.testmap.toml +5
+      1 +# `cargo testmap` (tools/coverage.sh)                           
+      2 +[collect]                                                       
+      3 +# Many tests start processes of their own: one test per CPU over
+        +loads the machine, and tests                                    
+      4 +# that depend on timing fail.                                   
+      5 +jobs = 16                                                       
+  ⎿  Created xin/.cargo/mutants.toml +7
+      1 +# `cargo mutants` (tools/mutants.sh)                            
+      2 +profile = "mutants"                                             
+      3 +test_tool = "nextest"                                           
+      4 +# The tests of the lower crates' code are often in the crates ab
+        +ove.                                                            
+      5 +test_workspace = true                                           
+      6 +# The simulated world the tests run the evaluator in: part of th
+        +e tests.                                                        
+      7 +exclude_globs = ["xin-graph/src/sim/**"]                        
+  ⎿  Updated xin/Cargo.toml +5
+      25      zip = { version = "9.9.0", default-features = false, featur
+          es = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "
+          xz", "zstd"] }
+      26 
+      27      insta = { version = "1", features = ["filters"] }
+      28 +                                                               
+      29 +# tools/mutants.sh: built once per mutant, never debugged.     
+      30 +[profile.mutants]                                              
+      31 +  inherits = "test"                                            
+      32 +  debug = "none"                                               
+  ⎿  … +3 files changed
+     tools/coverage.sh
+     tools/mutants.sh
+     tools/filter_mutants.py
+
+● One flaw in what I just wrote: binding the whole workspace writable lets
+  mutants reach the real source tree. I'll send results to target/mutants/ and
+  make only that writable.
+
+● Bash(cd /project/xin
+      python3 - <<'E'…)
+  ⎿  waiting for another Nix process to finish fetching input 'git+file:///
+     project/xin'...
+     warning: Git tree '/project/xin' is dirty
+     … +32 lines (ctrl+o to expand)
+  ⎿  Updated .gitignore -2
+      1  target/
+      2  target_claude/
+      3 -mutants.out/                                                    
+      4 -mutants.out.old/                                                
+      3  result
+      4  result-*
+      5  __pycache__/
+  ⎿  Updated tools/filter_mutants.py +3 -4
+      13  import sys
+      14  from pathlib import Path
+      15 
+      16 -PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent   
+      17 -MISSED_TXT = PROJECT_ROOT / "mutants.out" / "missed.txt"       
+      16 +WORKSPACE = Path(__file__).resolve().parent.parent / "xin"     
+      17 +MISSED_TXT = WORKSPACE / "target" / "mutants" / "mutants.out" /
+         + "missed.txt"                                                  
+      18 
+      19  SKIP_PATTERN = r"//\s*mutants::skip"
+      20 -SKIP_RE = re.compile(SKIP_PATTERN)                             
+      20  SKIP_STARTS_RE = re.compile(r"^" + SKIP_PATTERN)
+      21  MISSED_LINE_RE = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+):(?
+          P<col>\d+): (?P<desc>.+)$")
+      22 
+     ...
+      25      """rg for //mutants::skip comments, return {(file, line): r
+          aw_line}."""
+      26      result = subprocess.run(
+      27          ["rg", "-n", "--no-heading", SKIP_PATTERN, "-g", "*.rs"
+          ],
+      29 -        cwd=PROJECT_ROOT,                                      
+      28 +        cwd=WORKSPACE,                                         
+      29          capture_output=True,
+      30          text=True,
+      31      )
+  ⎿  Updated tools/mutants.sh +12 -10
+       1  #!/usr/bin/env bash
+       2  # Mutation testing: which changes to the code does no test noti
+          ce? Arguments go to
+       3  # `cargo mutants`, e.g. `-f xin-store/src/gc.rs`, `--shard 1/50
+          ` or `--in-diff <file>`; `-j`
+       4 -# is the number of mutants tested at once. Results: xin/mutants
+         -.out/, and what is left                                        
+       5 -# without `//mutants::skip` in missed_filtered.txt there. Run i
+         -t in the dev shell.                                            
+       4 +# is the number of mutants tested at once. Results: xin/target/
+         +mutants/mutants.out/, with what                                
+       5 +# is missed and has no `//mutants::skip` in missed_filtered.txt
+         +. Run it in the dev shell.                                     
+       6  #
+       7  # Mutants are broken versions of code that deletes, moves and c
+          hmods files, so they run where
+       8 -# they can write only to a scratch directory (their /tmp), muta
+         -nts.out, cgroups and caches.                                   
+       8 +# they can write only to a scratch directory (their /tmp), the 
+         +results, cgroups and caches.                                   
+       9  set -euo pipefail
+      10  tools=$(cd "$(dirname "$0")" && pwd)
+      11  cd "$tools/../xin"
+     ...
+      15 
+      16  # On disk: a build directory per -j is too much for a tmpfs. /t
+          mp inside keeps the paths of
+      17  # Unix sockets short.
+      18 -mkdir -p target                                                
+      19 -scratch=$(mktemp -d "$PWD/target/mutants.XXXXXX")              
+      20 -trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT         
+      21 -mkdir -p mutants.out mutants.out.old "$HOME/.cache/nix" "$HOME/
+         -.cache/xin"                                                    
+      18 +results=$PWD/target/mutants                                    
+      19 +mkdir -p "$results" "$HOME/.cache/nix" "$HOME/.cache/xin"      
+      20 +scratch=$(mktemp -d "$PWD/target/mutants-tmp.XXXXXX")          
+      21 +trap 'chmod -R u+w "$scratch" || true; rm -rf "$scratch"' EXIT 
+         +# stores are read-only                                         
+      22 
+      23  # CARGO_TARGET_DIR: relative, so that each copy of the workspac
+          e has its own.
+      24  status=0
+      25  bwrap --ro-bind / / --dev-bind /dev /dev --bind /sys/fs/cgroup
+          /sys/fs/cgroup \
+      26 -  --bind "$scratch" /tmp --bind "$PWD" "$PWD" \                
+      26 +  --bind "$scratch" /tmp --bind "$results" "$results" \        
+      27    --bind "$HOME/.cache/nix" "$HOME/.cache/nix" --bind "$HOME/.c
+          ache/xin" "$HOME/.cache/xin" \
+      28    --die-with-parent \
+      29    env TMPDIR=/tmp CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=tru
+          e \
+      30 -  cargo mutants "$@" || status=$?                              
+      30 +  cargo mutants --output "$results" "$@" || status=$?          
+      31 
+      32 -[ ! -f mutants.out/missed.txt ] || python3 "$tools/filter_mutan
+         -ts.py" | tee mutants.out/missed_filtered.txt                   
+      32 +if [ -f "$results/mutants.out/missed.txt" ]; then              
+      33 +  python3 "$tools/filter_mutants.py" | tee "$results/mutants.ou
+         +t/missed_filtered.txt"                                         
+     … +2 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+● Coverage is right now: all 409 tests pass, and watch.rs went from a false 1%
+  to 75%. Next is a small confined mutation run, in the background. Meanwhile
+  I'll check where to document this.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Background command "Trial mutation run on a few mutants, confined" completed
+  (exit code 0) · delivered to Claude as a GetTask result (3.9k chars)
+
+● The copy builds, but the sandbox tests fail inside my confinement. I need the
+  reason.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Simple cause: /proc was read-only, so nested sandboxes couldn't write their
+  uid maps. I'll bind /proc writable. It only contains the user's own processes'
+  settings, no files.
+
+● Bash(cd /project/xin; sed -i 's|--dev-bind /dev /dev --bind /sys/fs/cgroup
+      /sys/fs/cgroup \\|--dev-bind /dev /dev --bind /proc /proc \\\n  --bind
+      /sys/fs/cgroup /sys…)
+  ⎿  set -euo pipefail
+     tools=$(cd "$(dirname "$0")" && pwd)
+     cd "$tools/../xin"
+     … +88 lines (ctrl+o to expand)
+  ⎿  Updated tools/mutants.sh +3 -2
+       5  # is missed and has no `//mutants::skip` in missed_filtered.txt
+          . Run it in the dev shell.
+       6  #
+       7  # Mutants are broken versions of code that deletes, moves and c
+          hmods files, so they run where
+       8 -# they can write only to a scratch directory (their /tmp), the 
+         -results, cgroups and caches.                                   
+       8 +# they can write only to a scratch directory (their /tmp), the 
+         +results, /proc, cgroups and caches.                            
+       9  set -euo pipefail
+      10  tools=$(cd "$(dirname "$0")" && pwd)
+      11  cd "$tools/../xin"
+     ...
+      22 
+      23  # CARGO_TARGET_DIR: relative, so that each copy of the workspac
+          e has its own.
+      24  status=0
+      25 -bwrap --ro-bind / / --dev-bind /dev /dev --bind /sys/fs/cgroup 
+         -/sys/fs/cgroup \                                               
+      25 +bwrap --ro-bind / / --dev-bind /dev /dev --bind /proc /proc \  
+      26 +  --bind /sys/fs/cgroup /sys/fs/cgroup \                       
+      27    --bind "$scratch" /tmp --bind "$results" "$results" \
+      28    --bind "$HOME/.cache/nix" "$HOME/.cache/nix" --bind "$HOME/.c
+          ache/xin" "$HOME/.cache/xin" \
+      29    --die-with-parent \
+  ⎿  (timeout 10m)
+
+● Down to one failure. That job exits with 9, so I'll see which of its checks
+  fails.
+
+  Ran 1 shell command (ctrl+o to expand)
+● An open file descriptor seems to be passed through to the job, possibly via
+  cargo-mutants' jobserver pipe rather than the confinement. I'll test that and
+  see whether xin leaks inheritable descriptors from make -j. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both checks came back confirmed: the baseline passes with the jobserver off,
+  and the leaked descriptor reproduces with a plain cargo nextest run. I'm now
+  checking why 3 mutants were caught, since a failure elsewhere in the workspace
+  would make every mutant look caught, and the 6 "timeouts" may be false
+  because the 20s auto timeout is shorter than the full suite. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin; python3 - <<'E'
+      p='xin/.cargo/mutants.toml'; s=open(p).read()…)
+  ⎿  33:  bash -c "cp -r --reflink=auto xin-* Cargo.* .config .cargo /tmp/
+     && cd /tmp && cargo nextest run --cargo-profile mutants --no-fail-fast
+     " || status=$?
+     … +12 lines (ctrl+o to expand)
+  ⎿  Updated xin/.cargo/mutants.toml +4
+       3  test_tool = "nextest"
+       4  # The tests of the lower crates' code are often in the crates a
+          bove.
+       5  test_workspace = true
+       6 +# The automatic one is a multiple of the baseline, which tests 
+         +only the mutated crates: less                                  
+       7 +# than the whole workspace takes. nextest kills a hung test lon
+         +g before this.                                                 
+       8 +timeout_multiplier = 1.0                                       
+       9 +minimum_test_timeout = 300                                     
+      10  # The simulated world the tests run the evaluator in: part of t
+          he tests.
+      11  exclude_globs = ["xin-graph/src/sim/**"]
+  ⎿  Updated tools/mutants.sh +3 -1
+      21  trap 'chmod -R u+w "$scratch" || true; rm -rf "$scratch"' EXIT
+          # stores are read-only
+      22 
+      23  # CARGO_TARGET_DIR: relative, so that each copy of the workspac
+          e has its own.
+      24 +# --jobserver false: its pipe is inherited down to the jobs tha
+         +t tests run, and one of them                                   
+      25 +# checks that it has no unexpected file descriptors.           
+      26  status=0
+      27  bwrap --ro-bind / / --dev-bind /dev /dev --bind /proc /proc \
+      28    --bind /sys/fs/cgroup /sys/fs/cgroup \
+     ...
+      30    --bind "$HOME/.cache/nix" "$HOME/.cache/nix" --bind "$HOME/.c
+          ache/xin" "$HOME/.cache/xin" \
+      31    --die-with-parent \
+      32    env TMPDIR=/tmp CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=tru
+          e \
+      31 -  cargo mutants --output "$results" "$@" || status=$?          
+      33 +  cargo mutants --jobserver false --output "$results" "$@" || s
+         +tatus=$?                                                       
+      34 
+      35  if [ -f "$results/mutants.out/missed.txt" ]; then
+      36    python3 "$tools/filter_mutants.py" | tee "$results/mutants.ou
+          t/missed_filtered.txt"
+  ⎿  (timeout 10m)
+
+● All 407 tests pass unmutated, so the setup isn't causing the false catches;
+  timing under load is, with one mutant caught only by an unrelated test. I'll
+  cap load per mutant and retry flaky tests in a separate nextest profile, then
+  rerun the same trial. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That was much slower than before. I'll see where the time goes.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The results are now correct, with 3 real catches, 6 believable misses, and no
+  flaky tests. The mutants took about 3 minutes, and the command hangs at the
+  end while the machine sits idle, so I'm looking for what is blocking it. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The mutation run finished in 121s; the hang is in filter_mutants.py, where rg
+  with no path blocks on stdin in CI or agent pipes. I'm fixing that and killing
+  the stuck process, which also exercises the script's cleanup. · summary
+
+● Bash(cd /project/xin; python3 - <<'E'
+      p='tools/filter_mutants.py'; s=open(p).read()…)
+  ⎿  mutants
+     mutants-tmp.LqXA5b
+     nextest
+     … +49 lines (ctrl+o to expand)
+  ⎿  Updated tools/filter_mutants.py +1
+      26      result = subprocess.run(
+      27          ["rg", "-n", "--no-heading", SKIP_PATTERN, "-g", "*.rs"
+          ],
+      28          cwd=WORKSPACE,
+      29 +        stdin=subprocess.DEVNULL,  # rg would search a pipe ins
+         +tead of the files                                              
+      30          capture_output=True,
+      31          text=True,
+      32      )
+  ⎿  (timeout 1m)
+
+● Background command "Add a mutants test profile and rerun the trial" completed
+  (exit code 0) · delivered to Claude as a GetTask result (4.0k chars)
+
+● Everything works end to end now, so I'm documenting it in CLAUDE.md, checking
+  --in-diff with the subdirectory paths, and running the project's usual checks.
+  · summary
+
+● Bash(cd /project/xin; python3 - <<'E'
+      p='CLAUDE.md'; s=open(p).read()…)
+  ⎿  xin-cli/src/check.rs:117:5: replace cmd -> Res<ExitCode> with Res::new
+     ()
+     xin-cli/src/check.rs:117:5: replace cmd -> Res<ExitCode> with Res::fro
+     … +32 lines (ctrl+o to expand)
+  ⎿  Updated CLAUDE.md +10
+      81    `cargo test`, which runs one test binary after another) and k
+          ills a test that hangs
+      82    (`xin/.config/nextest.toml`). `cargo test` still works. There
+           are no doc-tests (nextest
+      83    skips them): if you add some, run `cargo test --doc` too.
+      84 +- **Coverage:** `tools/coverage.sh` (cargo-testmap, about a min
+         +ute) says which tests cover each line:                         
+      85 +  `testmap/report/index.html` in the target directory. `// cov:
+         +excl-line`,                                                    
+      86 +  `// cov:excl-start` … `// cov:excl-stop` for what can't be te
+         +sted, sparingly.                                               
+      87 +- **Mutation testing:** `tools/mutants.sh` (cargo-mutants) says
+         + which changes to the code no test                             
+      88 +  notices: `xin/target/mutants/mutants.out/missed_filtered.txt`
+         +. All 8000 mutants take many hours:                            
+      89 +  give it files (`-f xin-store/src/gc.rs`), a `--shard 1/50`, o
+         +r a diff:                                                      
+      90 +  `git diff --relative=xin main > xin/target/d; tools/mutants.s
+         +h --in-diff target/d` (not in `/tmp`,                          
+      91 +  which it replaces). `// mutants::skip` on the line of a mutan
+         +t that changes nothing that matters.                           
+      92 +  Always through the script: it confines the mutants, which are
+         + broken versions of code that                                  
+      93 +  deletes files.                                               
+      94  - **Sandbox tests** (`xin-sandbox/tests/build.rs`, `xin-graph/t
+          ests/graph.rs`) need bubblewrap, a systemd user
+      95    session with cgroup delegation and `XIN_BOOTSTRAP` (a static
+          busybox; set by the dev
+      96    shell). Each test re-executes itself in a delegated scope via
+           `scoped()`. Set
+  ⎿  (timeout 5m)
+
+● All green. CLAUDE.md says to commit with jj, so I'll do that.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Coverage profiling and mutation testing now both work in xin, which I took to
+  be the target because it's the active Rust project here. It's committed as
+  a688c413 but not pushed. All 407 tests pass and clippy is clean.
+
+  Coverage: tools/coverage.sh
+
+  - It uses cargo-testmap, as fastqrab does now, and takes about 45 seconds.
+  - Result: 88% of lines are covered. keys.rs and remote.rs in xin-cli are at
+    0%, and accessed.rs is at 10%.
+  - Killed processes: watch.rs first showed 1%, because its tests kill xin watch
+    before it writes its profile. A one-line patch to testmap in flake.nix
+    brings it to 75%; you may want that change upstream.
+
+  Mutation testing: tools/mutants.sh
+
+  - Runtime: there are about 8,000 mutants, so a full run takes many hours.
+    CLAUDE.md shows how to limit it to a file, a shard or a diff. I've only run
+    a 9-mutant trial: 3 caught, 6 missed.
+  - Confinement: mutants are broken versions of code that deletes and chmods
+    files, so they run in bubblewrap. They can write only to a scratch
+    directory, the results, /proc, cgroups, and the nix and xin caches.
+  - Load: some tests fail just because the machine is busy, which made mutants
+    look caught. Failing tests are now retried, with fewer running at once.
+
+  Found along the way
+
+  - xin bug, not fixed: jobs inherit open file descriptors from whatever started
+    xin, for example make -j. To reproduce, run exec 9</dev/null; cargo nextest
+    run netbuild_secrets, which fails.
+  - Possible flaky test: traced_execution_records_what_was_used failed once
+    under heavy load, then passed every time after.
+  - fastqrab has two script bugs I fixed only in the xin copies:
+    - run_mutants.sh stops before filtering whenever a mutant is missed.
+    - filter_mutants.py hangs when stdin is a pipe.
+  - Outdated fastqrab docs: its coverage.md still describes the old coverage.py.
+
+  jj has no name or email configured in this environment. This commit kept your
+  address, but the new empty working-copy commit has none, so set them before
+  you push.
+
+✻ Baked for 21m 31s · done 10:45 PM
+
+※ recap: Coverage profiling and mutation testing from fastqrab now work in xin, committed locally but not pushed. Next, set your jj name and email, then push. Awaiting your decision: whether to fix xin jobs inheriting open file descriptors, described in my last message. (turn off recaps in /config)
+
+❯ I cloned cargo-testmap here, so you can do the patch there. fix the fastqrab  
+  bugs in the fastqrab folder as well please. and the docs. I'll get that       
+  pushed                                                                        
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● testmap should turn on continuous mode by itself, compiler flag included,
+  because %c without the flag just prints errors. I'll check how it passes flags
+  to the build.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Since cargo llvm-cov show-env passes flags through a rustc wrapper, I'll
+  append to whichever variable already carries the instrumentation flag, so
+  project settings in .cargo/config.toml aren't overridden. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The fix works, and flags from the project's config now survive. Next I'm
+  running the final checks in parallel: testmap on xin without the RUSTFLAGS
+  workaround, whether the clippy warnings are mine, and fastqrab's doc tests. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Two things need explaining. Coverage on xin fell from 88% to 69% with the
+  upstream version, so something is being lost. And the Hugo docs test fails.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The Hugo failure is unrelated to my change, since it comes from missing
+  gitignored cookbook pages in this clone. The coverage loss is a real bug in my
+  patch: cargo likely reused builds made before the flag existed, so I'll have
+  testmap record its build flags and rebuild when they change. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That was it. The new testmap discards the stale build once, then gives the
+  full 88% on both runs with no empty profiles. The two clippy warnings are in
+  code I didn't touch. Committing both repos.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The testmap patch and the fastqrab fixes are committed, one commit in each
+  repo, on top of main. The main bookmarks haven't moved, so move them before
+  you push.
+
+  cargo-testmap (7439a4b1)
+
+  - Killed processes now count: testmap adds the needed compiler flag itself,
+    without overriding flags in a project's .cargo/config.toml. This is Linux
+    only.
+  - Stale builds: my first version reused old builds and dropped xin's coverage
+    from 88% to 69%, because cargo doesn't notice the new flag. testmap now
+    rebuilds from scratch when its flags change, so expect one slower run after
+    upgrading.
+  - Tested on xin: 88% total and 75% for watch.rs, twice in a row, without the
+    workaround in xin. All 36 of testmap's tests pass.
+  - I updated DESIGN.md and added an "Unreleased" changelog entry, but didn't
+    bump the version.
+
+  fastqrab (eae14d3f)
+
+  - run_mutants.sh now filters even when mutants were missed, still returns
+    cargo-mutants' exit code, and handles arguments with spaces.
+  - filter_mutants.py no longer hangs when stdin is a pipe.
+  - coverage.md now describes cargo testmap run, the markers testmap
+    understands, and mutation testing.
+  - I tested the scripts with a stand-in for cargo, not a real mutation run.
+
+  Things I noticed in fastqrab but left alone
+
+  - Failing test: test_hugo_builds_documentation_site fails in this clone
+    because the generated cookbook pages are missing; my docs change isn't the
+    cause. The other 9 tests in that file pass; I didn't run the rest of the
+    suite.
+  - Markers with no effect: cov:exl-line (a typo) appears twice in
+    fastqrab-config/src/lib.rs. A bare //cov:ignore appears three times in
+    pipeline.rs and pipeline_workpool.rs, where testmap expects cov:ignore-line.
+  - Misleading name: dev/ci/coverage.py is actually a bash script.
+
+  xin still uses testmap 0.2.0 with my local patch. Once you've released a new
+  version, xin should move to it and drop both that patch and the RUSTFLAGS line
+  in tools/coverage.sh. Remove them together with the upgrade, because LLVM may
+  reject the flag if it's set twice.
+
+✻ Churned for 6m 29s · done 10:58 PM
+※ recap: Coverage profiling and mutation testing now work in xin, and the related cargo-testmap and fastqrab fixes are committed but unpushed. Next, move the main bookmark in both repos, push, and release a new cargo-testmap version so xin can drop its local patch. (turn off recaps in /config)
+
+❯ I'm trying to run testmap myself, nix develop, then                           
+  cargo testmap --  --help                                                      
+  error: unexpected argument '--manifest-path' found                            
+                                                                                
+  Usage: cargo-testmap <COMMAND>                                                
+                                                                                
+  For more information, try '--help'.                                           
+
+● The culprit is the dev shell's cargo wrapper. Outside a Cargo project, such as
+  at the repo root, it adds --manifest-path, which testmap doesn't accept.
+  There's also a trap I left: running cargo testmap directly skips the flag set
+  in tools/coverage.sh, so coverage would come out wrong. I'll fix both in the
+  wrapper.
+
+● Bash(cd /project/xin; jj st | head -5; python3 - <<'E'
+      def ed(p,*rs):…)
+  ⎿  The working copy has no changes.
+     Working copy  (@) : wxyoplqt b60fd549 (empty) (no description set)
+     Parent commit (@-): kkuktzwl a688c413 Coverage per test (cargo-testmap
+     … +54 lines (ctrl+o to expand)
+  ⎿  Updated flake.nix +9 -1
+      44            real=${rust}/bin/cargo
+      45            case "''${1-}" in
+      46              "" | -* | +*) exec "$real" "$@" ;;
+      47 +            testmap)                                           
+      48 +              # It has no --manifest-path. The flag is for the 
+         +%c in cargo-testmap below.                                     
+      49 +              export RUSTFLAGS="''${RUSTFLAGS-} -Cllvm-args=-ru
+         +ntime-counter-relocation"                                      
+      50 +              if [ -n "''${XIN_REPO-}" ] && ! "$real" locate-pr
+         +oject >/dev/null 2>&1; then                                    
+      51 +                cd "$XIN_REPO/xin"                             
+      52 +              fi                                               
+      53 +              exec "$real" "$@"                                
+      54 +              ;;                                               
+      55            esac
+      56            if [ -n "''${XIN_REPO-}" ] && ! "$real" locate-projec
+          t >/dev/null 2>&1; then
+      57              case " $* " in
+     ...
+      83            cargoLock.lockFile = "${src}/Cargo.lock";
+      84            doCheck = false;
+      85            # %c: counters live in the mapped profile, so what a 
+          killed process ran counts too
+      78 -          # (the tests of `xin watch` SIGKILL it). Needs the fl
+         -ag tools/coverage.sh sets.                                     
+      86 +          # (the tests of `xin watch` SIGKILL it). Needs the fl
+         +ag cargo-anywhere sets.                                        
+      87            postPatch = ''
+      88              substituteInPlace src/collect/coverage_run.rs \
+      89                --replace-fail '{hash}.%p.profraw' '{hash}.%p%c.p
+          rofraw'
+  ⎿  Updated tools/coverage.sh -2
+       5  set -euo pipefail
+       6  cd "$(dirname "$0")/../xin"
+       7 
+       8 -# For the %c in flake.nix's cargo-testmap: coverage of processe
+         -s that are killed.                                             
+       9 -export RUSTFLAGS="${RUSTFLAGS-} -Cllvm-args=-runtime-counter-re
+         -location"                                                      
+       8  exec cargo testmap run "$@"
+  ⎿  (timeout 6m 40s)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Fixed and committed in xin (97c07ad6). Leave your nix develop shell and enter
+  it again, then use this, without the --:
+
+  cargo testmap --help
+  cargo testmap run
+
+  With the --, testmap reads --help as a subcommand and rejects it.
+
+  - Cause: when you're outside a Cargo project, such as at xin's repo root, the
+    dev shell's cargo wrapper adds --manifest-path. testmap doesn't know that
+    option. The wrapper now switches to xin/ for testmap instead.
+  - Also fixed: only tools/coverage.sh set the compiler flag that my testmap
+    patch needs, so running cargo testmap directly would have given wrong
+    coverage. The wrapper now sets it, and both ways work.
+
+  I ran it from the repo root with a filter, and did a full run through the
+  script: 88% coverage, as before.
+
+  Where the report goes: xin/target/testmap/report/index.html, or under
+  CARGO_TARGET_DIR if you've set that. testmap ignores the target-dir in your
+  ~/.cargo/config.toml.
+
+  Before you push: this commit has no author, because jj has no name or email
+  configured where I run. From your own shell, with your identity configured,
+  run jj metaedit --update-author -r 97c07ad6.
+
+  When xin moves to the new testmap release, the RUSTFLAGS line to remove is now
+  in the wrapper in flake.nix, not in tools/coverage.sh.
+
+✻ Crunched for 1m 24s · done 11:36 PM

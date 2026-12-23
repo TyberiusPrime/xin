@@ -64,6 +64,24 @@
           ]
         );
 
+        # Which tests cover which line (tools/coverage.sh). Not in nixpkgs.
+        cargo-testmap = pkgs.rustPlatform.buildRustPackage rec {
+          pname = "cargo-testmap";
+          version = "0.2.0";
+          src = pkgs.fetchCrate {
+            inherit pname version;
+            hash = "sha256-4YaqriXA526ZzBOrtrspwpKPhnDmuFT2v5HY+3fF6V4=";
+          };
+          cargoLock.lockFile = "${src}/Cargo.lock";
+          doCheck = false;
+          # %c: counters live in the mapped profile, so what a killed process ran counts too
+          # (the tests of `xin watch` SIGKILL it). Needs the flag tools/coverage.sh sets.
+          postPatch = ''
+            substituteInPlace src/collect/coverage_run.rs \
+              --replace-fail '{hash}.%p.profraw' '{hash}.%p%c.profraw'
+          '';
+        };
+
         hugo-pinned = pkgs.stdenvNoCC.mkDerivation rec {
           pname = "hugo";
           version = "0.172.0"; # whatever your sites currently build with
@@ -147,7 +165,10 @@
             cargo-anywhere # first: shadows rust's cargo
             pkgs.bacon
             pkgs.bubblewrap
+            pkgs.cargo-llvm-cov # cargo-testmap needs it
+            pkgs.cargo-mutants # tools/mutants.sh
             pkgs.cargo-nextest
+            cargo-testmap # tools/coverage.sh
             #pkgs.mold
             #pkgs.pkg-config
             pkgs.ripgrep

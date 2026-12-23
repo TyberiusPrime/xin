@@ -1,0 +1,5 @@
+# `cargo testmap` (tools/coverage.sh)
+[collect]
+# Many tests start processes of their own: one test per CPU overloads the machine, and tests
+# that depend on timing fail.
+jobs = 16

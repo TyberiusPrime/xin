@@ -81,6 +81,16 @@ The one exception: `docs/content/explanation/_index.md` points to `docs/design.m
   `cargo test`, which runs one test binary after another) and kills a test that hangs
   (`xin/.config/nextest.toml`). `cargo test` still works. There are no doc-tests (nextest
   skips them): if you add some, run `cargo test --doc` too.
+- **Coverage:** `tools/coverage.sh` (cargo-testmap, about a minute) says which tests cover each line:
+  `testmap/report/index.html` in the target directory. `// cov:excl-line`,
+  `// cov:excl-start` … `// cov:excl-stop` for what can't be tested, sparingly.
+- **Mutation testing:** `tools/mutants.sh` (cargo-mutants) says which changes to the code no test
+  notices: `xin/target/mutants/mutants.out/missed_filtered.txt`. All 8000 mutants take many hours:
+  give it files (`-f xin-store/src/gc.rs`), a `--shard 1/50`, or a diff:
+  `git diff --relative=xin main > xin/target/d; tools/mutants.sh --in-diff target/d` (not in `/tmp`,
+  which it replaces). `// mutants::skip` on the line of a mutant that changes nothing that matters.
+  Always through the script: it confines the mutants, which are broken versions of code that
+  deletes files.
 - **Sandbox tests** (`xin-sandbox/tests/build.rs`, `xin-graph/tests/graph.rs`) need bubblewrap, a systemd user
   session with cgroup delegation and `XIN_BOOTSTRAP` (a static busybox; set by the dev
   shell). Each test re-executes itself in a delegated scope via `scoped()`. Set

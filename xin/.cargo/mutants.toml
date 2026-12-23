@@ -1,0 +1,11 @@
+# `cargo mutants` (tools/mutants.sh)
+profile = "mutants"
+test_tool = "nextest"
+# The tests of the lower crates' code are often in the crates above.
+test_workspace = true
+# The automatic one is a multiple of the baseline, which tests only the mutated crates: less
+# than the whole workspace takes. nextest kills a hung test long before this.
+timeout_multiplier = 1.0
+minimum_test_timeout = 300
+# The simulated world the tests run the evaluator in: part of the tests.
+exclude_globs = ["xin-graph/src/sim/**"]
