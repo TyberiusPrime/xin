@@ -44,6 +44,14 @@
           real=${rust}/bin/cargo
           case "''${1-}" in
             "" | -* | +*) exec "$real" "$@" ;;
+            testmap)
+              # It has no --manifest-path. The flag is for the %c in cargo-testmap below.
+              export RUSTFLAGS="''${RUSTFLAGS-} -Cllvm-args=-runtime-counter-relocation"
+              if [ -n "''${XIN_REPO-}" ] && ! "$real" locate-project >/dev/null 2>&1; then
+                cd "$XIN_REPO/xin"
+              fi
+              exec "$real" "$@"
+              ;;
           esac
           if [ -n "''${XIN_REPO-}" ] && ! "$real" locate-project >/dev/null 2>&1; then
             case " $* " in
@@ -75,7 +83,7 @@
           cargoLock.lockFile = "${src}/Cargo.lock";
           doCheck = false;
           # %c: counters live in the mapped profile, so what a killed process ran counts too
-          # (the tests of `xin watch` SIGKILL it). Needs the flag tools/coverage.sh sets.
+          # (the tests of `xin watch` SIGKILL it). Needs the flag cargo-anywhere sets.
           postPatch = ''
             substituteInPlace src/collect/coverage_run.rs \
               --replace-fail '{hash}.%p.profraw' '{hash}.%p%c.profraw'

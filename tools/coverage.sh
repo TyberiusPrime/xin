@@ -5,6 +5,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/../xin"
 
-# For the %c in flake.nix's cargo-testmap: coverage of processes that are killed.
-export RUSTFLAGS="${RUSTFLAGS-} -Cllvm-args=-runtime-counter-relocation"
 exec cargo testmap run "$@"
