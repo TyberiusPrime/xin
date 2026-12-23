@@ -1,6 +1,7 @@
 //! `xin job diff` (D-166): two results of one job, side by side. By default its latest successful
 //! run and the latest one of an earlier recipe: how the definition changed (the graph's node,
-//! and which inputs got a new recipe), then which files of the outputs differ. With `--conflict`
+//! and which inputs got a new recipe), then which files of the outputs differ. The sides can be
+//! runs or builds (D-186). With `--conflict`
 //! the results one recipe gave (D-93): the accepted one and each other, and with three or more
 //! the files that vary between them.
 
@@ -17,7 +18,7 @@ use crate::check::{evidence, get, snapshot_graph, source_evidence, str_of};
 use crate::context::project_of;
 use crate::format::{outs, plural, short, snap8, utc};
 use crate::log::{Run, runs_of, versions};
-use crate::snapshot::{jobs, latest_job, parse_id};
+use crate::snapshot::{jobs, latest_job, parse_id, resolve_snap};
 
 /// `xin job diff <job> [a] [b]`, or with `conflict` `xin job diff <job> --conflict [a] [b]`.
 pub fn diff(
@@ -40,13 +41,15 @@ pub fn diff(
 
 /// One side of a comparison of versions: a run, or for a source a build's reading.
 struct Side {
-    /// `run 7`, `the build of <time>`.
+    /// `run 7`, `build 24d6d1a7`.
     label: String,
     /// When: `2026-12-20 10:00 UTC`.
     when: String,
     ih: Option<Ih>,
     /// The snapshot its definition is read from (`None`: none has it any more).
     snap: Option<Snap>,
+    /// Given as a snapshot (D-186), not as a run.
+    by_build: bool,
     outputs: BTreeMap<String, Oh>,
 }
 
@@ -85,81 +88,198 @@ fn snap_with(store: &Store, job: &str, ih: &Ih) -> Res<Option<Snap>> {
     Ok(None)
 }
 
-fn versions_diff(store: &Store, job: &str, sides: &[String]) -> Res<ExitCode> {
-    let (_, entry) = latest_job(store, job)?.with_context(|| {
+/// What a side was given as (D-186): a run (its index), or a snapshot.
+enum Given {
+    Run(usize),
+    Build(Snap),
+}
+
+/// A number the job has a run of is that run; anything else is a snapshot (`HEAD~n`, a
+/// bookmark, a hash prefix, which may be all digits too).
+fn given(store: &Store, job: &str, what: &str, runs: usize) -> Res<Given> {
+    let number = what.parse::<usize>().ok().filter(|n| n.to_string() == what);
+    if let Some(n) = number.filter(|n| (1..=runs).contains(n)) {
+        return Ok(Given::Run(n - 1));
+    }
+    match resolve_snap(store, what) {
+        Ok(snap) => Ok(Given::Build(snap)),
+        Err(_) if number.is_some() => Err(err!(
+            "{job} has no run {what} (it has {runs}, see `xin job log {} --list`), and no snapshot matches it",
+            xin_graph::shell_word(job)
+        )),
+        Err(e) => Err(e).wrap(|e| format!("{what}: not a run number, and {e}")),
+    }
+}
+
+/// The result `job` had in snapshot `snap`, as a side (D-186): also one no run is recorded of
+/// here (from a remote), and a source's content.
+fn build_side(store: &Store, job: &str, snap: &Snap, runs: &[Run]) -> Res<Side> {
+    let build = snap8(snap);
+    let (m, mut entries) = jobs(store, snap)?;
+    if m.get("finished") != Some(&Value::Bool(true)) {
+        return Err(err!(
+            "build {build} has no result yet (still running, or xin was killed)"
+        ));
+    }
+    let entry = entries.remove(job).with_context(|| {
         format!(
-            "{job}: not a job of any snapshot in the history (built yet?){}",
-            crate::snapshot::did_you_mean(store, job, None)
+            "{job} is not a job of build {build}{}",
+            crate::snapshot::did_you_mean(store, job, Some(snap))
         )
     })?;
-    let q = xin_graph::shell_word(job);
-    let (a, b) = if entry_source(&entry).is_some() {
-        if !sides.is_empty() {
-            return Err(err!(
-                "{job} is an ingest or reference: nothing runs, so there are no runs to name; \
-                 without them it compares the latest two contents the builds read"
-            ));
-        }
-        match source_sides(store, job)? {
-            Some(ab) => ab,
-            None => {
-                println!("{job}: every build read the same content");
-                return Ok(ExitCode::SUCCESS);
-            }
-        }
-    } else {
-        let runs = runs_of(store, &versions(store, job)?)?;
-        let ok: Vec<(usize, &Run, BTreeMap<String, Oh>)> = runs
+    let state = str_of(&entry, "state");
+    let outputs: BTreeMap<String, Oh> = match entry.get("outputs") {
+        Some(Value::Object(o)) => o
             .iter()
-            .enumerate()
-            .filter_map(|(i, r)| Some((i + 1, r, run_outputs(r)?)))
-            .collect();
-        if ok.is_empty() {
-            return Err(err!(
-                "{job}: no successful run of it is recorded in this store (nothing ran here: \
-                 a nix node, or a result from another store)"
-            ));
-        }
-        let pick = |given: &str| -> Res<(usize, &Run, BTreeMap<String, Oh>)> {
-            let n: usize = given.parse().map_err(|_| {
-                err!(
-                    "{given}: not a run number (the N of `run N/M` in \
-                     `xin job log {q} --list`)"
-                )
-            })?;
-            ok.iter().find(|(i, ..)| *i == n).cloned().with_context(|| {
-                format!("{job} has no successful run {n} (see `xin job log {q} --list`)")
+            .filter_map(|(k, v)| match v {
+                Value::Str(s) => Some((k.clone(), parse_id::<Oh>(s)?)),
+                _ => None,
             })
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    if outputs.is_empty() {
+        let why = match (state, str_of(&entry, "why").lines().next()) {
+            ("resolved", _) => ", provided by Nix: xin has no outputs of it to compare".to_owned(),
+            (_, Some(why)) => format!(": {why}"),
+            _ => String::new(),
         };
-        let latest = ok.last().expect("not empty").clone();
-        let (a, b) = match sides {
-            [] => {
-                let Some(a) = ok.iter().rev().find(|(_, r, _)| r.ih != latest.1.ih) else {
-                    println!(
-                        "{job}: all its successful runs ({}) had the same recipe, ih_{}: \
-                         nothing to compare (results of that recipe that differ: \
-                         \"xin job diff {q} --conflict\")",
-                        ok.len(),
-                        short(&latest.1.ih)
-                    );
-                    return Ok(ExitCode::SUCCESS);
-                };
-                (a.clone(), latest)
-            }
-            [a] => (pick(a)?, latest),
-            [a, b] => (pick(a)?, pick(b)?),
-            _ => unreachable!("clap takes at most two"),
-        };
-        if a.0 == b.0 {
-            let others: Vec<String> = ok
-                .iter()
-                .filter(|(i, ..)| *i != a.0)
-                .map(|(i, ..)| i.to_string())
-                .collect();
+        return Err(err!("{job} has no result in build {build} ({state}{why})"));
+    }
+    let int = |k: &str| match m.get(k) {
+        Some(Value::Int(i)) => Some(*i),
+        _ => None,
+    };
+    let from = crate::snapshot::run_behind(store, snap, &entry, int("end_ms").unwrap_or(i64::MAX))?
+        .map(|r| {
+            let n = runs.iter().position(|x| x.rel == r.rel);
+            let name = n.map_or_else(|| "a run".to_owned(), |n| format!("run {}", n + 1));
+            format!(" ({name}, started {} UTC)", utc(r.int("start_ms")))
+        })
+        .unwrap_or_default();
+    Ok(Side {
+        label: format!("build {build}"),
+        when: format!(
+            "of {} UTC, {state}{from}",
+            utc(int("time_ms").unwrap_or_default())
+        ),
+        ih: parse_id::<Ih>(str_of(&entry, "ih")),
+        snap: Some(*snap),
+        by_build: true,
+        outputs,
+    })
+}
+
+/// The latest build of the history that had a result of `job`.
+fn latest_with_result(store: &Store, job: &str) -> Res<Option<Snap>> {
+    let mut seen = BTreeSet::new();
+    for e in store.history().pass()?.iter().rev() {
+        if seen.insert(e.snap)
+            && let Some(j) = jobs(store, &e.snap)?.1.get(job)
+            && matches!(j.get("outputs"), Some(Value::Object(o)) if !o.is_empty())
+        {
+            return Ok(Some(e.snap));
+        }
+    }
+    Ok(None)
+}
+
+/// A run as a side.
+fn run_side(store: &Store, job: &str, runs: &[Run], i: usize) -> Res<Side> {
+    let (n, r) = (i + 1, &runs[i]);
+    let outputs = run_outputs(r).with_context(|| {
+        format!(
+            "{job} has no successful run {n} (see `xin job log {} --list`)",
+            xin_graph::shell_word(job)
+        )
+    })?;
+    // When the job started, and the build it ran in: `xin job history` has that one's time.
+    let build = store
+        .history()
+        .pass()?
+        .iter()
+        .find(|e| e.snap.to_string() == r.str("snapshot"))
+        .map(|e| format!(" in build {} of {} UTC", snap8(&e.snap), utc(e.time_ms)))
+        .unwrap_or_default();
+    Ok(Side {
+        label: format!("run {n}"),
+        when: format!("started {} UTC{build}", utc(r.int("start_ms"))),
+        ih: Some(r.ih),
+        snap: snap_with(store, job, &r.ih)?,
+        by_build: false,
+        outputs,
+    })
+}
+
+/// The sides without any given: the latest successful run, and the latest one of an earlier
+/// recipe. `None`: there is no such pair (it said so).
+fn default_sides(store: &Store, job: &str, runs: &[Run]) -> Res<Option<(Side, Side)>> {
+    let ok: Vec<usize> = (0..runs.len())
+        .filter(|&i| run_outputs(&runs[i]).is_some())
+        .collect();
+    let Some(&latest) = ok.last() else {
+        return Err(err!(
+            "{job}: no successful run of it is recorded in this store (nothing ran here: \
+             a nix node, or a result from another store); name two builds to compare its \
+             results in them"
+        ));
+    };
+    let Some(&before) = ok.iter().rev().find(|&&i| runs[i].ih != runs[latest].ih) else {
+        println!(
+            "{job}: all its successful runs ({}) had the same recipe, ih_{}: \
+             nothing to compare (results of that recipe that differ: \
+             \"xin job diff {} --conflict\")",
+            ok.len(),
+            short(&runs[latest].ih),
+            xin_graph::shell_word(job)
+        );
+        return Ok(None);
+    };
+    Ok(Some((
+        run_side(store, job, runs, before)?,
+        run_side(store, job, runs, latest)?,
+    )))
+}
+
+/// The sides given (D-186): one is compared with the latest of its kind.
+fn given_sides(
+    store: &Store,
+    job: &str,
+    sides: &[String],
+    source: bool,
+    runs: &[Run],
+) -> Res<(Side, Side)> {
+    let q = xin_graph::shell_word(job);
+    // Nothing runs for a source: a number can only be a snapshot's.
+    let parse = |what: &str| match source {
+        true if what.parse::<usize>().is_ok() && resolve_snap(store, what).is_err() => Err(err!(
+            "{job} is an ingest or reference: nothing runs, so there are no runs to name; \
+             name builds (`HEAD~n`, a bookmark, a snapshot hash prefix)"
+        )),
+        _ => given(store, job, what, runs.len()),
+    };
+    let ok = |i: &usize| run_outputs(&runs[*i]).is_some();
+    let a = parse(&sides[0])?;
+    let b = match (sides.get(1), &a) {
+        (Some(b), _) => parse(b)?,
+        (None, Given::Run(i)) => Given::Run((0..runs.len()).rev().find(ok).unwrap_or(*i)),
+        (None, Given::Build(_)) => Given::Build(
+            latest_with_result(store, job)?
+                .with_context(|| format!("{job} has no result in any build of the history"))?,
+        ),
+    };
+    match (&a, &b) {
+        (Given::Run(i), Given::Run(j)) if i == j => {
+            // Not a successful one: say that.
+            run_side(store, job, runs, *i)?;
             let which = match sides {
-                [_] => format!("run {} is {job}'s latest successful run", a.0),
-                _ => format!("both are run {}", a.0),
+                [_] => format!("run {} is {job}'s latest successful run", i + 1),
+                _ => format!("both are run {}", i + 1),
             };
+            let others: Vec<String> = (0..runs.len())
+                .filter(|k| k != i && ok(k))
+                .map(|k| (k + 1).to_string())
+                .collect();
             return Err(match others.is_empty() {
                 true => err!("{which}, and there is no other to compare it with"),
                 false => err!(
@@ -168,26 +288,50 @@ fn versions_diff(store: &Store, job: &str, sides: &[String]) -> Res<ExitCode> {
                 ),
             });
         }
-        let history = store.history().pass()?;
-        // When the job started, and the build it ran in: `xin job history` has that one's time.
-        let when = |r: &Run| {
-            let build = history
-                .iter()
-                .find(|e| e.snap.to_string() == r.str("snapshot"))
-                .map(|e| format!(" in build {} of {} UTC", snap8(&e.snap), utc(e.time_ms)))
-                .unwrap_or_default();
-            format!("started {} UTC{build}", utc(r.int("start_ms")))
-        };
-        let side = |(n, r, outputs): (usize, &Run, BTreeMap<String, Oh>)| -> Res<Side> {
-            Ok(Side {
-                label: format!("run {n}"),
-                when: when(r),
-                ih: Some(r.ih),
-                snap: snap_with(store, job, &r.ih)?,
-                outputs,
-            })
-        };
-        (side(a)?, side(b)?)
+        (Given::Build(x), Given::Build(y)) if x == y => {
+            let which = match sides {
+                [_] => format!("build {} is the latest with a result of {job}", snap8(x)),
+                _ => format!("both are build {}", snap8(x)),
+            };
+            return Err(err!(
+                "{which}: nothing to compare (its builds: `xin job history {q}`)"
+            ));
+        }
+        _ => {}
+    }
+    let side = |g: &Given| match g {
+        Given::Run(i) => run_side(store, job, runs, *i),
+        Given::Build(snap) => build_side(store, job, snap, runs),
+    };
+    Ok((side(&a)?, side(&b)?))
+}
+
+fn versions_diff(store: &Store, job: &str, sides: &[String]) -> Res<ExitCode> {
+    let (_, entry) = latest_job(store, job)?.with_context(|| {
+        format!(
+            "{job}: not a job of any snapshot in the history (built yet?){}",
+            crate::snapshot::did_you_mean(store, job, None)
+        )
+    })?;
+    let q = xin_graph::shell_word(job);
+    let source = entry_source(&entry).is_some();
+    let runs = match source {
+        true => vec![],
+        false => runs_of(store, &versions(store, job)?)?,
+    };
+    let found = match (sides, source) {
+        ([], true) => {
+            let ab = source_sides(store, job)?;
+            if ab.is_none() {
+                println!("{job}: every build read the same content");
+            }
+            ab
+        }
+        ([], false) => default_sides(store, job, &runs)?,
+        _ => Some(given_sides(store, job, sides, source, &runs)?),
+    };
+    let Some((a, b)) = found else {
+        return Ok(ExitCode::SUCCESS);
     };
 
     let ih = |s: &Side| {
@@ -196,12 +340,19 @@ fn versions_diff(store: &Store, job: &str, sides: &[String]) -> Res<ExitCode> {
     };
     println!("--- {}  {}{}", a.label, a.when, ih(&a));
     println!("+++ {}  {}{}", b.label, b.when, ih(&b));
+    if a.ih == b.ih && a.outputs == b.outputs {
+        // One recipe's results conflict only if they are different (D-185).
+        println!(
+            "\n{}",
+            match (a.ih.is_some(), a.by_build || b.by_build) {
+                (false, _) => "the same content",
+                (_, true) => "the same recipe and the same result",
+                _ => "the same recipe, and it gave the same outputs both times",
+            }
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     if a.ih.is_some() && a.ih == b.ih {
-        // Two runs of one recipe conflict only if they gave different outputs (D-185).
-        if a.outputs == b.outputs {
-            println!("\nthe same recipe, and it gave the same outputs both times");
-            return Ok(ExitCode::SUCCESS);
-        }
         println!("\nthe same recipe: their outputs conflict (\"xin job diff {q} --conflict\")");
     } else {
         definition(store, job, &a, &b)?;
@@ -239,6 +390,7 @@ fn source_sides(store: &Store, job: &str) -> Res<Option<(Side, Side)>> {
         when: format!("{} UTC", utc(t)),
         ih: None,
         snap: Some(snap),
+        by_build: false,
         outputs: [("out".to_owned(), oh)].into(),
     };
     Ok(Some((side(as_, at, ao), side(bs, bt, bo))))
@@ -296,6 +448,11 @@ fn definition(store: &Store, job: &str, a: &Side, b: &Side) -> Res<()> {
             None => (true, str_of(j, "ih").to_owned()),
         })
     };
+    // Between two builds, an input is compared between them too.
+    let builds = match a.by_build && b.by_build {
+        true => format!(" {} {}", snap8(&sa), snap8(&sb)),
+        false => String::new(),
+    };
     let mut inputs = vec![];
     for id in deps {
         if let (Some((build, x)), Some((_, y))) = (what(&ea, id), what(&eb, id))
@@ -303,7 +460,7 @@ fn definition(store: &Store, job: &str, a: &Side, b: &Side) -> Res<()> {
         {
             let how = if build { "a new recipe" } else { "new content" };
             inputs.push(format!(
-                "input {id}: {how}    \"xin job diff {}\"",
+                "input {id}: {how}    \"xin job diff {}{builds}\"",
                 xin_graph::shell_word(id)
             ));
         }

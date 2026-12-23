@@ -119,10 +119,12 @@ pub(crate) enum JobCmd {
         /// A job id.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
-        /// What to compare: run numbers (the N of `run N/M` in `xin job log <job>
-        /// --list`; one: it against the latest). With `--conflict`, results: a letter or a run
-        /// number of `xin job log <ih> --list` (one: it against the accepted result).
-        #[arg(num_args = 0..=2, value_name = "RUN")]
+        /// What to compare: builds, by `HEAD~n`, a bookmark or a snapshot hash prefix (the
+        /// job's result there; see `xin job history <job>`), or runs, by number (the N of
+        /// `run N/M` in `xin job log <job> --list`). One: it against the latest. With
+        /// `--conflict`, results: a letter or a run number of `xin job log <ih> --list` (one: it
+        /// against the accepted result).
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), num_args = 0..=2, value_name = "BUILD|RUN")]
         sides: Vec<String>,
         /// Compare the results one recipe gave: a conflict, as `xin check` finds it.
         #[arg(long)]

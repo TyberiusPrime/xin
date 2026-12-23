@@ -497,16 +497,17 @@ node's fields that changed, the inputs with a new recipe, then per output the fi
 With `--conflict`, the results its recipe gave (the accepted one and the others runs gave, lettered
 A, B, …), the files that vary between them, and each against the accepted one.
 
-Usage: xin job diff [OPTIONS] <JOB> [RUN]...
+Usage: xin job diff [OPTIONS] <JOB> [BUILD|RUN]...
 
 Arguments:
   <JOB>
           A job id
 
-  [RUN]...
-          What to compare: run numbers (the N of `run N/M` in `xin job log <job> --list`; one: it
-          against the latest). With `--conflict`, results: a letter or a run number of `xin job log
-          <ih> --list` (one: it against the accepted result)
+  [BUILD|RUN]...
+          What to compare: builds, by `HEAD~n`, a bookmark or a snapshot hash prefix (the job's
+          result there; see `xin job history <job>`), or runs, by number (the N of `run N/M` in `xin
+          job log <job> --list`). One: it against the latest. With `--conflict`, results: a letter
+          or a run number of `xin job log <ih> --list` (one: it against the accepted result)
 
 Options:
       --conflict

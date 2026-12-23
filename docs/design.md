@@ -5459,3 +5459,17 @@ the latest run compared it with itself, and said "their outputs conflict" of any
 - **One recipe, the same outputs:** it says so. "Conflict" is for different ones.
 - **The two times are labelled:** when the job started, and the build it ran in with that one's
   time, which is what `xin job history` shows. In a long build they are hours apart.
+
+**D-186. `xin job diff` takes builds as well as runs** (implemented: `given`, `build_side` in
+`xin-cli/src/job_diff.rs`; the test `job_diff_shows_how_a_job_changed`; refines D-166, D-185). What one
+has at hand is a snapshot, from `xin job history` or `xin snapshot diff`, not a run number.
+- **A snapshot** (`HEAD~n`, a bookmark, a hash prefix) stands for the result the job had in that
+  build: built there, cached (the header names the run that made it), or from a remote, which has no
+  run here. The definition is read from that very snapshot. One alone is compared with the latest
+  build that has a result; ingests and references can be compared so too.
+- **A number is a run if the job has that run,** else a snapshot whose hash begins so. The two mix.
+- **The same result in both** is said, not an error; a job without a result there (failed, skipped,
+  not in it) is one, and so is a build against itself.
+- **Between two builds, the hints for changed inputs name the two as well.**
+- **`TIME (UTC)` is `BUILD STARTED (UTC)`** in `xin job history` and `xin snapshot list`: beside TOOK
+  (D-183), "time" read as the job's.

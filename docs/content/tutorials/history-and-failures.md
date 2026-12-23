@@ -13,7 +13,7 @@ find out why.
 
 ```console
 $ xin snapshot list
-TIME (UTC)           SNAPSHOT  REFS  TARGETS  INPUTS  BUILT  CACHED  FAILED  …
+BUILD STARTED (UTC)  SNAPSHOT  REFS  TARGETS  INPUTS  BUILT  CACHED  FAILED  …
 2026-12-12 18:59:01  ec4fceda        default  2       3      0       0
 2026-12-12 18:59:01  06f01bfa        default  0       0      3       0
 2026-12-12 18:59:06  99d430f3        default  1       2      1       0
@@ -60,7 +60,7 @@ $ xin snapshot diff HEAD~2 HEAD~1
 
 ```console
 $ xin job history means
-TIME (UTC)           SNAPSHOT  REFS  STATE   TOOK  CHANGED  IH               OUTPUTS
+BUILD STARTED (UTC)  SNAPSHOT  REFS  STATE   TOOK  CHANGED  IH               OUTPUTS
 2026-12-12 18:59:01  ec4fceda        built   0.0s           ih_55d33e20658e  out=oh_e9c52915563a
 2026-12-12 18:59:01  06f01bfa        cached  0.0s           ih_55d33e20658e  out=oh_e9c52915563a
 2026-12-12 18:59:06  99d430f3        built   0.0s           ih_004f9a316d96  out=oh_e9c52915563a
@@ -72,6 +72,14 @@ TOOK is how long the job ran; for a cached one, the run that made its result.
 Two hashes are at work here. The *IH* (input hash) names what the job computes: its script,
 its tools and the content of its inputs. The *OH* (output hash) names what came out. The IH
 changed with each change of the data; the output changed only once, and `*` marks it.
+
+`xin job diff` says what changed between two of these builds, in the job's definition, its inputs
+and its output files. Name them as for `xin snapshot diff`; with one, it is compared with the
+latest:
+
+```console
+$ xin job diff means HEAD~1 HEAD
+```
 
 ## Name a snapshot
 

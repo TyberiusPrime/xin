@@ -925,7 +925,7 @@ const RAN: [&str; 3] = ["built", "failed", "differs"];
 /// started for `snap`, else, for a job with a result, the last successful one from before
 /// `until` (the build's end): what a cached job's result was made by. Copies between stores and
 /// `xin check`'s runs made no result.
-fn run_behind(
+pub(crate) fn run_behind(
     store: &Store,
     snap: &Snap,
     job: &BTreeMap<String, Value>,
@@ -1504,7 +1504,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 );
             }
             let mut header = vec![
-                "TIME (UTC)",
+                "BUILD STARTED (UTC)",
                 "SNAPSHOT",
                 "REFS",
                 "TARGETS",
@@ -1589,7 +1589,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 return Ok(());
             }
             more();
-            let mut header = vec!["TIME (UTC)", "SNAPSHOT", "REFS"];
+            let mut header = vec!["BUILD STARTED (UTC)", "SNAPSHOT", "REFS"];
             if many {
                 header.push("JOB");
             }

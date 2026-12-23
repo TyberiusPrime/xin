@@ -54,7 +54,7 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     let list = text(&o);
     assert!(o.status.success(), "{list}");
     let head = text(&xin(dir, &["snapshot", "list"]));
-    // `TIME (UTC)  SNAPSHOT …`: the time is two words.
+    // `BUILD STARTED (UTC)  SNAPSHOT …`: the time is two words.
     let snap = |t: &str| {
         t.lines()
             .last()

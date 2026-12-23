@@ -812,6 +812,63 @@ fn job_diff_shows_how_a_job_changed() {
         out.contains("--- run 1 ") && out.contains("input r1: new content"),
         "{out}"
     );
+    // Builds (D-186): the result the job had there, by HEAD~n, a hash prefix or a bookmark.
+    let diff = |args: &[&str]| {
+        let o = xin(dir, &[&["job", "diff"], args].concat());
+        (o.status.success(), text(&o))
+    };
+    let (ok, out) = diff(&["a", "HEAD~2", "HEAD~1"]);
+    assert!(
+        ok && out.contains("--- build ")
+            && out.contains(" UTC, built (run 1, started ")
+            && out.contains(" UTC, built (run 2, started ")
+            && out.contains("input r1: new content    \"xin job diff 'r1' "),
+        "{out}"
+    );
+    // One: against the latest. A run and a build mix.
+    let (ok, out) = diff(&["a", "HEAD~1"]);
+    assert!(
+        ok && out.contains("built (run 3, started ") && out.contains("  drv.script: "),
+        "{out}"
+    );
+    let (ok, out) = diff(&["a", "2", "HEAD"]);
+    assert!(
+        ok && out.contains("--- run 2 ") && out.contains("+++ build "),
+        "{out}"
+    );
+    // A source's content in two builds.
+    let (ok, out) = diff(&["r1", "HEAD~2", "HEAD"]);
+    assert!(ok && out.contains("(3 B vs 8 B)"), "{out}");
+    let (ok, out) = diff(&["r1", "HEAD~1", "HEAD"]);
+    assert!(ok && out.contains("\nthe same content\n"), "{out}");
+    let (ok, out) = diff(&["r1", "1"]);
+    assert!(!ok && out.contains("there are no runs to name"), "{out}");
+    let (ok, out) = diff(&["a", "HEAD"]);
+    assert!(
+        !ok && out.contains("is the latest with a result of a: nothing to compare"),
+        "{out}"
+    );
+    let (ok, out) = diff(&["a", "9"]);
+    assert!(!ok && out.contains("a has no run 9 (it has 3"), "{out}");
+    // Cached: the run that made it, and the same result. Failed: nothing to compare.
+    let o = xin(dir, &["snapshot", "bookmark", "good"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let (ok, out) = diff(&["a", "good", "HEAD"]);
+    assert!(
+        ok && out.contains(" UTC, cached (run 3, started ")
+            && out.contains("the same recipe and the same result"),
+        "{out}"
+    );
+    jobs("exit 1");
+    assert!(!xin(dir, &["build"]).status.success());
+    let (ok, out) = diff(&["a", "good", "HEAD"]);
+    assert!(
+        !ok && out.contains("a has no result in build ") && out.contains(" (failed: "),
+        "{out}"
+    );
+
     let o = xin(dir, &["job", "diff", "a", "x"]);
     assert!(
         !o.status.success() && text(&o).contains("x: not a run number"),
