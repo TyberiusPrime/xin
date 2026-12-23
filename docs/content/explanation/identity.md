@@ -70,7 +70,7 @@ input hash. And two jobs with different ids but identical recipes run once.
 ## Hints
 
 What can't change a result isn't in the input hash, so changing it never rebuilds: CPUs,
-memory, walltime, the store the outputs go to, tracing, the group for estimates. If a setting
+memory, timeout, the store the outputs go to, tracing, the group for estimates. If a setting
 *does* change the result (a thread count that changes the order of a floating point sum),
 make it part of the command, where it's visible.
 

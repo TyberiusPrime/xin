@@ -1008,7 +1008,7 @@ class LimitFields(TypedDict, total=False):
     pids: int
     """The most processes and threads the job may have at once; starting another one fails.
     Default: no limit."""
-    walltime: int | str
+    timeout: int | str
     """The longest the job may run, in seconds or as `"90s"`, `"30m"`, `"2h"`, `"1d"` (one number
     and one unit: `"90m"`, not `"1h30m"`). It counts from the job's start, not while it waits in
     the queue. A job over it is killed, with every process it started, and fails; nothing of its

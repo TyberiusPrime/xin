@@ -74,7 +74,7 @@ async def main() -> None:
                         {complete.path("penguins.tsv")} > mass.tsv
                 """,
             )
-    # Hints (cpus, memory, walltime) never cause a rebuild; set them on many jobs at once.
+    # Hints (cpus, memory, timeout) never cause a rebuild; set them on many jobs at once.
     xin.tree["species/*/stats"].set(memory="256M")
     xin.export("species", xin.tree["species/*/stats"])
 

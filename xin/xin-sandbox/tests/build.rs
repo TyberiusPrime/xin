@@ -574,13 +574,13 @@ fn cores_limit() {
 }
 
 #[test]
-fn walltime_kills_the_whole_tree() {
-    if !scoped("walltime_kills_the_whole_tree") {
+fn timeout_kills_the_whole_tree() {
+    if !scoped("timeout_kills_the_whole_tree") {
         return;
     }
     let e = env();
     let hints = Hints {
-        walltime: Some(Duration::from_millis(500)),
+        timeout: Some(Duration::from_millis(500)),
         ..Hints::default()
     };
     let o = run_build(
@@ -590,7 +590,10 @@ fn walltime_kills_the_whole_tree() {
         &hints,
     )
     .unwrap();
-    assert_eq!(o.status, Status::Failed(Failure::Timeout));
+    assert_eq!(
+        o.status,
+        Status::Failed(Failure::Timeout(Duration::from_millis(500)))
+    );
     assert!(o.wall < Duration::from_secs(5));
 }
 
@@ -659,7 +662,7 @@ fn deadlock_is_killed() {
     let mut job = sh(&e, &script, &[("h", helper)], &["out"]);
     job.env.insert("XIN_DEADLOCK_HELPER".into(), b"1".to_vec());
     let hints = Hints {
-        walltime: Some(Duration::from_secs(60)),
+        timeout: Some(Duration::from_secs(60)),
         // Scanned every 100 ms (a quarter of it).
         deadlock_after: Some(Duration::from_millis(400)),
         ..Hints::default()
@@ -677,7 +680,7 @@ fn deadlock_is_killed() {
     }
     assert!(
         o.wall < Duration::from_secs(20),
-        "killed long before its walltime: {:?}",
+        "killed long before its timeout: {:?}",
         o.wall
     );
     let rec = fs::read_to_string(e.store.root().join(&o.record)).unwrap();

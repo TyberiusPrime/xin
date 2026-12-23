@@ -93,7 +93,7 @@ this "build without the bytes". It means:
 | Hashed (identity) | Not hashed (execution hints / metadata) |
 |---|---|
 | recipe format version | job id, description, tags |
-| platform (`x86_64-linux`) | resources: cores, RAM, GPU, walltime |
+| platform (`x86_64-linux`) | resources: cores, RAM, GPU, timeout |
 | builder: tool refs (Nix paths / xin OHs), argv, explicit env | store placement (which store the outputs go to) |
 | **base environment** (D-16): `drv.base`, usually a Nix node | whether a fork host is used (§7) |
 | **prelude** (fork-host code and its deps, §7) | |
@@ -987,14 +987,14 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
       (NixOS: `systemd.services."user@".serviceConfig.Delegate = "cpu cpuset io memory pids";`).
       It only lets each user divide *their own* CPU time, so it's harmless to others, and it takes effect
       when the user manager restarts.
-  - `pids.max`, and walltime via `cgroup.kill`.
+  - `pids.max`, and the timeout via `cgroup.kill`.
 - **Measured into the execution record:** `cpu.stat` (user and system time), `memory.peak` (true
   peak of the whole tree), `io.stat`, `pids.peak` and `memory.events`. The record has
   `"used": {"method": "cgroup2", …}`, so that other methods can be added later and still be distinguished.
 - **An OOM kill is its own failure class** ("killed: memory limit 32 GB"). The scheduler can retry with
   more memory instead of reporting a build error.
 - **So is a provable deadlock** (D-82): every thread of a process waits on a lock nothing can
-  release, for 10 s. The job is killed then, not at its walltime.
+  release, for 10 s. The job is killed then, not at its timeout.
 - Thread-count variables (`OMP_NUM_THREADS`, `MKL_NUM_THREADS`, …) are set from the allocated cores and
   are **not** in IH (D-2). If they change results, D-4 catches it.
 - **Fork hosts:** each forked job gets its own child cgroup. Copy-on-write pages are charged to
@@ -2535,7 +2535,7 @@ prevention cheap.
   - **Stuck for 10 s, with no CPU time used** (`utime + stime` in `/proc/<pid>/stat`,
     unchanged), so that the thread-by-thread reads can't be a race. xin scans the
     processes of the job's cgroup once a second (a quarter of the duration, if that is
-    shorter: tests use one well under a second), in the loop that enforces walltime.
+    shorter: tests use one well under a second), in the loop that enforces the timeout.
   - **Then the job is killed** (`cgroup.kill`), whether it is forked or cold, even if the stuck
     process is a child whose parent might give up on it later. It is its own failure class,
     `deadlock` in the execution record ("deadlocked: python3 (pid 7): its thread waits on a lock
@@ -2548,7 +2548,7 @@ prevention cheap.
     deadlocked thread and a joining main thread isn't proven stuck), and a `CLONE_VM` sibling
     process that could wake a private futex (`vfork` children; short-lived). `alarm` and
     `setitimer` aren't visible in `/proc`: such a process is killed as deadlocked before its
-    alarm fires. Walltime stays the backstop for all of these.
+    alarm fires. The timeout stays the backstop for all of these.
 - **Implemented:** the detection, for every build job (`xin-sandbox` `deadlock.rs`). The
   prevention, the stored verdict and the cold rerun come with the fork hosts.
 - The evaluation fork server D-59 mentions isn't covered: its parent is xin's own code, single-threaded
@@ -2861,7 +2861,7 @@ for each job.
      line would) and returns them from `fork_point()`.
 
   The child tells the host over a pipe whether its setup worked; if not, nothing of the job
-  ran, and it runs cold. The host reaps the child and reports its status. Killing, walltime, the deadlock watchdog,
+  ran, and it runs cold. The host reaps the child and reports its status. Killing, the timeout, the deadlock watchdog,
   accounting and sealing work on the job's cgroup, as for a cold job.
 - **cgroups:** the host's cgroup is a sibling of the jobs' (`job-host-<nonce>`), and the host
   keeps the cgroup namespace (bwrap's flags without `--unshare-cgroup`), so a child can move
@@ -3797,7 +3797,7 @@ once got 403s or no answer, where one at a time would have worked.
   the queue goes on in priority order behind it. It holds the servers while it runs, as it holds
   its CPUs. The 4 fetch slots stay the fetches' own.
 - **A delay, not by default:** `xin.configure_fetch(host, delay="2s")` (`fetch.hosts.<host>.delay`,
-  a duration as `walltime` takes it). A fetch or netbuild to the server starts that long after
+  a duration as `timeout` takes it). A fetch or netbuild to the server starts that long after
   the last one to it started and after the last one ended: with one at a time, a pause between
   downloads (wget's `--wait`); with more, starts spaced too. Not by default: most servers
   don't need it, and it would slow every project with many small fetches. The loop wakes when a
@@ -5332,3 +5332,15 @@ job parameters' signature stood eight times and their meaning in one bullet list
   can't follow a link.
 - **Names in backticks are links.** The generator fails on a public name without a page and on a
   parameter or option without documentation.
+
+**D-177. `walltime` is `timeout`** (implemented: `ResourcesRaw` in `xin-graph/src/format.rs`,
+`Failure::Timeout` in `xin-sandbox/src/exec.rs`; the tests `a_job_over_its_timeout_fails`,
+`an_old_graphs_walltime_is_its_timeout`). `walltime` read like an estimate, all the more as one of
+the "hints", but the job is killed. Not `max_walltime`: `memory` and `pids` are maxima too and don't
+say so.
+- **No alias in the Python API,** as in D-70. The graph parser alone still reads `walltime`:
+  snapshots keep their graphs, and `xin job show`, `xin store gc` and pruned clones parse them.
+- **The message names the limit:** `timed out after 2h (raise timeout=)`; those about memory say
+  `memory=`, as one writes it.
+- **The docs call `memory`, `pids` and `timeout` limits,** not hints. They are as unhashed as before.
+- An execution record says `timeout_ms` (was `walltime_ms`; nothing reads it).

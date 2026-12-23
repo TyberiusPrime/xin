@@ -1584,7 +1584,7 @@ mod _xin {
         #[derive(serde::Serialize)]
         struct Tables {
             kinds: BTreeMap<&'static str, KindFields>,
-            resources: &'static [&'static str],
+            resources: Vec<&'static str>,
         }
         let kinds = KINDS
             .iter()

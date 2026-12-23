@@ -399,7 +399,7 @@ pub struct Resources {
     pub cpus: Cpus,
     pub memory_bytes: Option<u64>,
     pub pids: Option<u64>,
-    pub walltime: Option<Duration>,
+    pub timeout: Option<Duration>,
 }
 
 /// A reference in the graph: another node's output, or a literal object or Nix path.
@@ -1044,7 +1044,11 @@ struct ResourcesRaw {
     cpus: Option<CpusRaw>,
     memory: Option<MemoryRaw>,
     pids: Option<u64>,
-    walltime: Option<WalltimeRaw>,
+    /// `walltime` until D-177: stored snapshots keep their graphs, which are read again
+    /// (`xin job show`, `xin store gc`, pruned clones). Never written, and not in the
+    /// Python API.
+    #[serde(alias = "walltime")]
+    timeout: Option<TimeoutRaw>,
 }
 
 #[derive(Deserialize)]
@@ -1066,7 +1070,7 @@ enum MemoryRaw {
 
 #[derive(Deserialize)]
 #[serde(untagged, expecting = "expected seconds or a duration like \"2h\"")]
-enum WalltimeRaw {
+enum TimeoutRaw {
     Seconds(u64),
     Text(String),
 }
@@ -1126,9 +1130,10 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
     Some(KindFields { drv, meta })
 }
 
-/// The fields of a build's `meta.resources`.
-pub fn resource_fields() -> &'static [&'static str] {
-    fields_of::<ResourcesRaw>()
+/// The fields of a build's `meta.resources`: those a graph may say now, not `walltime`.
+pub fn resource_fields() -> Vec<&'static str> {
+    let fields = fields_of::<ResourcesRaw>().iter().copied();
+    fields.filter(|f| *f != "walltime").collect()
 }
 
 /// The fields a struct reads, as its `Deserialize` names them: it asks the deserializer
@@ -2273,18 +2278,18 @@ fn parse_resources(at: &str, r: ResourcesRaw) -> Result<Resources> {
             );
         }
     };
-    let walltime = match r.walltime {
+    let timeout = match r.timeout {
         None => None,
-        Some(WalltimeRaw::Seconds(n)) if n > 0 => Some(Duration::from_secs(n)),
-        Some(WalltimeRaw::Text(s)) => {
+        Some(TimeoutRaw::Seconds(n)) if n > 0 => Some(Duration::from_secs(n)),
+        Some(TimeoutRaw::Text(s)) => {
             Some(parse_duration(&s).ok_or_else(|| FormatError::Invalid {
-                at: format!("{at}.walltime"),
+                at: format!("{at}.timeout"),
                 why: format!("bad duration {s:?} (seconds, or a number with s/m/h/d)"),
             })?)
         }
-        Some(WalltimeRaw::Seconds(_)) => {
+        Some(TimeoutRaw::Seconds(_)) => {
             return invalid(
-                format!("{at}.walltime"),
+                format!("{at}.timeout"),
                 "expected seconds or a duration like \"2h\"",
             );
         }
@@ -2293,7 +2298,7 @@ fn parse_resources(at: &str, r: ResourcesRaw) -> Result<Resources> {
         cpus,
         memory_bytes,
         pids,
-        walltime,
+        timeout,
     })
 }
 
@@ -2559,7 +2564,7 @@ mod tests {
         nix: drv flake attr expr inputs override_inputs | meta 
         reference: drv path | meta 
         ");
-        assert_eq!(resource_fields(), ["cpus", "memory", "pids", "walltime"]);
+        assert_eq!(resource_fields(), ["cpus", "memory", "pids", "timeout"]);
         assert_eq!(kind_fields("nope"), None);
     }
 
@@ -2616,7 +2621,7 @@ mod tests {
             "script": "samtools view -b $in_reads > aligned.bam",
             "outputs": ["out", "stats"]
           },
-          "meta": {"resources": {"cpus": 4, "memory": "8G", "walltime": "2h"}, "store": "lab"}
+          "meta": {"resources": {"cpus": 4, "memory": "8G", "timeout": "2h"}, "store": "lab"}
         },
         "report": {
           "kind": "build",
@@ -2627,6 +2632,17 @@ mod tests {
         }
       }
     }"#;
+
+    /// A graph kept in a snapshot from before D-177 says `walltime`: it is still read.
+    #[test]
+    fn an_old_graphs_walltime_is_its_timeout() {
+        let old = EXAMPLE.replace(r#""timeout": "2h""#, r#""walltime": "2h""#);
+        assert_ne!(old, EXAMPLE);
+        let Node::Build(b) = &parse(&old).unwrap().nodes["align/s1"] else {
+            panic!()
+        };
+        assert_eq!(b.resources.timeout, Some(Duration::from_secs(7200)));
+    }
 
     #[test]
     fn example_parses_and_orders() {
@@ -2657,7 +2673,7 @@ mod tests {
             matches!(&g.nodes["report"], Node::Build(r) if r.resources.cpus == Cpus::Count(1)),
             "one by default"
         );
-        assert_eq!(b.resources.walltime, Some(Duration::from_secs(7200)));
+        assert_eq!(b.resources.timeout, Some(Duration::from_secs(7200)));
         assert_eq!(b.store.as_deref(), Some("lab"));
         assert!(matches!(&g.nodes["report"], Node::Build(b) if b.store.is_none()));
         let order = topo_order(&g, Some(&["report".into()])).unwrap();

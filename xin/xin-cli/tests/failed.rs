@@ -89,6 +89,47 @@ fn a_failed_job_shows_the_end_of_its_stderr() {
     );
 }
 
+/// `timeout=` (D-177): the job and what it started are killed, the message says after how long;
+/// raising it doesn't rebuild what is built. The old name is an error.
+#[test]
+fn a_job_over_its_timeout_fails() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]); // for `base/`
+    fs_err::remove_file(dir.join("xin.json")).unwrap();
+    let build = |option: &str| {
+        let program = format!(
+            "import xin\nsh = xin.with_base(xin.ingest(\"base\"))\n\
+             sh.build(\"quick\", script=t\"echo a > a\", {option})\n\
+             sh.build(\"slow\", script=t\"sleep 100 & sleep 100\", {option})\n"
+        );
+        fs_err::write(dir.join("xinfile.py"), program).unwrap();
+        let o = xin(dir, &["build"]);
+        assert!(!o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let start = Instant::now();
+    let out = build("timeout=1");
+    assert!(out.contains("timed out after 1s (raise timeout=)"), "{out}");
+    assert!(start.elapsed() < Duration::from_secs(60), "{out}");
+    let ran = |out: &str| {
+        out.lines()
+            .any(|l| l.starts_with("built") && l.contains("quick"))
+    };
+    assert!(ran(&out), "{out}");
+    let out = build("timeout=\"2s\"");
+    assert!(out.contains("timed out after 2s"), "{out}");
+    assert!(!ran(&out), "{out}");
+    let out = build("walltime=1");
+    assert!(
+        out.contains("unexpected keyword argument 'walltime'"),
+        "{out}"
+    );
+}
+
 #[test]
 fn the_log_of_every_version_of_a_job() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {

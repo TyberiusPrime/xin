@@ -39,7 +39,7 @@ One that goes over them fails. Changing them never rebuilds.
 |---|---|---|
 | [`memory`](#memory) | no limit | The most memory the job may use, in bytes or as `"8G"`; also what xin reserves for it. |
 | [`pids`](#pids) | no limit | The most processes and threads the job may have at once; starting another one fails. |
-| [`walltime`](#walltime) | no limit | The longest the job may run, in seconds or as `"90s"`, `"30m"`, `"2h"`, `"1d"` (one number and one unit: `"90m"`, not `"1h30m"`). |
+| [`timeout`](#timeout) | no limit | The longest the job may run, in seconds or as `"90s"`, `"30m"`, `"2h"`, `"1d"` (one number and one unit: `"90m"`, not `"1h30m"`). |
 
 ## Scheduling and storage
 
@@ -179,10 +179,10 @@ The most processes and threads the job may have at once; starting another one fa
 
 Default: no limit.
 
-### `walltime` {#walltime}
+### `timeout` {#timeout}
 
 ```python
-walltime: int | str
+timeout: int | str
 ```
 
 The longest the job may run, in seconds or as `"90s"`, `"30m"`, `"2h"`, `"1d"` (one number

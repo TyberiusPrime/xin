@@ -8,7 +8,7 @@ weight: 21
 Each job runs with limits. By default it gets one CPU. Ask for more on the job:
 
 ```python
-sh.build("align", script=t"…", cpus=8, memory="32G", walltime="2h")
+sh.build("align", script=t"…", cpus=8, memory="32G", timeout="2h")
 sh.build("big", script=t"…", cpus="all")         # every CPU xin may use
 sh.build("bench", script=t"…", cpus="exclusive") # and nothing else runs meanwhile
 ```
@@ -19,9 +19,12 @@ or on many jobs at once:
 xin.tree["align/*"].set(cpus=8, memory="32G")
 ```
 
-These are *hints*: changing them never rebuilds anything. A job that runs out of memory is
-killed and reported as such (`killed: memory limit …`), not as a failing script. A job that
-hangs in a provable deadlock is killed after a few seconds, not at its walltime.
+Changing them never rebuilds anything. A job that runs out of memory is
+killed and reported as such, not as a failing script. A job still running after its `timeout`
+(counted from its start, not from when it was queued) is killed too, with every process it
+started: `timed out after 2h (raise timeout=)`. Give one unit: `"90m"`, not `"1h30m"`. Without a
+`timeout`, a job may run forever. A job that
+hangs in a provable deadlock is killed after a few seconds, not at its timeout.
 
 The job sees its CPU count in `XIN_CORES`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and
 `OPENBLAS_NUM_THREADS`. If a tool's result depends on the number of threads, make the number

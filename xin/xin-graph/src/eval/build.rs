@@ -201,7 +201,7 @@ fn run_build_node(
             memory_bytes: b.resources.memory_bytes,
             pids: b.resources.pids,
         },
-        walltime: b.resources.walltime,
+        timeout: b.resources.timeout,
         forbidden: forbidden.to_vec(),
         snapshot,
         cancel: Some(cancel),
@@ -288,7 +288,7 @@ fn run_build_inner(
             );
             let why = match f {
                 xin_sandbox::Failure::OutOfMemory if b.resources.memory_bytes.is_none() => {
-                    "out of memory (declare resources.memory)".into()
+                    "out of memory (declare memory=)".into()
                 }
                 xin_sandbox::Failure::Mismatch { expected, got } => {
                     let whence = match b.expect {
@@ -320,14 +320,27 @@ fn run_build_inner(
     })
 }
 
+/// A limit as one would write it: `90s`, `2h`, in the largest unit that is exact.
+fn unit_words(d: Duration) -> String {
+    let s = d.as_secs();
+    if d.subsec_nanos() != 0 || s == 0 {
+        return format!("{}ms", d.as_millis());
+    }
+    let (n, unit) = [(86400, 'd'), (3600, 'h'), (60, 'm')]
+        .into_iter()
+        .find(|(n, _)| s.is_multiple_of(*n))
+        .unwrap_or((1, 's'));
+    format!("{}{unit}", s / n)
+}
+
 /// A failed run, in words.
 pub fn describe_failure(f: &xin_sandbox::Failure) -> String {
     use xin_sandbox::Failure::*;
     match f {
         Exit(c) => format!("exit code {c}"),
         Signal(s) => format!("killed by signal {s}"),
-        OutOfMemory => "out of memory (raise resources.memory)".into(),
-        Timeout => "walltime exceeded".into(),
+        OutOfMemory => "out of memory (raise memory=)".into(),
+        Timeout(limit) => format!("timed out after {} (raise timeout=)", unit_words(*limit)),
         Cancelled => "cancelled".into(),
         Deadlock(d) => format!("deadlocked: {d}"),
         Commit(e) | InputChanged(e) => e.clone(),

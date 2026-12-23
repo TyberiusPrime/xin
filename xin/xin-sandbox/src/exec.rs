@@ -582,7 +582,7 @@ pub struct Hints {
     /// Which jobs are alike, for estimates (D-53).
     pub group: Option<String>,
     pub limits: Limits,
-    pub walltime: Option<Duration>,
+    pub timeout: Option<Duration>,
     /// Extra strings that must not appear in outputs (project root, `$HOME`, …).
     pub forbidden: Vec<Forbidden>,
     /// The snapshot the job was started for (D-53).
@@ -621,7 +621,8 @@ pub enum Failure {
     Signal(i32),
     /// Killed by the OOM killer: the memory limit was too small (D-32).
     OutOfMemory,
-    Timeout,
+    /// It ran longer than its `timeout`, this long.
+    Timeout(Duration),
     /// Cancelled: it is no longer wanted (D-53).
     Cancelled,
     /// A process of the job waited on a lock nothing can release (D-82): which one.
@@ -1368,7 +1369,7 @@ fn cold(hints: &Hints, why: &str) -> Hints {
 }
 
 /// Run a job's sandbox (bwrap) and wait for it: until it exits, or is cancelled, runs out of
-/// walltime or deadlocks (then it is killed).
+/// timeout or deadlocks (then it is killed).
 fn run_cold(
     mut cmd: Command,
     tracer: &mut Option<Tracer>,
@@ -1410,8 +1411,8 @@ fn should_stop(
         .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     Ok(if cancelled {
         Some(Failure::Cancelled)
-    } else if hints.walltime.is_some_and(|w| start.elapsed() > w) {
-        Some(Failure::Timeout)
+    } else if let Some(t) = hints.timeout.filter(|t| start.elapsed() > *t) {
+        Some(Failure::Timeout(t))
     } else {
         watchdog
             .poll(|| cg.procs())
@@ -1796,7 +1797,7 @@ struct Requested {
     cpus: Vec<i64>,
     memory_bytes: Option<i64>,
     pids: Option<i64>,
-    walltime_ms: Option<i64>,
+    timeout_ms: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -1841,7 +1842,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         Some(Failure::Exit(c)) => ("exit", Some(Detail::Code(*c))),
         Some(Failure::Signal(s)) => ("signal", Some(Detail::Code(*s))),
         Some(Failure::OutOfMemory) => ("oom", None),
-        Some(Failure::Timeout) => ("timeout", None),
+        Some(Failure::Timeout(_)) => ("timeout", None),
         Some(Failure::Cancelled) => ("cancelled", None),
         Some(Failure::Deadlock(d)) => ("deadlock", Some(Detail::Text(d))),
         Some(Failure::Commit(e)) => ("commit", Some(Detail::Text(e))),
@@ -1876,7 +1877,7 @@ fn exec_record(i: &ExecInfo) -> Value {
                 cpus: l.cpus.iter().map(|c| int(*c as u64)).collect(),
                 memory_bytes: l.memory_bytes.map(int),
                 pids: l.pids.map(int),
-                walltime_ms: i.hints.walltime.map(|w| int(w.as_millis() as u64)),
+                timeout_ms: i.hints.timeout.map(|w| int(w.as_millis() as u64)),
             },
             used: ResourcesUsed {
                 method: "cgroup2",

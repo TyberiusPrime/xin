@@ -58,7 +58,7 @@ result: resources, placement). Editing `meta` never causes a rebuild, except swi
         "script": "aligner $in_genome $in_reads/s1.fq | samtools sort -o aligned.bam -; samtools flagstat aligned.bam > $out_stats/flagstat.txt",
         "outputs": ["out", "stats"]
       },
-      "meta": {"resources": {"cpus": 8, "memory": "32G", "walltime": "4h"}, "store": "lab"}
+      "meta": {"resources": {"cpus": 8, "memory": "32G", "timeout": "4h"}, "store": "lab"}
     },
     "report": {
       "kind": "build",
@@ -280,7 +280,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 
 | Field | | |
 |---|---|---|
-| `resources` | optional | `cpus`: a count (default 1), `"all"` or `"exclusive"`; `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`). See below. |
+| `resources` | optional | `cpus`: a count (default 1), `"all"` or `"exclusive"`; `memory` (bytes or `"8G"`), `pids`, `timeout` (seconds or `"2h"`). See below. |
 | `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store) |
 | `group` | optional | which jobs are alike (job id syntax), for time and memory estimates. Set it for the jobs one parameterized definition makes. Default: the job id's parent path plus the recipe's shape (base, script or command, input/output/env names), shown as `<parent>/*~<hex>` |
 | `trace` | optional | `true`: record which input objects the job uses and which files it opens, shown by `xin job accessed <job>`. A job already built runs once more to get a trace |
