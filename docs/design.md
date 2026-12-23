@@ -3485,7 +3485,8 @@ started on a program that didn't run yet.
     skipped for it. Collected by the CLI from the jobs' statuses, anew for each version.
   - **`?`:** the keys. Another key says it does nothing; escape sequences (arrow keys) are
     ignored.
-  - **No key to quit:** Ctrl-C is it. (`x` finishes what runs, D-122.)
+  - **No key to quit at once:** Ctrl-C is it. (`x` finishes what runs, D-122; `q` in `xin
+    watch` finishes the version, then exits, D-169.)
 - **Ctrl-C stops cleanly** (`xin-cli/src/interrupt.rs`, `Context::interrupt`): the first one
   (or SIGTERM) says `xin: stopping (Ctrl-C again to kill)`; the
   evaluator then does what a new version that keeps nothing would (D-53): running builds are
@@ -3823,6 +3824,7 @@ hour-long job nearly done is lost. Wanted: stop handing out work, but let what r
   (x): <k>/<n> done · watching`. `Load::draining`; the watcher's `busy` counts only
   what runs.
 - Ctrl-C after `x` still cancels what runs.
+- **`x` again lifts it** (D-169).
 
 **D-123. `node / "sub"` is `node.path("sub")`** (implemented: `__truediv__` on `Node`, `Output`,
 `SubPath` and `_SLASH` in `xin-py/py/xin/_core.py`; refines D-59). Iterating over a listing
@@ -5196,3 +5198,23 @@ deleted.
   that and `xin store attach`. Nix GC roots of the moved store are registered again.
 - **Not:** searching for a moved store, rewriting programs, or `mv` into an existing directory
   (the new path is the store's own).
+
+**D-169. `x` toggles; `q` in `xin watch`: finish, then exit** (implemented: `Context::exit` and
+`Run::drained` in `xin-graph/src/eval/`, `EXIT` in `xin-cli/src/interrupt.rs`, `drain`/`quit` in
+`keys.rs`; refines D-122). `x` could not be taken back, and `xin watch` could only be left with
+Ctrl-C, which cancels what runs: "build what I have, then stop watching" had no key.
+- **`x` toggles.** Pressed again before the version stopped, `--- x off: starting new jobs
+  again`, and the version goes on to its end. Once the version was reported drained it stays
+  stopped (its snapshot is written): `--- x off: this version has stopped already; the next
+  change starts the next one`. The engine remembers that per version (`Run::drained`), so a
+  lifted flag never restarts a reported version.
+- **`q` (only in `xin watch`) toggles "then exit":** `--- q: finishing this version, then
+  exiting (q again: keep watching)`; with `x` on, `finishing the jobs running now, then
+  exiting`; when the version is already over, `--- q: exiting`. The evaluation ends once the
+  current version is reported, done or drained, instead of waiting for the next. A change seen
+  before that is still a new version (D-53): `q` finishes the newest. The status line says `q:
+  then exit`; the version's summary ends in `exiting (q)` instead of `watching for changes`.
+  While the program doesn't load (`until_loaded`), `q` exits at once. Exit code as for `xin
+  build`: 0, 1 when nodes failed, 130 when stopped by `x`. `q` again: `--- q off: watching for
+  changes after this version`.
+- In `xin build` and `xin check`, `q` is a key that does nothing: they end after the graph anyway.

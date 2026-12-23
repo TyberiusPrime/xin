@@ -35,6 +35,7 @@ the counts read:
 | `round 2 of 3` (bold) | `xin check --times`: the round being run. |
 | `change seen: checking what changed`, `running xinfile.py` (bold) | `xin watch`: what the watcher is doing. |
 | `x: finishing` (yellow) | After `x`: the running jobs finish, nothing new starts. |
+| `q: then exit` (yellow) | `xin watch`, after `q`: xin exits once this version is done. |
 | `xinfile.py failed` (yellow) | `xin watch`: the latest change didn't load. The counts are still those of the previous version, whose jobs keep running. |
 | `✔ done`, `✘ done` | Everything has finished: green when nothing failed or was skipped. |
 | `stopped (x)` | After `x`, once the running jobs have ended. |
@@ -126,7 +127,8 @@ key acts as soon as it's pressed.
 |---|---|
 | Enter | Prints the status line's groups in words, then the jobs running now, each with how long it has run, longest first, and `▸` or `↓`. |
 | `f` | Lists this version's jobs that failed. |
-| `x` | Finishes the jobs running now and starts no new ones; then `xin build` and `xin check` end, `xin watch` waits for the next change. |
+| `x` | Finishes the jobs running now and starts no new ones; then `xin build` and `xin check` end, `xin watch` waits for the next change. Press it again to carry on, unless the version has stopped already. |
+| `q` | `xin watch` only: finishes this version, then exits instead of waiting for the next change. With `x` on, exits once the running jobs end. Press it again to keep watching. |
 | `?` or `h` | Shows these keys, and what the status line's marks mean. |
 | Ctrl-C | Stops: running jobs are stopped cleanly. A second Ctrl-C kills them. |
 

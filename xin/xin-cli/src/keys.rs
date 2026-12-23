@@ -6,7 +6,9 @@
 //! - Enter: the jobs running now.
 //! - `f`: the jobs of the current version that went wrong.
 //! - `x`: finish the jobs running now, start no new ones (D-122); then `xin build` and
-//!   `xin check` end, `xin watch` waits for the next change.
+//!   `xin check` end, `xin watch` waits for the next change. `x` again: carry on (D-169).
+//! - `q` (`xin watch`, D-169): end once the current version is done (with `x`: once the jobs
+//!   running now are), instead of waiting for the next change. `q` again: keep watching.
 //! - `?`: the keys.
 
 use std::io::{IsTerminal, Write};
@@ -94,7 +96,8 @@ fn read_keys(status: &Status) {
                 b'\n' | b'\r' => status.running_report(),
                 b'f' => status.failed_report(),
                 b'x' => drain(status),
-                b'?' | b'h' => help(),
+                b'q' if status.watching() => quit(status),
+                b'?' | b'h' => help(status.watching()),
                 k if k.is_ascii_graphic() || k == b' ' => {
                     vec![format!("--- key {:?}: nothing (? for the keys)", k as char)]
                 }
@@ -114,27 +117,60 @@ fn read_keys(status: &Status) {
     }
 }
 
-/// `x` (D-122): nothing new starts; what it says.
+/// `x` (D-122): nothing new starts, or (again, D-169) work goes on; what it says.
 fn drain(status: &Status) -> Vec<String> {
     use std::sync::atomic::Ordering;
-    crate::interrupt::DRAIN.store(true, Ordering::SeqCst);
-    let then = if status.watching() {
-        "then waiting for the next change"
+    let on = !crate::interrupt::DRAIN.fetch_xor(true, Ordering::SeqCst);
+    let line = if on {
+        let then = if !status.watching() {
+            "then stopping"
+        } else if crate::interrupt::EXIT.load(Ordering::SeqCst) {
+            "then exiting (q)"
+        } else {
+            "then waiting for the next change"
+        };
+        format!(
+            "--- x: finishing the jobs running now, starting no new ones; {then} (x again: carry on)"
+        )
+    } else if status.watching() && status.between_versions() {
+        "--- x off: this version has stopped already; the next change starts the next one"
+            .to_owned()
     } else {
-        "then stopping"
+        "--- x off: starting new jobs again".to_owned()
     };
-    vec![format!(
-        "--- x: finishing the jobs running now, starting no new ones; {then}"
-    )]
+    vec![line]
 }
 
-/// What `?` says.
-fn help() -> Vec<String> {
-    [
+/// `q` in `xin watch` (D-169): end once the current version is done, or (again) keep
+/// watching; what it says.
+fn quit(status: &Status) -> Vec<String> {
+    use std::sync::atomic::Ordering;
+    let on = !crate::interrupt::EXIT.fetch_xor(true, Ordering::SeqCst);
+    status.exit(on);
+    let line = if !on {
+        "--- q off: watching for changes after this version"
+    } else if status.between_versions() {
+        "--- q: exiting"
+    } else if crate::interrupt::DRAIN.load(Ordering::SeqCst) {
+        "--- q: finishing the jobs running now, then exiting (q again: keep watching)"
+    } else {
+        "--- q: finishing this version, then exiting (q again: keep watching)"
+    };
+    vec![line.to_owned()]
+}
+
+/// What `?` says; `q` only in `xin watch`.
+fn help(watching: bool) -> Vec<String> {
+    let mut keys = vec![
         "--- keys",
         "    Enter   the jobs running now, and how long each has run",
         "    f       the jobs of this version that went wrong",
-        "    x       finish the jobs running now, start no new ones",
+        "    x       finish the jobs running now, start no new ones (again: carry on)",
+    ];
+    if watching {
+        keys.push("    q       finish this version, then exit (again: keep watching)");
+    }
+    keys.extend([
         "    ?       these keys, and what the status line's marks mean",
         "    Ctrl-C  stop",
         "--- the status line",
@@ -142,9 +178,8 @@ fn help() -> Vec<String> {
         "    ▸ running   ↓ network: looking up, downloading, fetching, netbuilding",
         "    ⋯ waiting for CPU/memory   ∘ waiting for inputs   ↯ earlier version, stopping",
         "    4:10 · 0:03–1:58   this build so far · ages of the newest and oldest running job",
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    ]);
+    keys.into_iter().map(str::to_owned).collect()
 }
 
 /// Give the terminal its settings back. Async-signal-safe.

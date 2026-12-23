@@ -100,6 +100,7 @@ impl Project {
             load: None,
             interrupt: None,
             drain: None,
+            exit: None,
             plan: None,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
@@ -1352,6 +1353,7 @@ fn independent_jobs_run_in_parallel() {
             load: None,
             interrupt: None,
             drain: None,
+            exit: None,
             plan: None,
         };
         let t = std::time::Instant::now();
@@ -1420,6 +1422,7 @@ fn independent_jobs_run_in_parallel() {
         load: None,
         interrupt: None,
         drain: None,
+        exit: None,
         plan: None,
     };
     let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
@@ -1724,6 +1727,7 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         load: None,
         interrupt: None,
         drain: None,
+        exit: None,
         plan: None,
     };
     let (feed, versions) = std::sync::mpsc::channel();
@@ -2270,6 +2274,7 @@ fn jobs_with_a_prelude_share_a_host() {
         load: None,
         interrupt: None,
         drain: None,
+        exit: None,
         plan: None,
     };
     let budget = Budget {
@@ -2407,6 +2412,7 @@ fn an_interrupt_cancels_what_runs_and_reports_the_version() {
         load: None,
         interrupt: Some(&interrupt),
         drain: None,
+        exit: None,
         plan: None,
     };
     let (_feed, versions) = std::sync::mpsc::channel();
@@ -2478,6 +2484,7 @@ fn a_drain_finishes_what_runs_and_starts_nothing() {
         load: None,
         interrupt: None,
         drain: Some(&drain),
+        exit: None,
         plan: None,
     };
     let snapshot = |n: &[u8]| Some(Snap::new(xin_store::Digest::of(n)));
@@ -2544,6 +2551,70 @@ fn a_drain_finishes_what_runs_and_starts_nothing() {
         panic!("one evaluation: {}", evals.len())
     };
     assert!(e.drained);
+}
+
+/// `x` again (D-169): lifted before the version stopped, the work goes on to the end. `q`
+/// (`exit`): a watched evaluation ends once the version is done, though versions could come.
+#[test]
+fn a_lifted_drain_carries_on_and_exit_ends_a_watch() {
+    if !scoped("a_lifted_drain_carries_on_and_exit_ends_a_watch") {
+        return;
+    }
+    let p = project();
+    let quick = r#""quick":{"kind":"build","drv":{"base":"base","script":"echo q > q"}}"#;
+    let slow = r#""slow":{"kind":"build","drv":{"base":"base","script":"sleep 2; echo s > s"}}"#;
+    let after = r#""after":{"kind":"build","drv":{"base":"base","inputs":{"s":"slow"},"script":"cat $in_s/s > a"}}"#;
+    let g = parse(&watched(&[quick, slow, after].join(","))).unwrap();
+    let drain = std::sync::atomic::AtomicBool::new(false);
+    let exit = std::sync::atomic::AtomicBool::new(false);
+    let cx = Context {
+        store: &p.store,
+        sup: &p.sup,
+        root: &p.root,
+        lock: &p.root.join("xin.lock"),
+        attached: &p.attached,
+        remotes: &[],
+        hosts: None,
+        check: None,
+        load: None,
+        interrupt: None,
+        drain: Some(&drain),
+        exit: Some(&exit),
+        plan: None,
+    };
+    let (_feed, versions) = std::sync::mpsc::channel();
+    let mut watch = Feed(std::sync::Mutex::new(versions));
+    let (events, seen) = std::sync::mpsc::channel::<String>();
+    let (done_tx, done) = std::sync::mpsc::channel::<Evaluation>();
+    std::thread::scope(|s| {
+        let evaluator = s.spawn(|| {
+            let mut v = Version::new(g.clone(), None);
+            v.snapshot = Some(Snap::new(xin_store::Digest::of(b"v1")));
+            evaluate_versions(
+                &cx,
+                v,
+                Budget::detect(),
+                Some(&mut watch),
+                &mut |id, _| events.send(id.to_owned()).unwrap(),
+                &mut |_, _| {},
+                &mut |_, e| {
+                    done_tx.send(e).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+        });
+        while seen.recv().unwrap() != "quick" {}
+        drain.store(true, std::sync::atomic::Ordering::Relaxed);
+        exit.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drain.store(false, std::sync::atomic::Ordering::Relaxed);
+        let e = done.recv().unwrap();
+        assert!(!e.interrupted && !e.drained, "{:?}", kinds(&e));
+        assert_eq!(kind(status(&e, "after")), "built");
+        // The feed is still open: only `exit` ends it.
+        evaluator.join().unwrap();
+    });
 }
 
 /// D-115, resolution spec O-1: an ephemeral job made again gives other outputs. The job that

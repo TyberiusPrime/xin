@@ -28,6 +28,8 @@ pub(super) struct Run {
     /// Running tasks that belong to this version, by task number.
     pub(super) tasks: HashMap<u64, String>,
     pub(super) reported: bool,
+    /// Reported as drained (D-122): it starts nothing any more, also if the drain is lifted.
+    pub(super) drained: bool,
     /// The jobs of each fork host id (D-91), latest in the order first, and the host's
     /// memory limit.
     pub(super) host_jobs: HashMap<String, (Vec<String>, Option<u64>)>,
@@ -89,6 +91,7 @@ impl Run {
             lazy,
             tasks: HashMap::new(),
             reported: false,
+            drained: false,
             demoted: HashSet::new(),
         })
     }

@@ -109,6 +109,7 @@ fn dry_run(
         load: None,
         interrupt: None,
         drain: None,
+        exit: None,
         plan: Some(&plan),
     };
     let version = Version {

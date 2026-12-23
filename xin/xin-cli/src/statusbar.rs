@@ -37,6 +37,8 @@ struct State {
     watching: bool,
     /// Why the latest change didn't make a new version (`xin watch`).
     broken: Option<String>,
+    /// `q` (D-169): `xin watch` ends once the current version is done.
+    exit: bool,
     /// When the current version's evaluation started.
     since: Option<Instant>,
     /// When the current version was done: how long it took, and the local time then.
@@ -191,6 +193,20 @@ impl Status {
         }
     }
 
+    /// `q` was pressed (D-169): `true`, xin watch ends once the current version is done.
+    pub fn exit(&self, on: bool) {
+        self.update(|st| st.exit = on);
+    }
+
+    /// Whether the current version is over (done, or stopped by `x`), or there is none
+    /// because the program doesn't load: `xin watch` waits for a change.
+    pub fn between_versions(&self) -> bool {
+        self.read(|st| match &st.load {
+            Some(l) => !busy(l),
+            None => st.broken.is_some(),
+        })
+    }
+
     /// The latest change didn't give a usable graph (`Some`: what to say), or it did.
     pub fn broken(&self, why: Option<String>) {
         if self.read(|st| st.broken != why) {
@@ -312,6 +328,10 @@ impl Status {
             }
             if let Some(b) = &st.broken {
                 line.messages.push((b.clone(), Some(style::WARN)));
+            }
+            if st.exit {
+                line.messages
+                    .push(("q: then exit".to_owned(), Some(style::WARN)));
             }
             let Some(l) = &st.load else {
                 return line;

@@ -657,7 +657,10 @@ pub fn until_loaded(
         // since, also before the watches were set up, is found by the first look.
         let mut look = true;
         let changed = loop {
-            if crate::interrupt::interrupted() {
+            // `q` (D-169): there is no version to finish.
+            if crate::interrupt::interrupted()
+                || crate::interrupt::EXIT.load(std::sync::atomic::Ordering::SeqCst)
+            {
                 return Ok(None);
             }
             if !look && !inotify.wait(TICK)? {

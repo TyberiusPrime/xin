@@ -472,6 +472,7 @@ impl World {
             load: None,
             interrupt: None,
             drain: None,
+            exit: None,
             plan: None,
         };
         let knowable = self.knowable(store, &first.graph, &lock, attached, &tiers)?;
@@ -554,6 +555,7 @@ impl World {
             load: None,
             interrupt: None,
             drain: None,
+            exit: None,
             plan: Some(&plan),
         };
         let mut eval = None;

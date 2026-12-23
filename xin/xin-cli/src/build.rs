@@ -378,6 +378,7 @@ impl<'a> Rounds<'a> {
             load: None,
             interrupt: Some(stop),
             drain: None,
+            exit: None,
             plan: None,
         };
         let first = version_of(g, export)?;
@@ -549,7 +550,11 @@ fn run(
     // Keys go with the status line: both need the terminal (Enter: what runs now).
     let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
     let stop_hint = if keys.is_some() {
-        "Enter: what runs now, x: finish what runs, ?: more keys, Ctrl-C to stop"
+        if watching {
+            "Enter: what runs now, x: finish what runs, q: finish, then exit, ?: more keys, Ctrl-C to stop"
+        } else {
+            "Enter: what runs now, x: finish what runs, ?: more keys, Ctrl-C to stop"
+        }
     } else {
         "Ctrl-C to stop"
     };
@@ -645,6 +650,7 @@ fn run(
         load: Some(&|l| status.load(l)),
         interrupt: Some(&interrupt::INTERRUPTED),
         drain: Some(&interrupt::DRAIN),
+        exit: Some(&interrupt::EXIT),
         plan: None,
     };
     // The snapshot first: every job then started knows where it comes from (D-53).
@@ -734,6 +740,15 @@ fn run(
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// What `xin watch` says when a version is done: it waits for the next, or ends (`q`, D-169).
+fn watching_on() -> &'static str {
+    if interrupt::EXIT.load(std::sync::atomic::Ordering::SeqCst) {
+        "exiting (q)"
+    } else {
+        "watching for changes"
+    }
 }
 
 /// What a build says as its versions are evaluated: a line per job as it settles, the result
@@ -940,7 +955,7 @@ impl Progress<'_> {
             );
         }
         if self.how.watching {
-            println!("{}", style::quiet("watching for changes"));
+            println!("{}", style::quiet(watching_on()));
         }
         Ok(())
     }
@@ -999,7 +1014,7 @@ impl Progress<'_> {
             );
         }
         if eval.drained && self.how.watching {
-            println!("{}", style::quiet("watching for changes"));
+            println!("{}", style::quiet(watching_on()));
         }
     }
 

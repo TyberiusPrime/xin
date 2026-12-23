@@ -375,8 +375,14 @@ pub struct Context<'a> {
     pub interrupt: Option<&'a AtomicBool>,
     /// Once set (`x`, D-122), start nothing new: what runs finishes and settles, then the
     /// current version is reported to `done` as interrupted and `drained`. With a watcher,
-    /// the evaluation then waits for the next version, which clears it; else it ends.
+    /// the evaluation then waits for the next version, which clears it; else it ends. Cleared
+    /// before that (`x` again, D-169), work starts again; once the version was reported
+    /// drained, it stays stopped until the next version.
     pub drain: Option<&'a AtomicBool>,
+    /// While set (`q` in `xin watch`, D-169), the evaluation ends once the current version is
+    /// reported (done, or drained), instead of waiting for the next one. Newer versions that
+    /// come before that are taken as usual.
+    pub exit: Option<&'a AtomicBool>,
     /// A dry run (D-147): nothing runs and nothing is written; what would be brought is noted
     /// here.
     pub plan: Option<&'a Plan>,

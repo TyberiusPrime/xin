@@ -392,6 +392,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 if idle
                     && (self.fatal.is_some()
                         || (!self.more && (self.nothing_left() || self.drained()))
+                        || (self.run.reported && self.exiting())
                         || self.interrupted.is_some())
                 {
                     break;
@@ -445,9 +446,14 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed))
     }
 
-    /// Nothing new starts (D-122): what runs finishes.
+    /// Nothing new starts (D-122): what runs finishes. A version reported drained stays so.
     fn draining(&self) -> bool {
-        self.cx.drain.is_some_and(|d| d.load(Ordering::Relaxed))
+        self.run.drained || self.cx.drain.is_some_and(|d| d.load(Ordering::Relaxed))
+    }
+
+    /// End once the current version is reported (`q`, D-169).
+    fn exiting(&self) -> bool {
+        self.cx.exit.is_some_and(|x| x.load(Ordering::Relaxed))
     }
 
     /// Act on an interrupt once: like a new version that keeps nothing, what runs is
@@ -1150,6 +1156,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             return;
         }
         self.run.reported = true;
+        self.run.drained = true;
         let mut e = self.run.evaluation(self.cx, &mut self.transfers, false);
         e.interrupted = true;
         e.drained = true;
@@ -1223,8 +1230,11 @@ impl<'a, 'f> Engine<'a, 'f> {
         if let Some(sim) = &mut self.sim {
             return sim.wait(rx);
         }
-        let poll = (self.hosts.any() || self.cx.interrupt.is_some() || self.cx.drain.is_some())
-            .then_some(250);
+        let poll = (self.hosts.any()
+            || self.cx.interrupt.is_some()
+            || self.cx.drain.is_some()
+            || self.cx.exit.is_some())
+        .then_some(250);
         let delay = self
             .delay_over()
             .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64 + 1);

@@ -1016,6 +1016,7 @@ fn run(
                 load: Some(&|l| status.load(l)),
                 interrupt: Some(&interrupt::INTERRUPTED),
                 drain: Some(&interrupt::DRAIN),
+                exit: None,
                 plan: None,
             };
             let version = xin_graph::eval::Version {

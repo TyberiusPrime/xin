@@ -147,7 +147,8 @@ The bottom row of the terminal says what xin does at the moment: how many jobs a
 running, waiting for CPUs or for their inputs, and how much CPU and memory the build uses.
 Press Enter to list the jobs running now, with how long each has run, `f` for the jobs that
 failed, `x` to let the running jobs finish but start no new ones (`xin watch` then waits for
-the next change, `xin build` ends), and `?` for the keys.
+the next change, `xin build` ends; `x` again carries on), `q` in `xin watch` to finish this
+version and then exit, and `?` for the keys.
 If you save a program that doesn't run, `xin watch` shows the error and waits for the next
 save. It even starts that way. If you save while the program still runs (say, while the
 table it reads is being built), xin stops that run and starts the program again on what you

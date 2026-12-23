@@ -1,0 +1,739 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin/xin
+
+
+❯ 'x' in watch mode should toggle. and we should have a third option 'finish    
+  this run, then exit'                                                          
+
+  Listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+
+● Looking at how x (drain) works in the key reader and the evaluator so I can
+  plan the change. Before I write anything, there's one ambiguity to settle.
+
+● Answered Claude's questions:
+  ⎿  · In `xin watch`, `x` currently means 'finish the jobs running now, start 
+     no new ones, then wait for the next change'. For the new option 'finish 
+     this run, then exit', what should 'this run' mean, and which key should it 
+     use? → x cycles 3 states
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+❯ but q should mean 'finish the graph, then exit, with the option to toggle it  
+  off again'                                                                    
+
+● Toggling x now stops new jobs while letting running ones finish, and a new q
+  in xin watch finishes the current graph then exits. I'm reading the reporting
+  code next. · summary
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● I'm adding an exit flag to the evaluator so it stops after reporting the
+  current version, and recording which versions were stopped by x so they don't
+  restart. Then I'll make x and q toggles in the CLI. · summary
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  13
+  ⎿  Updated xin-cli/src/build.rs +2
+      378              load: None,
+      379              interrupt: Some(stop),
+      380              drain: None,
+      381 +            exit: None,                                       
+      382              plan: None,
+      383          };
+      384          let first = version_of(g, export)?;
+     ...
+      646          load: Some(&|l| status.load(l)),
+      647          interrupt: Some(&interrupt::INTERRUPTED),
+      648          drain: Some(&interrupt::DRAIN),
+      649 +        exit: None,                                           
+      650          plan: None,
+      651      };
+      652      // The snapshot first: every job then started knows where 
+           it comes from (D-53).
+  ⎿  Updated xin-cli/src/check.rs +1
+      1016                  load: Some(&|l| status.load(l)),
+      1017                  interrupt: Some(&interrupt::INTERRUPTED),
+      1018                  drain: Some(&interrupt::DRAIN),
+      1019 +                exit: None,                                  
+      1020                  plan: None,
+      1021              };
+      1022              let version = xin_graph::eval::Version {
+  ⎿  Updated xin-cli/src/plan.rs +1
+      109          load: None,
+      110          interrupt: None,
+      111          drain: None,
+      112 +        exit: None,                                           
+      113          plan: Some(&plan),
+      114      };
+      115      let version = Version {
+  ⎿  Updated xin-graph/src/eval/engine.rs +14 -4
+      392                  if idle
+      393                      && (self.fatal.is_some()
+      394                          || (!self.more && (self.nothing_left()
+            || self.drained()))
+      395 +                        || (self.run.reported && self.exiting(
+          +))                                                            
+      396                          || self.interrupted.is_some())
+      397                  {
+      398                      break;
+     ...
+      446          self.cx.interrupt.is_some_and(|i| i.load(Ordering::Rel
+           axed))
+      447      }
+      448 
+      448 -    /// Nothing new starts (D-122): what runs finishes.       
+      449 +    /// Nothing new starts (D-122): what runs finishes. A vers
+          +ion reported drained stays so.                                
+      450      fn draining(&self) -> bool {
+      450 -        self.cx.drain.is_some_and(|d| d.load(Ordering::Relaxed
+          -))                                                            
+      451 +        self.run.drained || self.cx.drain.is_some_and(|d| d.lo
+          +ad(Ordering::Relaxed))                                        
+      452 +    }                                                         
+      453 +                                                              
+      454 +    /// End once the current version is reported (`q`, D-176).
+      455 +    fn exiting(&self) -> bool {                               
+      456 +        self.cx.exit.is_some_and(|x| x.load(Ordering::Relaxed)
+          +)                                                             
+      457      }
+      458 
+      459      /// Act on an interrupt once: like a new version that keep
+           s nothing, what runs is
+     ...
+      1156              return;
+      1157          }
+      1158          self.run.reported = true;
+      1159 +        self.run.drained = true;                             
+      1160          let mut e = self.run.evaluation(self.cx, &mut self.tr
+            ansfers, false);
+      1161          e.interrupted = true;
+      1162          e.drained = true;
+     ...
+      1230          if let Some(sim) = &mut self.sim {
+      1231              return sim.wait(rx);
+      1232          }
+      1226 -        let poll = (self.hosts.any() || self.cx.interrupt.is_
+           -some() || self.cx.drain.is_some())                           
+      1227 -            .then_some(250);                                 
+      1233 +        let poll = (self.hosts.any()                         
+      1234 +            || self.cx.interrupt.is_some()                   
+      1235 +            || self.cx.drain.is_some()                       
+      1236 +            || self.cx.exit.is_some())                       
+      1237 +        .then_some(250);                                     
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin-graph/src/eval/mod.rs +7 -1
+      375      pub interrupt: Option<&'a AtomicBool>,
+      376      /// Once set (`x`, D-122), start nothing new: what runs fi
+           nishes and settles, then the
+      377      /// current version is reported to `done` as interrupted a
+           nd `drained`. With a watcher,
+      378 -    /// the evaluation then waits for the next version, which 
+          -clears it; else it ends.                                      
+      378 +    /// the evaluation then waits for the next version, which 
+          +clears it; else it ends. Cleared                              
+      379 +    /// before that (`x` again, D-176), work starts again; onc
+          +e the version was reported                                    
+      380 +    /// drained, it stays stopped until the next version.     
+      381      pub drain: Option<&'a AtomicBool>,
+      382 +    /// While set (`q` in `xin watch`, D-176), the evaluation 
+          +ends once the current version is                              
+      383 +    /// reported (done, or drained), instead of waiting for th
+          +e next one. Newer versions that                               
+      384 +    /// come before that are taken as usual.                  
+      385 +    pub exit: Option<&'a AtomicBool>,                         
+      386      /// A dry run (D-147): nothing runs and nothing is written
+           ; what would be brought is noted
+      387      /// here.
+      388      pub plan: Option<&'a Plan>,
+  ⎿  … +3 files changed
+     xin-graph/src/eval/run.rs
+     xin-graph/src/sim/mod.rs
+     xin-graph/tests/graph.rs
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿  307:                println!("{}", crate::style::quiet("watching for c
+     hanges"));
+     654:            crate::style::quiet("nothing runs: watching for change
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/build.rs +17 -4
+      550      // Keys go with the status line: both need the terminal (E
+           nter: what runs now).
+      551      let keys = bar.as_ref().and_then(|_| keys::Keys::start(&st
+           atus));
+      552      let stop_hint = if keys.is_some() {
+      553 -        "Enter: what runs now, x: finish what runs, ?: more ke
+          -ys, Ctrl-C to stop"                                           
+      553 +        if watching {                                         
+      554 +            "Enter: what runs now, x: finish what runs, q: fin
+          +ish, then exit, ?: more keys, Ctrl-C to stop"                 
+      555 +        } else {                                              
+      556 +            "Enter: what runs now, x: finish what runs, ?: mor
+          +e keys, Ctrl-C to stop"                                       
+      557 +        }                                                     
+      558      } else {
+      559          "Ctrl-C to stop"
+      560      };
+     ...
+      650          load: Some(&|l| status.load(l)),
+      651          interrupt: Some(&interrupt::INTERRUPTED),
+      652          drain: Some(&interrupt::DRAIN),
+      649 -        exit: None,                                           
+      653 +        exit: Some(&interrupt::EXIT),                         
+      654          plan: None,
+      655      };
+      656      // The snapshot first: every job then started knows where 
+           it comes from (D-53).
+     ...
+      742      })
+      743  }
+      744 
+      745 +/// What `xin watch` says when a version is done: it waits for
+          + the next, or ends (`q`, D-176).                              
+      746 +fn watching_on() -> &'static str {                            
+      747 +    if interrupt::EXIT.load(std::sync::atomic::Ordering::SeqCs
+          +t) {                                                          
+      748 +        "exiting (q)"                                         
+      749 +    } else {                                                  
+      750 +        "watching for changes"                                
+      751 +    }                                                         
+      752 +}                                                             
+      753 +                                                              
+      754  /// What a build says as its versions are evaluated: a line pe
+           r job as it settles, the result
+      755  /// view kept up to date (D-60), and a summary per version.
+      756  struct Progress<'a> {
+     ...
+      955              );
+      956          }
+      957          if self.how.watching {
+      945 -            println!("{}", style::quiet("watching for changes"
+          -));                                                           
+      958 +            println!("{}", style::quiet(watching_on()));      
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/interrupt.rs +6 -2
+       8  /// Set by the first Ctrl-C (or SIGTERM); the evaluator stops w
+          hen it sees it.
+       9  pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+      10 
+      11 -/// Set by `x` (D-122): running jobs finish, nothing new starts
+         -. Cleared by the evaluator when                                
+      12 -/// `xin watch` takes the next version.                        
+      11 +/// Set by `x` (D-122): running jobs finish, nothing new starts
+         +. Cleared by `x` again (D-176),                                
+      12 +/// and by the evaluator when `xin watch` takes the next versio
+         +n.                                                             
+      13  pub static DRAIN: AtomicBool = AtomicBool::new(false);
+      14 
+      15 +/// Set by `q` in `xin watch` (D-176): end once the current ver
+         +sion is done, instead of                                       
+      16 +/// waiting for the next change. Cleared by `q` again.         
+      17 +pub static EXIT: AtomicBool = AtomicBool::new(false);          
+      18 +                                                               
+      19  const STOPPING: &[u8] = b"\nxin: stopping (Ctrl-C again to kill
+          )\n";
+      20 
+      21  /// Handle the signals from now on.
+  ⎿  Updated xin-cli/src/watch.rs +4 -1
+      657          // since, also before the watches were set up, is foun
+           d by the first look.
+      658          let mut look = true;
+      659          let changed = loop {
+      660 -            if crate::interrupt::interrupted() {              
+      660 +            // `q` (D-176): there is no version to finish.    
+      661 +            if crate::interrupt::interrupted()                
+      662 +                || crate::interrupt::EXIT.load(std::sync::atom
+          +ic::Ordering::SeqCst)                                         
+      663 +            {                                                 
+      664                  return Ok(None);
+      665              }
+      666              if !look && !inotify.wait(TICK)? {
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● Now the keys and the status line.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/statusbar.rs'…)
+  ⎿      Checking xin-graph v0.1.0 (/project/xin/xin/xin-graph)
+         Checking xin-py v0.1.0 (/project/xin/xin/xin-py)
+         Checking xin-cli v0.1.0 (/project/xin/xin/xin-cli)
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/statusbar.rs +20
+      37      watching: bool,
+      38      /// Why the latest change didn't make a new version (`xin w
+          atch`).
+      39      broken: Option<String>,
+      40 +    /// `q` (D-176): `xin watch` ends once the current version 
+         +is done.                                                       
+      41 +    exit: bool,                                                
+      42      /// When the current version's evaluation started.
+      43      since: Option<Instant>,
+      44      /// When the current version was done: how long it took, an
+          d the local time then.
+     ...
+      193          }
+      194      }
+      195 
+      196 +    /// `q` was pressed (D-176): `true`, xin watch ends once t
+          +he current version is done.                                   
+      197 +    pub fn exit(&self, on: bool) {                            
+      198 +        self.update(|st| st.exit = on);                       
+      199 +    }                                                         
+      200 +                                                              
+      201 +    /// Whether the current version is over (done, or stopped 
+          +by `x`), or there is none                                     
+      202 +    /// because the program doesn't load: `xin watch` waits fo
+          +r a change.                                                   
+      203 +    pub fn between_versions(&self) -> bool {                  
+      204 +        self.read(|st| match &st.load {                       
+      205 +            Some(l) => !busy(l),                              
+      206 +            None => st.broken.is_some(),                      
+      207 +        })                                                    
+      208 +    }                                                         
+      209 +                                                              
+      210      /// The latest change didn't give a usable graph (`Some`: 
+           what to say), or it did.
+      211      pub fn broken(&self, why: Option<String>) {
+      212          if self.read(|st| st.broken != why) {
+     ...
+      329              if let Some(b) = &st.broken {
+      330                  line.messages.push((b.clone(), Some(style::WAR
+           N)));
+      331              }
+      332 +            if st.exit {                                      
+      333 +                line.messages                                 
+      334 +                    .push(("q: then exit".to_owned(), Some(sty
+          +le::WARN)));                                                  
+      335 +            }                                                 
+      336              let Some(l) = &st.load else {
+      337                  return line;
+      338              };
+  ⎿  Updated xin-cli/src/keys.rs +52 -17
+       6  //! - Enter: the jobs running now.
+       7  //! - `f`: the jobs of the current version that went wrong.
+       8  //! - `x`: finish the jobs running now, start no new ones (D-12
+          2); then `xin build` and
+       9 -//!   `xin check` end, `xin watch` waits for the next change.  
+       9 +//!   `xin check` end, `xin watch` waits for the next change. `
+         +x` again: carry on (D-176).                                    
+      10 +//! - `q` (`xin watch`, D-176): end once the current version is
+         + done (with `x`: once the jobs                                 
+      11 +//!   running now are), instead of waiting for the next change.
+         + `q` again: keep watching.                                     
+      12  //! - `?`: the keys.
+      13 
+      14  use std::io::{IsTerminal, Write};
+     ...
+       96                  b'\n' | b'\r' => status.running_report(),
+       97                  b'f' => status.failed_report(),
+       98                  b'x' => drain(status),
+       97 -                b'?' | b'h' => help(),                        
+       99 +                b'q' if status.watching() => quit(status),    
+      100 +                b'?' | b'h' => help(status.watching()),       
+      101                  k if k.is_ascii_graphic() || k == b' ' => {
+      102                      vec![format!("--- key {:?}: nothing (? for
+            the keys)", k as char)]
+      103                  }
+     ...
+      117      }
+      118  }
+      119 
+      117 -/// `x` (D-122): nothing new starts; what it says.            
+      120 +/// `x` (D-122): nothing new starts, or (again, D-176) work go
+          +es on; what it says.                                          
+      121  fn drain(status: &Status) -> Vec<String> {
+      122      use std::sync::atomic::Ordering;
+      120 -    crate::interrupt::DRAIN.store(true, Ordering::SeqCst);    
+      121 -    let then = if status.watching() {                         
+      122 -        "then waiting for the next change"                    
+      123 +    let on = !crate::interrupt::DRAIN.fetch_xor(true, Ordering
+          +::SeqCst);                                                    
+      124 +    let line = if on {                                        
+      125 +        let then = if !status.watching() {                    
+      126 +            "then stopping"                                   
+      127 +        } else if crate::interrupt::EXIT.load(Ordering::SeqCst
+          +) {                                                           
+      128 +            "then exiting (q)"                                
+      129 +        } else {                                              
+      130 +            "then waiting for the next change"                
+      131 +        };                                                    
+      132 +        format!(                                              
+      133 +            "--- x: finishing the jobs running now, starting n
+          +o new ones; {then} (x again: carry on)"                       
+     … +62 lines (ctrl+o to expand)
+
+● Compiles cleanly. Next I'm adding an evaluator test for turning x off mid-run
+  and for q ending a watched evaluation.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/tests/graph.rs'…)
+  ⎿          PASS [   0.812s] (377/389) xin-store::store gc_keeps_what_snap
+     shots_need
+             PASS [   1.041s] (378/389) xin-store::store gc_deletes_ingests
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin-graph/tests/graph.rs +64
+      2553      assert!(e.drained);
+      2554  }
+      2555 
+      2556 +/// `x` again (D-176): lifted before the version stopped, the
+           + work goes on to the end. `q`                                
+      2557 +/// (`exit`): a watched evaluation ends once the version is d
+           +one, though versions could come.                             
+      2558 +#[test]                                                      
+      2559 +fn a_lifted_drain_carries_on_and_exit_ends_a_watch() {       
+      2560 +    if !scoped("a_lifted_drain_carries_on_and_exit_ends_a_wat
+           +ch") {                                                       
+      2561 +        return;                                              
+      2562 +    }                                                        
+      2563 +    let p = project();                                       
+      2564 +    let quick = r#""quick":{"kind":"build","drv":{"base":"bas
+           +e","script":"echo q > q"}}"#;                                
+      2565 +    let slow = r#""slow":{"kind":"build","drv":{"base":"base"
+           +,"script":"sleep 2; echo s > s"}}"#;                         
+      2566 +    let after = r#""after":{"kind":"build","drv":{"base":"bas
+           +e","inputs":{"s":"slow"},"script":"cat $in_s/s > a"}}"#;     
+      2567 +    let g = parse(&watched(&[quick, slow, after].join(","))).
+           +unwrap();                                                    
+      2568 +    let drain = std::sync::atomic::AtomicBool::new(false);   
+      2569 +    let exit = std::sync::atomic::AtomicBool::new(false);    
+      2570 +    let cx = Context {                                       
+      2571 +        store: &p.store,                                     
+      2572 +        sup: &p.sup,                                         
+      2573 +        root: &p.root,                                       
+      2574 +        lock: &p.root.join("xin.lock"),                      
+      2575 +        attached: &p.attached,                               
+      2576 +        remotes: &[],                                        
+      2577 +        hosts: None,                                         
+      2578 +        check: None,                                         
+      2579 +        load: None,                                          
+      2580 +        interrupt: None,                                     
+      2581 +        drain: Some(&drain),                                 
+      2582 +        exit: Some(&exit),                                   
+      2583 +        plan: None,                                          
+      2584 +    };                                                       
+      2585 +    let (_feed, versions) = std::sync::mpsc::channel();      
+      2586 +    let mut watch = Feed(std::sync::Mutex::new(versions));   
+      2587 +    let (events, seen) = std::sync::mpsc::channel::<String>()
+           +;                                                            
+      2588 +    let (done_tx, done) = std::sync::mpsc::channel::<Evaluati
+           +on>();                                                       
+      2589 +    std::thread::scope(|s| {                                 
+      2590 +        let evaluator = s.spawn(|| {                         
+      2591 +            let mut v = Version::new(g.clone(), None);       
+      2592 +            v.snapshot = Some(Snap::new(xin_store::Digest::of
+           +(b"v1")));                                                   
+     … +30 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Highest decision is D-168, so this becomes D-169. Fixing the references and
+  writing the docs.
+
+● Bash(grep -rl "D-176" --include=*.rs . | grep -v target | xargs sed -i
+      's/D-176/D-169/g'; grep -rn "D-176" . --include=*.rs | grep -v target;
+      tail -5 ../docs/design.…)
+  ⎿    are repointed and their result views repaired. The program is theirs
+      to change, so each is
+       listed with "change the path of this store in its `xin.store(…)`". T
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/keys.rs +4 -4
+       6  //! - Enter: the jobs running now.
+       7  //! - `f`: the jobs of the current version that went wrong.
+       8  //! - `x`: finish the jobs running now, start no new ones (D-12
+          2); then `xin build` and
+       9 -//!   `xin check` end, `xin watch` waits for the next change. `
+         -x` again: carry on (D-176).                                    
+      10 -//! - `q` (`xin watch`, D-176): end once the current version is
+         - done (with `x`: once the jobs                                 
+       9 +//!   `xin check` end, `xin watch` waits for the next change. `
+         +x` again: carry on (D-169).                                    
+      10 +//! - `q` (`xin watch`, D-169): end once the current version is
+         + done (with `x`: once the jobs                                 
+      11  //!   running now are), instead of waiting for the next change.
+           `q` again: keep watching.
+      12  //! - `?`: the keys.
+      13 
+     ...
+      117      }
+      118  }
+      119 
+      120 -/// `x` (D-122): nothing new starts, or (again, D-176) work go
+          -es on; what it says.                                          
+      120 +/// `x` (D-122): nothing new starts, or (again, D-169) work go
+          +es on; what it says.                                          
+      121  fn drain(status: &Status) -> Vec<String> {
+      122      use std::sync::atomic::Ordering;
+      123      let on = !crate::interrupt::DRAIN.fetch_xor(true, Ordering
+           ::SeqCst);
+     ...
+      141      vec![line]
+      142  }
+      143 
+      144 -/// `q` in `xin watch` (D-176): end once the current version i
+          -s done, or (again) keep                                       
+      144 +/// `q` in `xin watch` (D-169): end once the current version i
+          +s done, or (again) keep                                       
+      145  /// watching; what it says.
+      146  fn quit(status: &Status) -> Vec<String> {
+      147      use std::sync::atomic::Ordering;
+  ⎿  Updated xin-cli/src/build.rs +1 -1
+      742      })
+      743  }
+      744 
+      745 -/// What `xin watch` says when a version is done: it waits for
+          - the next, or ends (`q`, D-176).                              
+      745 +/// What `xin watch` says when a version is done: it waits for
+          + the next, or ends (`q`, D-169).                              
+      746  fn watching_on() -> &'static str {
+      747      if interrupt::EXIT.load(std::sync::atomic::Ordering::SeqCs
+           t) {
+      748          "exiting (q)"
+  ⎿  Updated xin-cli/src/interrupt.rs +2 -2
+       8  /// Set by the first Ctrl-C (or SIGTERM); the evaluator stops w
+          hen it sees it.
+       9  pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+      10 
+      11 -/// Set by `x` (D-122): running jobs finish, nothing new starts
+         -. Cleared by `x` again (D-176),                                
+      11 +/// Set by `x` (D-122): running jobs finish, nothing new starts
+         +. Cleared by `x` again (D-169),                                
+      12  /// and by the evaluator when `xin watch` takes the next versio
+          n.
+      13  pub static DRAIN: AtomicBool = AtomicBool::new(false);
+      14 
+      15 -/// Set by `q` in `xin watch` (D-176): end once the current ver
+         -sion is done, instead of                                       
+      15 +/// Set by `q` in `xin watch` (D-169): end once the current ver
+         +sion is done, instead of                                       
+      16  /// waiting for the next change. Cleared by `q` again.
+      17  pub static EXIT: AtomicBool = AtomicBool::new(false);
+      18 
+  ⎿  Updated xin-cli/src/statusbar.rs +2 -2
+      37      watching: bool,
+      38      /// Why the latest change didn't make a new version (`xin w
+          atch`).
+      39      broken: Option<String>,
+      40 -    /// `q` (D-176): `xin watch` ends once the current version 
+         -is done.                                                       
+      40 +    /// `q` (D-169): `xin watch` ends once the current version 
+         +is done.                                                       
+      41      exit: bool,
+      42      /// When the current version's evaluation started.
+      43      since: Option<Instant>,
+     ...
+      193          }
+      194      }
+      195 
+      196 -    /// `q` was pressed (D-176): `true`, xin watch ends once t
+          -he current version is done.                                   
+      196 +    /// `q` was pressed (D-169): `true`, xin watch ends once t
+          +he current version is done.                                   
+      197      pub fn exit(&self, on: bool) {
+      198          self.update(|st| st.exit = on);
+      199      }
+  ⎿  Updated xin-cli/src/watch.rs +1 -1
+      657          // since, also before the watches were set up, is foun
+           d by the first look.
+      658          let mut look = true;
+      659          let changed = loop {
+      660 -            // `q` (D-176): there is no version to finish.    
+      660 +            // `q` (D-169): there is no version to finish.    
+      661              if crate::interrupt::interrupted()
+      662                  || crate::interrupt::EXIT.load(std::sync::atom
+           ic::Ordering::SeqCst)
+      663              {
+  ⎿  … +3 files changed
+     xin-graph/tests/graph.rs
+     xin-graph/src/eval/mod.rs
+     xin-graph/src/eval/engine.rs
+
+● Bash(python3 - <<'EOF'
+      p='../docs/design.md'…)
+  ⎿  ../docs/content/tutorials/data-driven.md:149:failed, `x` to let the ru
+     nning jobs finish but start no new ones (`xin watch` then waits for
+     ../docs/content/reference/store-layout.md:245:stopped (Ctrl-C or `x`:
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated /project/xin/docs/design.md +23 -1
+      3485      skipped for it. Collected by the CLI from the jobs' statu
+            ses, anew for each version.
+      3486    - **`?`:** the keys. Another key says it does nothing; esca
+            pe sequences (arrow keys) are
+      3487      ignored.
+      3488 -  - **No key to quit:** Ctrl-C is it. (`x` finishes what runs
+           -, D-122.)                                                    
+      3488 +  - **No key to quit at once:** Ctrl-C is it. (`x` finishes w
+           +hat runs, D-122; `q` in `xin                                 
+      3489 +    watch` finishes the version, then exits, D-169.)         
+      3490  - **Ctrl-C stops cleanly** (`xin-cli/src/interrupt.rs`, `Cont
+            ext::interrupt`): the first one
+      3491    (or SIGTERM) says `xin: stopping (Ctrl-C again to kill)`; t
+            he
+      3492    evaluator then does what a new version that keeps nothing w
+            ould (D-53): running builds are
+     ...
+      3824    (x): <k>/<n> done · watching`. `Load::draining`; the watche
+            r's `busy` counts only
+      3825    what runs.
+      3826  - Ctrl-C after `x` still cancels what runs.
+      3827 +- **`x` again lifts it** (D-169).                            
+      3828 
+      3829  **D-123. `node / "sub"` is `node.path("sub")`** (implemented:
+             `__truediv__` on `Node`, `Output`,
+      3830  `SubPath` and `_SLASH` in `xin-py/py/xin/_core.py`; refines D
+            -59). Iterating over a listing
+     ...
+      5198    that and `xin store attach`. Nix GC roots of the moved stor
+            e are registered again.
+      5199  - **Not:** searching for a moved store, rewriting programs, o
+            r `mv` into an existing directory
+      5200    (the new path is the store's own).
+      5201 +                                                             
+      5202 +**D-169. `x` toggles; `q` in `xin watch`: finish, then exit**
+           + (implemented: `Context::exit` and                           
+      5203 +`Run::drained` in `xin-graph/src/eval/`, `EXIT` in `xin-cli/s
+           +rc/interrupt.rs`, `drain`/`quit` in                          
+      5204 +`keys.rs`; refines D-122). `x` could not be taken back, and `
+           +xin watch` could only be left with                           
+      5205 +Ctrl-C, which cancels what runs: "build what I have, then sto
+           +p watching" had no key.                                      
+      5206 +- **`x` toggles.** Pressed again before the version stopped, 
+           +`--- x off: starting new jobs                                
+      5207 +  again`, and the version goes on to its end. Once the versio
+           +n was reported drained it stays                              
+      5208 +  stopped (its snapshot is written): `--- x off: this version
+           + has stopped already; the next                               
+      5209 +  change starts the next one`. The engine remembers that per 
+           +version (`Run::drained`), so a                               
+      5210 +  lifted flag never restarts a reported version.             
+      5211 +- **`q` (only in `xin watch`) toggles "then exit":** `--- q: 
+           +finishing this version, then                                 
+      5212 +  exiting (q again: keep watching)`; with `x` on, `finishing 
+           +the jobs running now, then                                   
+      5213 +  exiting`; when the version is already over, `--- q: exiting
+           +`. The evaluation ends once the                              
+      5214 +  current version is reported, done or drained, instead of wa
+           +iting for the next. A change seen                            
+      5215 +  before that is still a new version (D-53): `q` finishes the
+           + newest. The status line says `q:                            
+      5216 +  then exit`; the version's summary ends in `exiting (q)` ins
+           +tead of `watching for changes`.                              
+      5217 +  While the program doesn't load (`until_loaded`), `q` exits 
+           +at once. Exit code as for `xin                               
+      5218 +  build`: 0, 1 when nodes failed, 130 when stopped by `x`. `q
+           +` again: `--- q off: watching for                            
+      5219 +  changes after this version`.                               
+      5220 +- In `xin build` and `xin check`, `q` is a key that does noth
+           +ing: they end after the graph anyway.                        
+  ⎿  Updated /project/xin/docs/content/reference/ui/status-line.md +3 -1
+      35  | `round 2 of 3` (bold) | `xin check --times`: the round being
+          run. |
+      36  | `change seen: checking what changed`, `running xinfile.py` (b
+          old) | `xin watch`: what the watcher is doing. |
+      37  | `x: finishing` (yellow) | After `x`: the running jobs finish,
+           nothing new starts. |
+      38 +| `q: then exit` (yellow) | `xin watch`, after `q`: xin exits o
+         +nce this version is done. |                                    
+      39  | `xinfile.py failed` (yellow) | `xin watch`: the latest change
+           didn't load. The counts are still those of the previous versio
+          n, whose jobs keep running. |
+      40  | `✔ done`, `✘ done` | Everything has finished: green when noth
+          ing failed or was skipped. |
+      41  | `stopped (x)` | After `x`, once the running jobs have ended.
+          |
+     ...
+      127  |---|---|
+      128  | Enter | Prints the status line's groups in words, then the j
+           obs running now, each with how long it has run, longest first,
+            and `▸` or `↓`. |
+      129  | `f` | Lists this version's jobs that failed. |
+      129 -| `x` | Finishes the jobs running now and starts no new ones; 
+          -then `xin build` and `xin check` end, `xin watch` waits for th
+          -e next change. |                                              
+      130 +| `x` | Finishes the jobs running now and starts no new ones; 
+          +then `xin build` and `xin check` end, `xin watch` waits for th
+          +e next change. Press it again to carry on, unless the version 
+          +has stopped already. |                                        
+      131 +| `q` | `xin watch` only: finishes this version, then exits in
+          +stead of waiting for the next change. With `x` on, exits once 
+          +the running jobs end. Press it again to keep watching. |      
+      132  | `?` or `h` | Shows these keys, and what the status line's ma
+           rks mean. |
+      133  | Ctrl-C | Stops: running jobs are stopped cleanly. A second C
+           trl-C kills them. |
+      134 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='../docs/content/tutorials/data-driven.md'…)
+  ⎿      Checking xin-cli v0.1.0 (/project/xin/xin/xin-cli)
+         Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.10
+     s
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated /project/xin/docs/content/tutorials/data-driven.md +2 -1
+      147  running, waiting for CPUs or for their inputs, and how much CP
+           U and memory the build uses.
+      148  Press Enter to list the jobs running now, with how long each h
+           as run, `f` for the jobs that
+      149  failed, `x` to let the running jobs finish but start no new on
+           es (`xin watch` then waits for
+      150 -the next change, `xin build` ends), and `?` for the keys.     
+      150 +the next change, `xin build` ends; `x` again carries on), `q` 
+          +in `xin watch` to finish this                                 
+      151 +version and then exit, and `?` for the keys.                  
+      152  If you save a program that doesn't run, `xin watch` shows the
+           error and waits for the next
+      153  save. It even starts that way. If you save while the program s
+           till runs (say, while the
+      154  table it reads is being built), xin stops that run and starts
+           the program again on what you
+
+● Clippy is clean and all tests passed. Committing.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● In xin watch, x now toggles, and a new key q means "finish the graph, then
+  exit" and can also be toggled off. This is committed as D-169. All tests pass
+  (389), including a new one for turning x off mid-run and for q ending a watch,
+  and clippy shows no warnings. I haven't tried the keys by hand in a real
+  terminal.
+
+  x (in all three commands)
+  - First press works as before: the running jobs finish and nothing new starts.
+  - Second press, before the version has stopped: --- x off: starting new jobs 
+    again, and the version builds to the end.
+  - Second press after the version has already stopped: it stays stopped,
+    because its snapshot is already written. xin says --- x off: this version 
+    has stopped already; the next change starts the next one. The evaluator now
+    remembers that a version was stopped, so turning x off can't restart a
+    version that's already been reported.
+
+  q (xin watch only; in xin build and xin check it's a key that does nothing)
+  - --- q: finishing this version, then exiting (q again: keep watching).
+    Pressing it again gives --- q off: watching for changes after this version.
+  - With x on too, it exits once the running jobs end. That covers the "finish
+    what runs, then exit" case.
+  - If the version has already finished or stopped, it exits right away. While
+    the program doesn't load, it also exits right away, since there's nothing to
+    finish.
+  - If a file changes before the current version finishes, the new version is
+    still started as usual, and q exits after that one.
+  - The status line shows q: then exit, and the version's summary ends with
+    exiting (q) instead of watching for changes.
+  - Exit code is the same as xin build: 0, 1 if nodes failed, 130 if stopped by
+    x.
+
+  The main code changes are in xin-cli/src/keys.rs and the evaluator
+  (xin-graph/src/eval/engine.rs and mod.rs). The ? help, the watch header,
+  D-122, the status-line reference page and the data-driven tutorial now cover
+  the new behaviour.
+
+✻ Cooked for 3m 49s · done 11:44 AM
+
+※ recap: In `xin watch`, `x` now toggles and the new `q` key finishes the graph and then exits (pressing `q` again turns that off). Both are committed and tests pass. Next, try both keys in a real terminal, which I haven't done yet. (turn off recaps in /config)
