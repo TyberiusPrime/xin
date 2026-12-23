@@ -1198,3 +1198,17 @@ Format per entry:
   (`xin job show`, `xin log`). Only the live status line includes it, because it times the
   whole task and reads the CPU of the whole scope.
 - **Refs:** `xin-sandbox/src/exec.rs` (`run_build_into`: `wall`, `cg.usage()`, `commit_from`).
+
+## What's the safe way to move a store, keeping its hard links?
+
+- **Q:** What's the safe way to move a store, the one that keeps the hard links hard links?
+- **A:** A store's hard links all stay inside that one store: outputs share big files with
+  their inputs (D-164), and a changed re-ingest shares its unchanged files with the earlier
+  object. On the same filesystem, plain `mv` keeps them, because it only renames. Across
+  filesystems, plain `mv` copies the store with its links intact but then fails to delete the
+  source, because objects are read-only. That leaves a half-deleted old store behind. Copy
+  instead with `cp -a` (or `rsync -aH`; without `-H` every link becomes a separate copy), then
+  remove the old store with `xin store rm --yes <old>` and run `xin store attach`. Do this
+  while no xin process uses the store.
+- **Refs:** D-26, D-164; `docs/content/how-to/move.md`; `xin-store/src/seal.rs` (`link_over`),
+  `xin-store/src/ingest.rs`, `Store::destroy`.

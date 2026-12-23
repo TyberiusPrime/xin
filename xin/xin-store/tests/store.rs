@@ -1323,7 +1323,22 @@ fn opening_declared_stores() {
     );
     // Missing: says what to do.
     let gone = open_attached(&project, &[decl("x", &tmp.path().join("nope"), None)]).unwrap_err();
-    snap!(gone.to_string(), @r#"store "x": [tmp]/nope is not a xin store (moved or not mounted?); after a move, fix its path in the graph and run `xin store attach`"#);
+    snap!(gone.to_string(), @r#"store "x" is not at [tmp]/nope: nothing is there (moved, or its disk not mounted?). If it moved, change its path in xin.store("x", …) in the program, then run `xin store attach`"#);
+    // Given as `<project>/../x`: said as the path it means.
+    let up = tmp.path().join("p/../nope");
+    let gone = open_attached(&project, &[decl("x", &up, None)]).unwrap_err();
+    let want = format!("not at {}:", tmp.path().join("nope").display());
+    assert!(gone.to_string().contains(&want), "{gone}");
+    // Something else there.
+    let other = tmp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    let wrong = open_attached(&project, &[decl("x", &other, None)]).unwrap_err();
+    assert!(
+        wrong
+            .to_string()
+            .contains("what is there is not a xin store"),
+        "{wrong}"
+    );
 }
 
 /// A project root's lock file is made read-only: threads that race to make it all lock it
@@ -1670,6 +1685,28 @@ fn a_moved_store_gets_its_glue_back() {
     assert!(project.is_glue(&lost) && !project.available(&lost));
 }
 
+/// A build that finds an object in a store that moved (its new path declared, `xin store
+/// attach` not run yet) repoints the broken stub instead of taking the object for gone.
+#[test]
+fn glueing_repoints_a_stub_into_a_moved_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
+    let dep = commit_with_refs(&shared, "dep", &[]);
+    let used = commit_with_refs(&shared, "used", &[dep]);
+    assert!(project.glue_closure(&shared, &[used]).unwrap());
+    drop(shared);
+    fs::rename(tmp.path().join("shared"), tmp.path().join("moved")).unwrap();
+    assert!(!project.available(&used) && !project.available(&dep));
+
+    let moved = Store::open(&tmp.path().join("moved"), None).unwrap();
+    assert!(project.glue_closure(&moved, &[used]).unwrap());
+    for oh in [used, dep] {
+        assert!(project.is_glue(&oh) && project.available(&oh));
+    }
+    assert_eq!(project.stubs_into(&moved).unwrap(), [used, dep].into());
+}
+
 #[test]
 fn clones_have_their_own_history() {
     // D-68: a clone opens the project store through a symlink, with its own HEAD and history.
@@ -1943,5 +1980,110 @@ fn a_job_output_shares_big_files_of_its_inputs() {
             .unwrap()
             .nlink(),
         1
+    );
+}
+
+/// A store with an object that shares a big file with another (D-164), moved: by renaming,
+/// and by copying (another filesystem). Either way it opens at the new path with the same
+/// objects, hashes, modes, mtimes and hard links, and nothing is left at the old one.
+#[test]
+fn a_store_moves_whole() {
+    for copying in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = new_store(tmp.path());
+        let big: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let st = s.stage().unwrap();
+        fs::create_dir(st.payload()).unwrap();
+        fs::write(st.payload().join("a.bin"), &big).unwrap();
+        let up = s.commit(&st, &ScanSpec::default()).unwrap().oh;
+        let st = s.stage().unwrap();
+        fs::create_dir(st.payload()).unwrap();
+        fs::write(st.payload().join("copy.bin"), &big).unwrap();
+        let down = s
+            .commit_from(&st, &ScanSpec::default(), &s, &[up])
+            .unwrap()
+            .oh;
+        let other = s
+            .commit(&stage_dir(&s, "x"), &ScanSpec::default())
+            .unwrap()
+            .oh;
+        let id = s.header().store_id.clone();
+
+        let to = tmp.path().join("elsewhere/moved");
+        fs::create_dir(tmp.path().join("elsewhere")).unwrap();
+        let moved = if copying {
+            s.relocate_copying(&to, &|| false).unwrap()
+        } else {
+            s.relocate(&to, &|| false).unwrap()
+        };
+        assert_eq!(matches!(moved, Moved::Copied { .. }), copying, "{moved:?}");
+        assert!(!tmp.path().join("store").exists());
+
+        let s = Store::open(&to, Some(&id)).unwrap();
+        for oh in [up, down, other] {
+            assert!(s.has_object(&oh));
+            assert_eq!(xin_store::hash_path(&s.object_path(&oh)).unwrap().oh(), oh);
+        }
+        let (a, c) = (
+            s.object_path(&up).join("a.bin"),
+            s.object_path(&down).join("copy.bin"),
+        );
+        let m = |p: &Path| fs::symlink_metadata(p).unwrap();
+        assert_eq!(m(&a).ino(), m(&c).ino(), "the hard link stays one");
+        assert_eq!(mtime(&a), NORMALIZED_MTIME);
+        assert_eq!(mode(&a) & 0o222, 0, "read-only");
+        assert_ne!(mode(&s.object_path(&other).join("sub/run.sh")) & 0o100, 0);
+        assert!(!to.join("gc.lock").exists());
+        assert_eq!(s.other_leases(), 0, "no lease came along");
+    }
+}
+
+/// A copy that is stopped is removed; the store stays where it was. A store another process
+/// uses doesn't move, nor onto something that exists, nor into itself.
+#[test]
+fn a_store_move_that_cant_finish_leaves_it_where_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let oh = s
+        .commit(&stage_dir(&s, "x"), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    let to = tmp.path().join("moved");
+    let n = std::cell::Cell::new(0);
+    let e = s
+        .relocate_copying(&to, &|| {
+            n.set(n.get() + 1);
+            n.get() > 5
+        })
+        .unwrap_err();
+    assert!(e.to_string().contains("stopped"), "{e}");
+    assert!(!to.exists());
+    let s = Store::open(&tmp.path().join("store"), None).unwrap();
+    assert!(s.has_object(&oh));
+
+    let busy = Store::open(&tmp.path().join("store"), None).unwrap();
+    let e = s.relocate(&to, &|| false).unwrap_err();
+    assert!(e.to_string().contains("in use by 1 other process"), "{e}");
+    drop(busy);
+    let s = Store::open(&tmp.path().join("store"), None).unwrap();
+    fs::create_dir(&to).unwrap();
+    assert!(
+        s.relocate(&to, &|| false)
+            .unwrap_err()
+            .to_string()
+            .contains("exists")
+    );
+    let s = Store::open(&tmp.path().join("store"), None).unwrap();
+    let inside = tmp.path().join("store/inside");
+    assert!(
+        s.relocate(&inside, &|| false)
+            .unwrap_err()
+            .to_string()
+            .contains("inside the store")
+    );
+    assert!(
+        Store::open(&tmp.path().join("store"), None)
+            .unwrap()
+            .has_object(&oh)
     );
 }

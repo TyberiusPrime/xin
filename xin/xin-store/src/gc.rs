@@ -366,7 +366,7 @@ impl Store {
         }
     }
 
-    fn take_gc_lock(&self) -> Result<GcLock> {
+    pub(crate) fn take_gc_lock(&self) -> Result<GcLock> {
         let path = self.root().join(GC_LOCK);
         if gc_lock_held(&path).is_none() {
             // Stale: left by a dead GC on this host.

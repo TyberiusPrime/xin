@@ -71,6 +71,14 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         ]),
     ),
     (
+        "store-tilde",
+        Some(&[
+            "a path starting with ~ is taken literally",
+            "os.path.expanduser('~/xin/lab')",
+            "xinfile.py:3",
+        ]),
+    ),
+    (
         "bad-label",
         Some(&[
             r#"a: drv.inputs.x: invalid label "bad/label""#,

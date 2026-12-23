@@ -5,6 +5,7 @@
 mod forget;
 pub(crate) mod gc;
 pub(crate) mod locations;
+mod mv;
 mod nix;
 mod prune;
 mod pruned_clone;
@@ -153,6 +154,23 @@ pub(crate) enum StoreCmd {
     /// project's roots there, and points the result views' broken links at their targets again.
     /// (A moved store: fix its path in the graph first.)
     Attach,
+    // D-168
+    /// Move a store (at FROM, or at --store) to TO, and repair what leads to it.
+    ///
+    /// TO must not exist yet. On one filesystem the store is renamed; to another it is copied
+    /// (keeping its read-only files, their times and the hard links between them), checked, and
+    /// only then the original removed. Ctrl-C stops the copy and removes it: the store stays where
+    /// it was. Refused while another process uses the store.
+    ///
+    /// A project store leaves a link behind at `.xin/store` (and moving it back onto that link
+    /// replaces the link); the project and its clones are repaired as `xin store attach` would.
+    /// A shared store: the projects that use it are repaired if they are yours and on this host;
+    /// in each, change the store's path in its `xin.store(…)`. The others are listed with what to
+    /// run there.
+    Mv {
+        #[arg(num_args = 1..=2, required = true, value_name = "[FROM] TO")]
+        paths: Vec<PathBuf>,
+    },
     /// Convert a store of an older format to this one (at PATH, or at --store).
     ///
     /// Moves each manifest's file tree into a file of its own. Run it while nothing else uses
@@ -191,6 +209,7 @@ pub(crate) fn run(cx: &Ctx, cmd: StoreCmd) -> Res<ExitCode> {
         } => init(&cx.path_or(path), shared, world)?,
         StoreCmd::List => list(cx)?,
         StoreCmd::Roots { stale_days } => roots(cx, stale_days)?,
+        StoreCmd::Mv { paths } => return mv::mv(cx, &paths),
         StoreCmd::Unroot { project } => unroot(cx, &project)?,
         StoreCmd::Forget {
             what,

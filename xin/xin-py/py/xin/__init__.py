@@ -219,6 +219,11 @@ def store(
         return s
     if path is None:
         raise XinError(f"xin.store({name!r}): give its path, or local=True for the project store\n{where(stack, 'declared')}")
+    if path.startswith("~"):
+        raise XinError(
+            f"xin.store({name!r}, {path!r}): a path starting with ~ is taken literally, not as a home directory; "
+            f"write the path out, or use os.path.expanduser({path!r})\n{where(stack, 'declared')}"
+        )
     s = STATE.declare_store(Store(name, path, id, default, stack))
     assert isinstance(s, Store)
     return s

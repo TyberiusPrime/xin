@@ -13,7 +13,6 @@ use xin_graph::{Evaluation, Planned, Source, Status};
 use xin_store::{Oh, Pass, Store};
 
 use crate::context::{Ctx, LOCK};
-use crate::error::Wrap;
 use crate::format::{duration, human, plural, status};
 use crate::program::load;
 use crate::{Res, err, fence, style};
@@ -61,9 +60,7 @@ pub(crate) fn plan(
     let run = || -> Res<ExitCode> {
         let fenced = fence::no_writes();
         let store = Store::open_unleased(&store_dir).pass()?;
-        let r = dry_run(
-            &store, &root, &file, &graph, &target, targets, budget, quiet,
-        );
+        let r = dry_run(&store, &root, &graph, &target, targets, budget, quiet);
         if let Err(e) = &r
             && fenced
             && xin_store::io_kind(e) == Some(std::io::ErrorKind::PermissionDenied)
@@ -85,16 +82,13 @@ pub(crate) fn plan(
 fn dry_run(
     store: &Store,
     root: &Path,
-    file: &Path,
     graph: &xin_graph::Graph,
     target: &xin_graph::Target,
     targets: &[String],
     budget: xin_graph::Budget,
     quiet: bool,
 ) -> Res<ExitCode> {
-    let attached = graph
-        .open_stores_unleased(root, store)
-        .wrap(|e| format!("{}: {e}", file.display()))?;
+    let attached = graph.open_stores_unleased(root, store).pass()?;
     let open: Vec<xin_remote::Remote> = graph
         .open_remotes(&xin_remote::default_marks_dir())
         .into_iter()

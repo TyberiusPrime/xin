@@ -957,3 +957,29 @@ fn an_ephemeral_job_that_changes_its_output_fails_loudly() {
         "{out}"
     );
 }
+
+/// A project store that is a link to where the store no longer is (it moved on, or its disk is
+/// not mounted): commands say where the link leads and how to repair it, relative links
+/// included; none makes a new store in its place.
+#[test]
+fn a_store_link_to_nothing_says_how_to_repair_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir_all(dir.join(".xin")).unwrap();
+    fs_err::os::unix::fs::symlink("../../gone", dir.join(".xin/store")).unwrap();
+    for args in [&["store", "attach"][..], &["snapshot", "list"]] {
+        let o = xin(&dir, args);
+        let t = text(&o);
+        assert!(!o.status.success(), "{args:?}: {t}");
+        let want = format!(
+            ".xin/store is a link to {}, but nothing is there",
+            tmp.path().join("gone").display()
+        );
+        assert!(t.contains(&want), "{args:?}: {t}");
+        assert!(
+            t.contains("ln -sfn <new place> .xin/store"),
+            "{args:?}: {t}"
+        );
+    }
+    assert!(!tmp.path().join("gone").exists());
+}

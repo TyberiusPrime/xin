@@ -1634,7 +1634,7 @@ impl Store {
         live_leases(&self.root, self.lease.as_ref().map(|l| l.file.as_path()))
     }
 
-    fn drop_lease(&mut self) {
+    pub(crate) fn drop_lease(&mut self) {
         if let Some(l) = self.lease.take() {
             let _ = force_remove(&l.tmp);
             let _ = fs::remove_file(&l.file);

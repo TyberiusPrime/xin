@@ -18,3 +18,11 @@ says.
 The live status line during `xin build` includes the hashing. Its clock for a running job
 keeps going until the outputs are stored, and its CPU figure counts xin itself as well as the
 jobs.
+
+## How do I move a store without losing its hard links?
+
+With `xin store mv`. Files in a store share space through hard links: a job's output that
+passes a big file on from its input keeps it as a hard link, not a second copy. `xin store mv`
+keeps them, also when it copies the store to another filesystem, where plain `mv` fails half
+way (store objects are read-only, so it can't delete the original). It also repairs the links
+that lead to the store. [Move a project or a store](../how-to/move/) shows how.

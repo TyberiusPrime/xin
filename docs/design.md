@@ -5142,3 +5142,57 @@ losing something they might.
   `xin store rm`, for leases.
 - **`xin store sweep [-n]`** replaces `xin store gc --sweep`; `xin store prune` and
   `--remove-ingested` are gone, without aliases (as in D-70, D-72).
+
+**D-167. Glueing repoints a stub into a store that moved; store-moved errors say where to
+fix it** (implemented: `glue_rooted` and `repoint_stub` in `xin-store/src/shared.rs`,
+`open_attached_as` there, `broken_link` in `xin-cli/src/context.rs`; tests
+`glueing_repoints_a_stub_into_a_moved_store`, `a_store_link_to_nothing_says_how_to_repair_it`;
+refines D-42, D-73, D-138).
+- **A build no longer takes a moved store's object for gone.** After a shared store moved and
+  its new path was declared, but before `xin store attach`, its objects' stubs in the project
+  store dangle. Glueing skipped any oh that already had a stub, so the job was `known … in store
+  lab, without its bytes`, although that store had them. Now glueing a closure from `shared`
+  points a dangling stub at `shared`, as `repoint_glue` does: the object is content-addressed, so
+  any store that has it is a correct target. `xin store attach` is still what re-registers Nix GC
+  roots and repairs result views.
+- **A declared store that isn't there** is reported once, with no graph file prefix (that file
+  may be `.xin-ifd.json`, made from the program). The path is given without `..`, the message says
+  whether nothing is there or something that isn't a store, and it says to change the path in
+  `xin.store(name, …)` in the program (not in "the graph"), then run `xin store attach`.
+- **A project store that is a link to nothing** (`.xin/store` on another disk that moved on, or a
+  clone, D-68, moved away from its project) is reported by every command that opens it, `xin store
+  attach` included: where the link leads (absolute), whether anything is there, and `ln -sfn
+  <new place> .xin/store`, then `xin store attach`. Before, `xin build` called every such link a
+  clone's, and `attach` only said `not a xin store (no xin-store.json)`.
+
+**D-168. `xin store mv` moves a store and repairs what leads to it** (implemented: `relocate` in
+`xin-store/src/relocate.rs`, `xin-cli/src/store/mv.rs`; tests `a_store_moves_whole`,
+`a_store_move_that_cant_finish_leaves_it_where_it_was`,
+`a_store_moves_and_a_project_store_leaves_a_link`; refines D-26, D-42, D-68, D-73, D-164).
+Moving a store by hand took four or five steps. And the obvious one, `mv` to another
+filesystem, copies the store, then fails to delete the read-only original and leaves it half
+deleted.
+- **`xin store mv [FROM] TO`** (FROM: `--store`, default the project store). TO must not exist,
+  and must not be inside the store. The store must be ours alone: the GC lock is taken and
+  other leases refuse the move (others that open it meanwhile wait, then find nothing at the
+  old path). Our own lease is dropped before the move, so none moves along.
+- **One filesystem: `rename`.** Another (`EXDEV`): a copy of regular files, directories and
+  symlinks with modes and mtimes, hard links kept as hard links (by (dev, ino)), without the GC
+  lock. Every entry must be ours: a copy would make another user's files ours, so a store of
+  several users moves to another filesystem only as root, by hand. The copy is checked against
+  the original (each entry's kind, mode, size, symlink target, and which entry it is a hard link
+  of). Only then is the original removed, its header first, so nothing opens half of it.
+  Ctrl-C between files, or any error, removes the copy: the store stays where it was.
+- **A project store** (`<root>/.xin/store`) leaves a link to its new place at `.xin/store`
+  (absolute). A link at FROM (the store on another disk) is replaced. Moving it back onto its
+  link (`xin store mv .xin/store`) removes the link first, and puts it back if the move fails.
+  Then `xin store attach` runs in the project and in each clone (`refs/worktrees/*/root`): a
+  clone's link that led to the old place, and is ours, is pointed (relative, as `xin snapshot
+  clone` makes it) at the new one first.
+- **A shared store's** project roots name the projects that use it (path, host, uid, the id of
+  the project store or clone). Those of this user on this host are repaired: their glue stubs
+  are repointed and their result views repaired. The program is theirs to change, so each is
+  listed with "change the path of this store in its `xin.store(…)`". The others are listed with
+  that and `xin store attach`. Nix GC roots of the moved store are registered again.
+- **Not:** searching for a moved store, rewriting programs, or `mv` into an existing directory
+  (the new path is the store's own).

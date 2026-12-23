@@ -28,6 +28,11 @@ impl Ctx {
 
     /// Open the store.
     pub fn open(&self) -> Res<Store> {
+        if !self.store_path.join(xin_store::store::HEADER).exists()
+            && let Some(e) = broken_link(&self.store_path)
+        {
+            return Err(e);
+        }
         Store::open(&self.store_path, None).pass()
     }
 
@@ -75,14 +80,8 @@ impl Ctx {
         let p = root.join(".xin/store");
         if p.join(xin_store::store::HEADER).exists() {
             Store::open(&p, None).pass()
-        } else if let Ok(to) = fs::read_link(&p) {
-            // A clone (D-68) whose link no longer leads to its project's store.
-            Err(err!(
-                "{}: a clone's store link leads to {}, which is not a xin store; \
-                 moved away from its project? point it at the project's .xin/store again",
-                p.display(),
-                to.display()
-            ))
+        } else if let Some(e) = broken_link(&p) {
+            Err(e)
         } else {
             eprintln!("xin: creating the project store {}", p.display());
             fs::create_dir_all(&p).pass()?;
@@ -90,6 +89,29 @@ impl Ctx {
             Store::init(&p, InitOptions::default()).pass()
         }
     }
+}
+
+/// The error for a store path that is a link to no store: the project store moved to
+/// another disk and on again, or a clone (D-68) moved away from its project. `None` if `p`
+/// is no link.
+fn broken_link(p: &Path) -> Option<xin_store::Report<crate::error::CliError>> {
+    let to = fs::read_link(p).ok()?;
+    // A relative target is relative to the link's directory.
+    let at = p.parent().unwrap_or(Path::new("")).join(&to);
+    let at = xin_store::lexical(&std::path::absolute(&at).unwrap_or(at));
+    let what = if fs::symlink_metadata(&at).is_ok() {
+        "what is there is not a xin store"
+    } else {
+        "nothing is there"
+    };
+    Some(err!(
+        "{} is a link to {}, but {what} (the store moved, or its disk is not mounted?). \
+         If the store moved, point the link at its new place (`ln -sfn <new place> {}`), \
+         then run `xin store attach`",
+        p.display(),
+        at.display(),
+        p.display(),
+    ))
 }
 
 /// A project: its root and its graph as last written (`xin.json`).

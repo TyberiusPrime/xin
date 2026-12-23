@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use fs_err as fs;
 use pyo3::prelude::*;
-use xin_store::Value;
 use xin_store::{Opts, Pass, Passed, Report, passed, place_atomically_overwrite, sibling_tmp};
+use xin_store::{Value, lexical};
 
 include!(concat!(env!("OUT_DIR"), "/xin/modules.rs"));
 
@@ -967,23 +967,6 @@ fn sole_file(dir: &Path) -> Result<PathBuf, String> {
         "the output is a directory, not a single file; name the file to read: it has {}{more}",
         names.join(", ")
     ))
-}
-
-/// `p` with `.` and `..` taken out, without asking the filesystem: what a path given as
-/// `../../kit` means, to say where it pointed when nothing is there.
-fn lexical(p: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// The code at `p`: `{"file": text}`, `{"package": {relative path: text}}` (its `.py` files,

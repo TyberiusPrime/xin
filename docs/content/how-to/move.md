@@ -5,9 +5,10 @@ weight: 54
 
 # Move a project or a store
 
-Stores are relocatable: a project and its store can be moved with `mv`. A few things hold
-absolute paths (links into other stores, Nix's garbage collection roots), and one command
-repairs them. [What isn't updated](#what-isnt-updated) lists what it leaves to you.
+Stores are relocatable. `xin store mv` moves a store and repairs what leads to it; a project
+moves with plain `mv` and one command after. A few things hold absolute paths (links into other
+stores, Nix's garbage collection roots); [What isn't updated](#what-isnt-updated) lists what is
+left to you.
 
 ## A project
 
@@ -17,31 +18,58 @@ $ cd ~/new/place
 $ xin store attach
 ```
 
+This is a rename as long as the project stays on its filesystem. To move it to another one,
+move its store separately, as below, or copy the project with `cp -a` and remove the original
+yourself.
+
+## The project store on a bigger disk
+
+```console
+$ xin store mv /scratch/me/myproject-store
+moved store 9c9d6c11-… from /home/me/project/.xin/store to /scratch/me/myproject-store (another filesystem: copied 1834 file(s), 212.4 GiB, then removed the original)
+.xin/store is a link to it now
+```
+
+Without a store path, `xin store mv` moves the project's store, leaves `.xin/store` as a link to
+its new place, and repairs the project and its clones as `xin store attach` would. Moving it
+again, or back onto the link (`xin store mv .xin/store`), works the same way.
+
 ## A shared store
 
-Move it, change its path in the program (its `id` stays the same), then attach in each
-project that uses it:
+```console
+$ xin store mv /data/xin/lab /data2/xin/lab
+moved store 5050abe3-… from /data/xin/lab to /data2/xin/lab
+/home/me/project: pointed 12 link(s) into the store and 3 result link(s) at its new place
+still to do:
+  /home/me/project: change the path of this store in its xin.store(…) to /data2/xin/lab
+  /home/ann/rnaseq (uid 1002 on node7): change the path of this store in its xin.store(…) to /data2/xin/lab, then run `xin store attach` there
+```
+
+The store knows the projects that use it. Yours on this machine are repaired; in each, change
+the store's path in the program (its `id` stays the same):
 
 ```python
 lab = xin.store("lab", "/data2/xin/lab", id="5050abe3-…")
 ```
 
-```console
-$ xin eval && xin store attach
-```
-
-A store that isn't where the graph says, or has another id, is an error: xin never searches
+Other users' projects, and projects on other machines, are listed with what to run there. A
+store that isn't where the program says, or has another id, is an error: xin never searches
 for it.
 
-## The project store on a bigger disk
+## How a store moves
 
-`.xin/store` can be a symlink. Move the store and link it:
+- **Nothing may use it meanwhile.** `xin store mv` refuses while another process uses the store,
+  and xin processes that start during the move wait for it.
+- **The new path must not exist yet.** On the same filesystem the store is renamed.
+- **To another filesystem it is copied.** The copy keeps the files' read-only modes and times,
+  and the hard links that let outputs share big files with their inputs. It is checked against
+  the original, and only then is the original removed. Ctrl-C, or an error such as a full disk,
+  removes the copy, and the store stays where it was.
+- **A store several users write to** only moves to another filesystem as root: a copy would make
+  every file yours. Copy it with `cp -a` as root, and run `xin store attach` in each project.
 
-```console
-$ mv .xin/store /scratch/me/myproject-store
-$ ln -s /scratch/me/myproject-store .xin/store
-$ xin store attach
-```
+Don't move a store with plain `mv` to another filesystem. It copies the store, then can't delete
+the read-only original, and leaves it half deleted.
 
 ## What isn't updated
 

@@ -362,9 +362,7 @@ impl<'a> Rounds<'a> {
         };
         let targets = [export.to_owned()];
         let (store, root) = (self.store, self.root.as_path());
-        let attached = g
-            .open_stores(root, store)
-            .map_err(|e| format!("the graph: {e}"))?;
+        let attached = g.open_stores(root, store).map_err(|e| e.to_string())?;
         let open = g.open_remotes(&xin_remote::default_marks_dir());
         let remotes = xin_graph::world::tiers(&open);
         let lock = root.join(LOCK);
@@ -624,9 +622,8 @@ fn run(
         target,
     } = loaded;
     let file = file.as_path();
-    let attached = graph
-        .open_stores(&root, &store)
-        .wrap(|e| format!("{}: {e}", file.display()))?;
+    // The error names the store: the graph's file (maybe one made from the program) is noise.
+    let attached = graph.open_stores(&root, &store).pass()?;
     for (name, s) in &attached {
         if !s.writable() {
             eprintln!(

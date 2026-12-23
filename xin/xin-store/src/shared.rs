@@ -85,11 +85,18 @@ fn open_attached_as(
     for a in list {
         let s = open(a).map_err(|e| match e.current_context() {
             StoreError::NotAStore(p) => {
+                let at = crate::lexical(p);
+                let what = if fs::symlink_metadata(p).is_err() {
+                    "nothing is there"
+                } else {
+                    "what is there is not a xin store"
+                };
                 let why = format!(
-                    "store {:?}: {} is not a xin store (moved or not mounted?); \
-                     after a move, fix its path in the graph and run `xin store attach`",
-                    a.name,
-                    p.display()
+                    "store {name:?} is not at {at}: {what} (moved, or its disk not mounted?). \
+                     If it moved, change its path in xin.store({name:?}, …) in the program, \
+                     then run `xin store attach`",
+                    name = a.name,
+                    at = at.display(),
                 );
                 e.change_context(StoreError::Invalid(why))
             }
@@ -499,7 +506,8 @@ impl Store {
 
     /// This project store's id as a root in a shared store. A clone registers on its own
     /// (D-68), so it doesn't replace the project's root.
-    fn root_id(&self) -> String {
+    /// The id this project store (or clone of it, D-68) has in shared stores' project roots.
+    pub fn root_id(&self) -> String {
         match self.worktree() {
             Some(wt) => format!("{}-{wt}", self.header().store_id),
             None => self.header().store_id.clone(),
@@ -521,10 +529,29 @@ impl Store {
         } else {
             None
         };
-        for oh in ohs.iter().filter(|oh| !self.is_glue(oh)) {
-            self.add_glue(oh, shared)?;
+        for oh in ohs {
+            if !self.is_glue(oh) {
+                self.add_glue(oh, shared)?;
+            } else if self.glue_store_root(oh).is_none() {
+                // A stub into a store that moved: point it at `shared`, which has the object,
+                // as `xin store attach` would (D-42).
+                self.repoint_stub(oh, shared)?;
+            }
         }
         Ok(())
+    }
+
+    /// Replace the stub of `oh` (atomically) by one into `other`, which has the object.
+    fn repoint_stub(&self, oh: &Oh, other: &Store) -> Result<()> {
+        let link = self.object_path(oh);
+        let target = fs::canonicalize(other.object_path(oh)).pass()?;
+        place_atomically_overwrite(
+            &sibling_tmp(&link),
+            &link,
+            Content::Symlink(&target),
+            Opts::default(),
+        )
+        .pass()
     }
 
     /// Look `ih` up in the attached stores, in order (D-12, D-42), after a miss in this
@@ -740,11 +767,7 @@ impl Store {
             } else {
                 None
             };
-            let link = self.object_path(&oh);
-            let target = fs::canonicalize(other.object_path(&oh)).pass()?;
-            let content = Content::Symlink(&target);
-            place_atomically_overwrite(&sibling_tmp(&link), &link, content, Opts::default())
-                .pass()?;
+            self.repoint_stub(&oh, other)?;
             n += 1;
         }
         Ok(n)

@@ -51,6 +51,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin store nix`](#xin-store-nix)
     - [`xin store nix archive`](#xin-store-nix-archive)
   - [`xin store attach`](#xin-store-attach)
+  - [`xin store mv`](#xin-store-mv)
   - [`xin store upgrade`](#xin-store-upgrade)
   - [`xin store rm`](#xin-store-rm)
 - [`xin failed`](#xin-failed)
@@ -1141,6 +1142,7 @@ Commands:
   locations     Where jobs' results are, compared with where the graph wants them (`meta.store`)
   nix           The Nix paths of the project's `nix` nodes
   attach        Repair the project after it or one of its stores moved
+  mv            Move a store (at FROM, or at --store) to TO, and repair what leads to it
   upgrade       Convert a store of an older format to this one (at PATH, or at --store)
   rm            Remove a store and everything in it (at PATH, or at --store)
   help          Print this message or the help of the given subcommand(s)
@@ -1633,6 +1635,45 @@ there, and points the result views' broken links at their targets again. (A move
 path in the graph first.)
 
 Usage: xin store attach [OPTIONS]
+
+Options:
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin store mv {#xin-store-mv}
+
+```text
+Move a store (at FROM, or at --store) to TO, and repair what leads to it.
+
+TO must not exist yet. On one filesystem the store is renamed; to another it is copied (keeping its
+read-only files, their times and the hard links between them), checked, and only then the original
+removed. Ctrl-C stops the copy and removes it: the store stays where it was. Refused while another
+process uses the store.
+
+A project store leaves a link behind at `.xin/store` (and moving it back onto that link replaces the
+link); the project and its clones are repaired as `xin store attach` would. A shared store: the
+projects that use it are repaired if they are yours and on this host; in each, change the store's
+path in its `xin.store(…)`. The others are listed with what to run there.
+
+Usage: xin store mv [OPTIONS] <[FROM] TO>...
+
+Arguments:
+  <[FROM] TO>...
+          
 
 Options:
       --store <STORE>
