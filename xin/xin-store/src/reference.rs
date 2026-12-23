@@ -2,7 +2,8 @@
 //! `o/<sh>/<oh>` → the data (a symlink, like a glue stub, D-10, but pointing outside every
 //! store), its manifest in `m/`, and `ext/<sh>/<oh>.json` saying where the data is. The
 //! per-file stat list lives in `cache/reference/` (rebuildable: without it, everything is
-//! read once). The pin (the OH the user accepted) is the caller's, in `xin.lock`.
+//! read once). A file is an object that holds it under its name (D-181): its stub leads to a
+//! directory `ext/named/<sh>/<oh>/` with a link `<name>` → the data. The pin (the OH the user accepted) is the caller's, in `xin.lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -17,10 +18,13 @@ use serde_with::serde_as;
 use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, Oh};
 use crate::history::utc;
-use crate::ingest::{FileStat, Scan, read_stat_cache, scan, stat_cache_value, still_current};
+use crate::ingest::{
+    FileStat, Scan, read_stat_cache, scan, stat_cache_value, still_current, under_name,
+};
 use crate::place::{Content, Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Report, io_kind, passed};
 use crate::store::{Result, Store, StoreError, manifest_value};
+use crate::tree::Node;
 
 /// The record `ext/<sh>/<hex>.json`: where reference `oh` points.
 #[serde_as]
@@ -31,6 +35,9 @@ struct ExtRec {
     oh: Option<Oh>,
     #[serde_as(as = "CanonBytes")]
     path: Vec<u8>,
+    /// The name the object holds the file under (D-181).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 /// How a reference check was answered.
@@ -234,6 +241,12 @@ fn cache_path(store: &Store, src: &Path) -> PathBuf {
         .join(format!("{key}.json"))
 }
 
+/// What the stub of a referenced file (D-181) points to, relative to `o/<sh>/`: the store may
+/// move.
+fn named_stub(oh: &Oh) -> PathBuf {
+    Path::new("../../ext/named").join(oh.digest.sharded_path())
+}
+
 impl Store {
     fn ext_path(&self, oh: &Oh) -> PathBuf {
         self.root()
@@ -241,15 +254,25 @@ impl Store {
             .join(format!("{}.json", oh.digest.sharded_path()))
     }
 
+    /// The directory the stub of the referenced file `oh` leads to (D-181). Its depth differs
+    /// from `o/<sh>/<oh>`, so it is never taken for an object of a store.
+    fn named_dir(&self, oh: &Oh) -> PathBuf {
+        self.root().join("ext/named").join(oh.digest.sharded_path())
+    }
+
     /// Check the data at `src` against `pin` (or, without one, take its content as the
     /// pin), and make it available as an object (D-62). The data is read only where the
     /// stat of a file differs from what was seen last.
+    ///
+    /// With a `name`, `src` is a file, and the object a directory holding it under that name
+    /// (D-181). The pin is of the data alone, so it holds whatever the name.
     pub fn reference(
         &self,
         src: &Path,
+        name: Option<&str>,
         pin: Option<&Oh>,
     ) -> Result<std::result::Result<(Oh, Referenced), RefChanged>> {
-        self.reference_inner(src, pin, true)
+        self.reference_inner(src, name, pin, true)
     }
 
     /// What [`Self::reference`] would say, for a dry run (D-147): the source hashed with the
@@ -257,14 +280,16 @@ impl Store {
     pub fn reference_hash(
         &self,
         src: &Path,
+        name: Option<&str>,
         pin: Option<&Oh>,
     ) -> Result<std::result::Result<(Oh, Referenced), RefChanged>> {
-        self.reference_inner(src, pin, false)
+        self.reference_inner(src, name, pin, false)
     }
 
     fn reference_inner(
         &self,
         src: &Path,
+        name: Option<&str>,
         pin: Option<&Oh>,
         write: bool,
     ) -> Result<std::result::Result<(Oh, Referenced), RefChanged>> {
@@ -278,9 +303,10 @@ impl Store {
         let cache_path = cache_path(self, &src);
         let (cached_oh, prev) = read_stat_cache(&cache_path);
         let scan = scan(&src, &prev)?;
-        let oh = scan.node.oh();
+        let content = scan.node.oh();
+        let oh = under_name(scan.node.clone(), name)?.oh();
         if let Some(p) = pin
-            && *p != oh
+            && *p != content
         {
             // The stat list of the pinned content stays, so the next check can tell again
             // what differs (and reads only those files).
@@ -288,11 +314,14 @@ impl Store {
             return Ok(Err(RefChanged::new(&src, *p, &scan, known)));
         }
         if write {
-            self.add_reference(&src, &scan)?;
+            self.add_reference(&src, name, &scan.node)?;
         }
-        if write && (cached_oh != Some(oh) || !scan.read.is_empty()) {
+        if write && (cached_oh != Some(content) || !scan.read.is_empty()) {
             let files = still_current(&src, scan.files);
-            self.write_cache_entry(&cache_path, &stat_cache_value(&src, oh, &files).pretty())?;
+            self.write_cache_entry(
+                &cache_path,
+                &stat_cache_value(&src, content, &files).pretty(),
+            )?;
         }
         let how = match (pin, scan.read.is_empty()) {
             (None, _) => Referenced::Pinned,
@@ -302,33 +331,36 @@ impl Store {
         Ok(Ok((oh, how)))
     }
 
-    /// Manifest, stub and `ext/` record of the reference to `src` with content `scan`.
-    fn add_reference(&self, src: &Path, scan: &Scan) -> Result<()> {
-        let oh = scan.node.oh();
+    /// Manifest, stub and `ext/` record of the reference to `src` with content `data`, under
+    /// `name`.
+    fn add_reference(&self, src: &Path, name: Option<&str>, data: &Node) -> Result<()> {
+        let node = under_name(data.clone(), name)?;
+        let oh = node.oh();
         self.protect([oh])?;
         // A real object with this content (ingested, built) serves as well.
         if self.has_object(&oh) && !self.is_glue(&oh) {
             return Ok(());
         }
-        let link = self.object_path(&oh);
-        let points_here = fs::read_link(&link).is_ok_and(|t| t == src);
-        if !points_here {
+        if self.reference_path(&oh).as_deref() != Some(src) {
             if self.is_glue(&oh) && !self.is_reference(&oh) && self.available(&oh) {
                 // A glue stub into an attached store that has the content: keep it.
                 return Ok(());
             }
-            self.ensure_dir(link.parent().expect("sharded path"))?;
-            let content = Content::Symlink(src);
-            place_atomically_overwrite(&sibling_tmp(&link), &link, content, Opts::default())
-                .pass()?;
+            self.place_reference(&oh, src, name)?;
         }
-        // Older content of the same path is gone: its stub would show the new data.
-        let stale: Vec<Oh> = self
-            .references()?
-            .into_iter()
-            .filter(|(o, p)| *o != oh && p == src)
-            .map(|(o, _)| o)
-            .collect();
+        // Older content of the same path is gone: its stub would show the new data. The same
+        // content under another name (D-181) is another reference to it, and stays.
+        let mut stale = Vec::new();
+        for (o, p) in self.references()? {
+            if p != src || o == oh {
+                continue;
+            }
+            let as_named = self.named_reference(&o).map(|(_, n)| n);
+            let current = under_name(data.clone(), as_named.as_deref()).is_ok_and(|n| n.oh() == o);
+            if !current {
+                stale.push(o);
+            }
+        }
         for o in &stale {
             self.trash_with_manifest(o)?;
         }
@@ -339,6 +371,7 @@ impl Store {
             v: 1,
             oh: Some(oh),
             path: src.as_os_str().as_bytes().to_vec(),
+            name: name.map(str::to_owned),
         })
         .pass()?
         .pretty();
@@ -351,18 +384,63 @@ impl Store {
         }
         self.write_manifest(
             &oh,
-            &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()),
+            &manifest_value(&node, &BTreeSet::new(), &BTreeSet::new()),
         )
     }
 
-    /// Where the data of reference `oh` is, if `oh` is a reference here: its stub points
+    /// The stub of reference `oh` to the data at `src`, replacing the one there (not its
+    /// `ext/` record).
+    pub(crate) fn place_reference(&self, oh: &Oh, src: &Path, name: Option<&str>) -> Result<()> {
+        let link = |at: &Path, to: &Path| -> Result<()> {
+            self.ensure_dirs(at.parent().expect("in the store"))?;
+            let content = Content::Symlink(to);
+            place_atomically_overwrite(&sibling_tmp(at), at, content, Opts::default()).pass()
+        };
+        let stub = self.object_path(oh);
+        match name {
+            None => link(&stub, src),
+            Some(n) => {
+                link(&self.named_dir(oh).join(n), src)?;
+                link(&stub, &named_stub(oh))
+            }
+        }
+    }
+
+    /// Where the data of reference `oh` is, if `oh` is a reference here: its stub leads
     /// where its `ext/` record says.
     pub fn reference_path(&self, oh: &Oh) -> Option<PathBuf> {
+        self.reference_at(oh).map(|(path, _)| path)
+    }
+
+    /// Where the data of the referenced file `oh` is, and the name the object holds it under
+    /// (D-181). `None`: no reference, or one of a directory (or of a file without a name).
+    pub fn named_reference(&self, oh: &Oh) -> Option<(PathBuf, String)> {
+        let (path, name) = self.reference_at(oh)?;
+        Some((path, name?))
+    }
+
+    /// The hash of the data of reference `oh` itself, which `xin.lock` pins: for a file under a
+    /// `name` (D-181), the file's, not its directory's.
+    pub fn reference_data(&self, oh: &Oh, name: Option<&str>) -> Oh {
+        match name {
+            None => *oh,
+            Some(_) => self.only_file(oh).map_or(*oh, |(_, file)| file.oh()),
+        }
+    }
+
+    fn reference_at(&self, oh: &Oh) -> Option<(PathBuf, Option<String>)> {
         let rec: ExtRec = from_slice(&fs::read(self.ext_path(oh)).ok()?).ok()?;
         let path = PathBuf::from(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(
             &rec.path,
         )));
-        (fs::read_link(self.object_path(oh)).ok()? == path).then_some(path)
+        let stub = fs::read_link(self.object_path(oh)).ok()?;
+        let leads_there = match &rec.name {
+            None => stub == path,
+            Some(n) => {
+                stub == named_stub(oh) && fs::read_link(self.named_dir(oh).join(n)).ok()? == path
+            }
+        };
+        leads_there.then_some((path, rec.name))
     }
 
     pub fn is_reference(&self, oh: &Oh) -> bool {
@@ -372,9 +450,10 @@ impl Store {
     /// After a job that read reference `oh` finished: does its data still have that content?
     /// `Some(what changed)` if not. Reads only the files whose stat changed.
     pub fn reference_changed(&self, oh: &Oh) -> Result<Option<RefChanged>> {
-        let Some(src) = self.reference_path(oh) else {
+        let Some((src, name)) = self.reference_at(oh) else {
             return Ok(None);
         };
+        let pinned = self.reference_data(oh, name.as_deref());
         let cache_path = cache_path(self, &src);
         let (cached_oh, prev) = read_stat_cache(&cache_path);
         let scan = match scan(&src, &prev) {
@@ -385,8 +464,8 @@ impl Store {
             {
                 return Ok(Some(RefChanged {
                     path: src,
-                    pinned: *oh,
-                    now: *oh,
+                    pinned,
+                    now: pinned,
                     changed: vec![],
                     added: vec![],
                     removed: vec![vec![]],
@@ -396,11 +475,11 @@ impl Store {
             }
             Err(e) => return Err(e),
         };
-        if scan.node.oh() == *oh {
+        if scan.node.oh() == pinned {
             return Ok(None);
         }
-        let known = (cached_oh == Some(*oh)).then_some(&prev);
-        Ok(Some(RefChanged::new(&src, *oh, &scan, known)))
+        let known = (cached_oh == Some(pinned)).then_some(&prev);
+        Ok(Some(RefChanged::new(&src, pinned, &scan, known)))
     }
 
     /// The references in this store: OH → where the data is.
@@ -431,6 +510,12 @@ impl Store {
 
     /// Forget the `ext/` record of `oh` (its stub is gone or replaced).
     pub(crate) fn drop_reference_record(&self, oh: &Oh) -> Result<()> {
+        // A link to the data and its directory: removing them leaves the data alone.
+        match fs::remove_dir_all(self.named_dir(oh)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(passed(e)),
+        }
         match fs::remove_file(self.ext_path(oh)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

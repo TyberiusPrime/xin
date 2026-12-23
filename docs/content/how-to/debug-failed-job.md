@@ -105,7 +105,7 @@ removed when you leave.
 ## Typical causes
 
 - **A file that isn't there.** Inputs are directories: `{sizes}/sizes.tsv`, not `{sizes}`,
-  unless the input is a single file (an ingested file is).
+  unless the input is a single file (an ingested or referenced file is: `{reads}` is its path).
 - **A command not found.** The job has only its base and the tools in `path=[…]`: nothing of
   your own system.
 - **No network.** Jobs never have it. Download with `xin.fetch`, or use a

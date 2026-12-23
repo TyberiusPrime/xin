@@ -209,13 +209,17 @@ impl RemoteDecl {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
-    /// Local data, relative to the project root (or absolute). Output: `out`.
+    /// Local data, relative to the project root (or absolute). Output: `out`; with a `name`,
+    /// the data is a file and `out` a directory holding it under that name (D-181).
     Ingest {
         path: PathBuf,
+        name: Option<String>,
     },
-    /// Local data used where it is, its content pinned in `xin.lock` (D-62). Output: `out`.
+    /// Local data used where it is, its content pinned in `xin.lock` (D-62). Output: `out`; with
+    /// a `name`, as for an ingest.
     Reference {
         path: PathBuf,
+        name: Option<String>,
     },
     /// A Nix flake attribute or expression (D-35); an expression may have inputs (D-87).
     /// Output: `out`.
@@ -300,10 +304,9 @@ impl BuildNode {
             return g.clone();
         }
         let r = |r: &RefExpr| match r {
-            RefExpr::Node { id, output, at } => Value::str(match at {
+            RefExpr::Node { id, output, sub } => Value::str(match sub {
                 None => format!("{id}:{output}"),
-                Some(At::Inside(sub)) => format!("{id}:{output}/{sub}"),
-                Some(At::Named(name)) => format!("{id}:{output}@{name}"),
+                Some(sub) => format!("{id}:{output}/{sub}"),
             }),
             RefExpr::Object(oh) => Value::id(*oh),
             RefExpr::Nix(p) => Value::str(p.as_str()),
@@ -405,24 +408,15 @@ pub struct Resources {
 /// A reference in the graph: another node's output, or a literal object or Nix path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefExpr {
-    /// `at`: what of the output an input names (D-163); `None`: all of it.
+    /// `sub`: a path inside the output, which a build's input may name
+    /// (`"<job>:<output>/<path>"`, D-181): the job sees that path.
     Node {
         id: String,
         output: String,
-        at: Option<At>,
+        sub: Option<String>,
     },
     Object(Oh),
     Nix(NixPath),
-}
-
-/// What of a node's output an input of a build or a Nix expression names (D-163).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum At {
-    /// `"<job>:<output>/<path>"`: a path inside the output; the job sees that path.
-    Inside(String),
-    /// `"<job>:<output>@<name>"`: the output, a file, which the job sees under this name, alone
-    /// in its directory (an ingested or referenced file).
-    Named(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -726,40 +720,17 @@ fn parse_ref(at: &str, s: &str) -> Result<RefExpr> {
     Ok(RefExpr::Node {
         id: id.to_owned(),
         output: output.to_owned(),
-        at: None,
+        sub: None,
     })
 }
 
-/// A build's or a Nix expression's input: a reference ([`parse_ref`]), a path inside a node's
-/// output, `"<job id>:<output>/<path>"`, or a node's output that is a file, seen under a name,
-/// `"<job id>[:<output>]@<name>"` (D-163).
+/// A build's input: a reference ([`parse_ref`]), or a path inside a node's output,
+/// `"<job id>:<output>/<path>"` (D-181).
 fn parse_input_ref(at: &str, s: &str) -> Result<RefExpr> {
-    if is_object_literal(s) || s.starts_with('/') {
-        return parse_ref(at, s);
-    }
-    let node = |r: &str, what: At| match parse_ref(at, r)? {
-        RefExpr::Node { id, output, .. } => Ok(RefExpr::Node {
-            id,
-            output,
-            at: Some(what),
-        }),
-        _ => invalid(
-            at,
-            format!("bad reference {s:?}: only a node's output takes `@` or `/`"),
-        ),
-    };
-    if let Some((r, name)) = s.split_once('@') {
-        if name.contains('/') || !xin_sandbox::exec::inside_ok(name) {
-            return invalid(
-                at,
-                format!(
-                    "{s:?}: the name after `@` is a file name (no `/`, not empty, `.` or `..`)"
-                ),
-            );
-        }
-        return node(r, At::Named(name.to_owned()));
-    }
-    let Some((id, rest)) = s.split_once(':') else {
+    let Some((id, rest)) = s
+        .split_once(':')
+        .filter(|_| !is_object_literal(s) && !s.starts_with('/'))
+    else {
         return parse_ref(at, s);
     };
     let Some((output, sub)) = rest.split_once('/') else {
@@ -773,7 +744,14 @@ fn parse_input_ref(at: &str, s: &str) -> Result<RefExpr> {
             ),
         );
     }
-    node(&format!("{id}:{output}"), At::Inside(sub.to_owned()))
+    match parse_ref(at, &format!("{id}:{output}"))? {
+        RefExpr::Node { id, output, .. } => Ok(RefExpr::Node {
+            id,
+            output,
+            sub: Some(sub.to_owned()),
+        }),
+        _ => unreachable!("a job id and an output"),
+    }
 }
 
 // -- Shape (D-118): private serde types mirroring the JSON. Unknown fields are errors. Alternatives
@@ -866,8 +844,9 @@ struct RawNode {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PathDrv {
+struct SourceDrv {
     path: String,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1118,7 +1097,7 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
             without(fields_of::<BuildDrv>(), &["outputs"]),
             without(fields_of::<BuildMeta>(), &["fork"]),
         ),
-        "ingest" | "reference" => (fields_of::<PathDrv>().to_vec(), vec![]),
+        "ingest" | "reference" => (fields_of::<SourceDrv>().to_vec(), vec![]),
         "literal" => (fields_of::<LiteralDrv>().to_vec(), vec![]),
         "nix" => (fields_of::<NixDrv>().to_vec(), vec![]),
         "fetch" => (
@@ -1606,14 +1585,22 @@ fn parse_node(
     let at = |k: &str| format!("{id}.drv.{k}");
     Ok(match raw.kind.as_str() {
         kind @ ("ingest" | "reference") => {
-            let (d, NoMeta {}): (PathDrv, _) = node_parts(id, drv, raw.meta)?;
+            let (d, NoMeta {}): (SourceDrv, _) = node_parts(id, drv, raw.meta)?;
             if d.path.is_empty() {
                 return invalid(at("path"), "empty");
             }
-            let path = PathBuf::from(d.path);
+            if let Some(n) = &d.name
+                && (n.contains('/') || !xin_sandbox::exec::inside_ok(n))
+            {
+                return invalid(
+                    at("name"),
+                    format!("{n:?}: a file name (no `/`, not empty, `.` or `..`)"),
+                );
+            }
+            let (path, name) = (PathBuf::from(d.path), d.name);
             match kind {
-                "ingest" => Node::Ingest { path },
-                _ => Node::Reference { path },
+                "ingest" => Node::Ingest { path, name },
+                _ => Node::Reference { path, name },
             }
         }
         "nix" => {
@@ -2383,7 +2370,7 @@ fn check_refs(g: &Graph) -> Result<()> {
             if let RefExpr::Node {
                 id: dep,
                 output,
-                at,
+                sub,
             } = r
             {
                 let Some(target) = g.nodes.get(dep) else {
@@ -2404,11 +2391,11 @@ fn check_refs(g: &Graph) -> Result<()> {
                         ),
                     );
                 }
-                if at.is_some() && matches!(target, Node::Nix { .. } | Node::NixExpr { .. }) {
+                if sub.is_some() && matches!(target, Node::Nix { .. } | Node::NixExpr { .. }) {
                     return invalid(
                         format!("{id}.drv.{field}"),
                         format!(
-                            "{dep:?} is a Nix node: an input is its whole store path, not a path inside it nor a name"
+                            "{dep:?} is a Nix node: an input is its whole store path, not a path inside it"
                         ),
                     );
                 }
@@ -2558,11 +2545,11 @@ mod tests {
         insta::assert_snapshot!(table.join("\n"), @r"
         build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
         fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta store ephemeral
-        ingest: drv path | meta 
+        ingest: drv path name | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace ephemeral hosts
         nix: drv flake attr expr inputs override_inputs | meta 
-        reference: drv path | meta 
+        reference: drv path name | meta 
         ");
         assert_eq!(resource_fields(), ["cpus", "memory", "pids", "timeout"]);
         assert_eq!(kind_fields("nope"), None);
@@ -2664,7 +2651,7 @@ mod tests {
             RefExpr::Node {
                 id: "tools/base".into(),
                 output: "out".into(),
-                at: None,
+                sub: None,
             }
         );
         assert_eq!(b.resources.memory_bytes, Some(8 << 30));
@@ -2731,39 +2718,38 @@ mod tests {
         "#);
     }
 
-    /// D-163: an input may be a path inside a node's output, or the output seen under a name;
-    /// nothing else may, and a Nix node's output takes neither.
+    /// D-181: an input may be a path inside a node's output; nothing else may, and a Nix
+    /// node's output has none. An ingest's `name` is a file name.
     #[test]
-    fn paths_inside_outputs_and_names() {
+    fn paths_inside_outputs() {
         let g = |nodes: &str| {
             format!(
                 r#"{{"xin":1,"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},
-                "f":{{"kind":"ingest","drv":{{"path":"t.py"}}}},
+                "f":{{"kind":"ingest","drv":{{"path":"t.py","name":"t.py"}}}},
                 "n":{{"kind":"nix","drv":{{"flake":"github:a/b","attr":"x"}}}},{nodes}}}}}"#
             )
         };
         let ok = parse(&g(
-            r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"b:out/t.py","l":["f:out@t.py","f@v@1.py"]}}}"#,
+            r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"f:out/t.py","l":["f:out/t.py"]}}}"#,
         ))
         .unwrap();
         let Node::Build(a) = &ok.nodes["a"] else {
             panic!()
         };
-        let node = |id: &str, at: At| RefExpr::Node {
-            id: id.into(),
-            output: "out".into(),
-            at: Some(at),
-        };
         assert_eq!(
             a.inputs["i"],
-            InputExpr::One(node("b", At::Inside("t.py".into())))
+            InputExpr::One(RefExpr::Node {
+                id: "f".into(),
+                output: "out".into(),
+                sub: Some("t.py".into()),
+            })
         );
         assert_eq!(
-            a.inputs["l"],
-            InputExpr::List(vec![
-                node("f", At::Named("t.py".into())),
-                node("f", At::Named("v@1.py".into())),
-            ])
+            ok.nodes["f"],
+            Node::Ingest {
+                path: "t.py".into(),
+                name: Some("t.py".into()),
+            }
         );
         for (nodes, says) in [
             (
@@ -2771,19 +2757,7 @@ mod tests {
                 "a.drv.inputs.i: \"f:out/../x\": the path inside f:out is relative",
             ),
             (
-                r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"f@a/b"}}}"#,
-                "a.drv.inputs.i: \"f@a/b\": the name after `@` is a file name",
-            ),
-            (
-                r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"f:out/x@y"}}}"#,
-                "a.drv.inputs.i: bad reference \"f:out/x\"",
-            ),
-            (
                 r#""a":{"kind":"build","drv":{"base":"f:out/t.py","script":"x"}}"#,
-                "a.drv.base: bad reference",
-            ),
-            (
-                r#""a":{"kind":"build","drv":{"base":"f@t.py","script":"x"}}"#,
                 "a.drv.base: bad reference",
             ),
             (
@@ -2791,8 +2765,12 @@ mod tests {
                 "a.drv.inputs.i: \"n\" is a Nix node: an input is its whole store path",
             ),
             (
-                r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"n@x"}}}"#,
-                "a.drv.inputs.i: \"n\" is a Nix node",
+                r#""a":{"kind":"ingest","drv":{"path":"a","name":"x/y"}}"#,
+                "a.drv.name: \"x/y\": a file name",
+            ),
+            (
+                r#""a":{"kind":"reference","drv":{"path":"a","name":".."}}"#,
+                "a.drv.name: \"..\": a file name",
             ),
         ] {
             let e = parse(&g(nodes)).unwrap_err().to_string();

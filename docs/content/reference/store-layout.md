@@ -51,6 +51,7 @@ is removed.
 ├── failed/<ih-prefix>/<ts>-<rand>/stdout.log, stderr.log   its logs: symlinks into l/
 ├── failed/<ih-prefix>/ih                the full IH (the prefix: shortest unique)
 ├── ext/<sh>/<oh>.json                   references: where the data of a reference stub is
+├── ext/named/<sh>/<oh>/<name>           …of a referenced file: a symlink to it
 ├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)
 ├── cache/reference/<hash of path>.json  …and for referenced data
 ├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates
@@ -133,7 +134,9 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   have an import record in `n/`.
 - **References**: `o/<sh>/<oh>` can also be a symlink to the user's data, outside every
   store, with a manifest in `m/` like any object and `ext/<sh>/<oh>.json` (`{"v":1,"oh":…,
-  "path":…}`) saying where the data is. A stub is a reference only while it points where its
+  "path":…}`) saying where the data is. A referenced file is an object that is a directory
+  holding it under its name (`"name":…` in the record): its stub leads to `ext/named/<sh>/<oh>/`,
+  where `<name>` is a symlink to the data, so `o/<sh>/<oh>/<name>` is the file. A stub is a reference only while it points where its
   `ext/` record says. Jobs get the data bind-mounted read-only like an object; GC removes the
   stub, the manifest and the record, never the data. When newer content of the same path is
   pinned, the stubs of older content are removed (they would show the new data).

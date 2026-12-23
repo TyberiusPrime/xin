@@ -23,7 +23,7 @@ use crate::archive::TreeRec;
 use crate::canon::Value;
 use crate::codec::{CanonBytes, from_slice, from_value, to_value};
 use crate::hash::{Blob, Digest, Oh};
-use crate::report::{Pass, io_kind, passed};
+use crate::report::{Pass, Report, io_kind, passed};
 use crate::seal::SealError;
 use crate::store::{Result, Store, StoreError};
 use crate::tree::{Node, TreeError, check_name};
@@ -187,6 +187,23 @@ pub fn scan(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Result<Scan> {
     };
     out.node = walk(root, b"", prev, &mut out)?;
     Ok(out)
+}
+
+/// The object of a file seen under a name (D-181): a directory holding `file` as `name`.
+/// Without a name, `node` itself.
+pub fn under_name(node: Node, name: Option<&str>) -> Result<Node> {
+    let Some(name) = name else {
+        return Ok(node);
+    };
+    if !matches!(node, Node::File { .. }) {
+        return Err(Report::new(StoreError::Invalid(format!(
+            "{name:?}: only a file is stored under a name, this is not one"
+        ))));
+    }
+    check_name(name.as_bytes()).pass::<SealError>().pass()?;
+    Node::dir([(name.as_bytes().to_vec(), node)])
+        .pass::<SealError>()
+        .pass()
 }
 
 /// The OH of the tree at `root` if it can be had without reading any file: every file's stat
@@ -358,20 +375,32 @@ impl Store {
     /// [`Self::ingest`], but data that an attached store already has is glued in from
     /// there instead of copied (D-42).
     pub fn ingest_from(&self, src: &Path, attached: &[(String, Store)]) -> Result<(Oh, Ingested)> {
+        self.ingest_named(src, None, attached)
+    }
+
+    /// [`Self::ingest_from`]; with a `name`, `src` is a file and the object a directory holding
+    /// it under that name (D-181). The stat cache is of the source, whatever its name.
+    pub fn ingest_named(
+        &self,
+        src: &Path,
+        name: Option<&str>,
+        attached: &[(String, Store)],
+    ) -> Result<(Oh, Ingested)> {
         let src = fs::canonicalize(src).pass()?;
         let cache_path = self.ingest_cache_path(&src);
         let (cached_oh, cached_files) = read_stat_cache(&cache_path);
         let scan = scan(&src, &cached_files)?;
-        let oh = scan.node.oh();
+        let content = scan.node.oh();
+        let oh = under_name(scan.node.clone(), name)?.oh();
         let have = self.protect([oh]).is_ok() && self.available(&oh);
-        let how = if have && cached_oh == Some(oh) {
+        let how = if have && cached_oh == Some(content) {
             Ingested::Cached
         } else if have {
             Ingested::Copied
         } else if let Some(from) = self.glue_from_attached(attached, &oh)? {
             Ingested::Glued { from }
         } else {
-            let committed = self.stage_from_previous(&src, &scan.node, cached_oh.as_ref())?;
+            let committed = self.stage_from_previous(&src, name, &scan.node, cached_oh.as_ref())?;
             // The data may have changed while we copied it: what we committed is what counts.
             if committed != oh {
                 self.index_ingest(&committed, &src)?;
@@ -382,19 +411,23 @@ impl Store {
         self.index_ingest(&oh, &src)?;
         if how != Ingested::Cached || !scan.read.is_empty() {
             let files = still_current(&src, scan.files);
-            self.write_cache_entry(&cache_path, &stat_cache_value(&src, oh, &files).pretty())?;
+            self.write_cache_entry(
+                &cache_path,
+                &stat_cache_value(&src, content, &files).pretty(),
+            )?;
         }
         Ok((oh, how))
     }
 
-    /// What [`Self::ingest_from`] would give `src`, for a dry run (D-147): its OH, hashed with
+    /// What [`Self::ingest_named`] would give `src`, for a dry run (D-147): its OH, hashed with
     /// the help of the stat cache (only files whose stat changed are read), and whether it is
     /// unchanged since the last ingest of this path. Nothing is written, the cache neither.
-    pub fn ingest_hash(&self, src: &Path) -> Result<(Oh, bool)> {
+    pub fn ingest_hash(&self, src: &Path, name: Option<&str>) -> Result<(Oh, bool)> {
         let src = fs::canonicalize(src).pass()?;
         let (cached_oh, cached_files) = read_stat_cache(&self.ingest_cache_path(&src));
-        let oh = scan(&src, &cached_files)?.node.oh();
-        Ok((oh, cached_oh == Some(oh)))
+        let node = scan(&src, &cached_files)?.node;
+        let unchanged = cached_oh == Some(node.oh());
+        Ok((under_name(node, name)?.oh(), unchanged))
     }
 
     /// The stat cache file of the (canonical) source path `src`.
@@ -408,13 +441,38 @@ impl Store {
     /// changed even when its content didn't.
     pub fn ingest_source_holds(&self, src: &Path, oh: &Oh) -> bool {
         let (_, files) = read_stat_cache(&self.ingest_cache_path(src));
-        !files.is_empty() && oh_from_stats(src, &files).as_ref() == Some(oh)
+        if files.is_empty() {
+            return false;
+        }
+        let Some(now) = oh_from_stats(src, &files) else {
+            return false;
+        };
+        // Ingested under a name (D-181), the object holds the source's file.
+        now == *oh || self.only_file(oh).is_some_and(|(_, f)| f.oh() == now)
     }
 
     /// Stage `node` (the hashed tree at `src`) and commit it. Files `prev` (a committed
     /// object of this store, not a glue stub) has at the same path with the same content
-    /// are hard-linked from it; the others are copied from `src`. Returns the committed OH.
-    fn stage_from_previous(&self, src: &Path, node: &Node, prev: Option<&Oh>) -> Result<Oh> {
+    /// are hard-linked from it; the others are copied from `src`. With a `name`, `src` is a file,
+    /// staged under it (D-181). Returns the committed OH.
+    fn stage_from_previous(
+        &self,
+        src: &Path,
+        name: Option<&str>,
+        node: &Node,
+        prev: Option<&Oh>,
+    ) -> Result<Oh> {
+        // Where `src` goes in a stage.
+        let at = |st: &crate::store::Stage| -> Result<PathBuf> {
+            let p = st.payload();
+            Ok(match name {
+                None => p,
+                Some(n) => {
+                    fs::create_dir(&p).pass()?;
+                    p.join(n)
+                }
+            })
+        };
         let prev = prev.filter(|p| self.has_object(p) && !self.is_glue(p));
         let reuse = prev.map(|p| manifest_files(self, p)).unwrap_or_default();
         let prev_root = prev.map(|p| self.object_path(p));
@@ -477,7 +535,7 @@ impl Store {
         match place(
             node,
             src,
-            &st.payload(),
+            &at(&st)?,
             b"",
             &reuse,
             prev_root.as_deref(),
@@ -490,10 +548,14 @@ impl Store {
                     && io_kind(&e) == Some(io::ErrorKind::NotFound) =>
             {
                 let st = self.stage()?;
-                copy_tree(src, &st.payload())?;
+                copy_tree(src, &at(&st)?)?;
                 return Ok(self.commit(&st, &Default::default())?.oh);
             }
             Err(e) => return Err(e),
+        }
+        if let Some(n) = name {
+            // The one file, at the source's root (`""`).
+            known = known.into_values().map(|b| (n.into(), b)).collect();
         }
         Ok(self.commit_reusing(&st, &known)?.oh)
     }

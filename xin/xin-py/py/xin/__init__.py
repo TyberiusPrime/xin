@@ -349,7 +349,7 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
         path = os.fspath(path)
         stack = user_stack()
         file = _there(kind, f"{id!r}, {path!r}", path, stack)
-        return _named(kind, STATE.declare(id, kind, {"path": path}, stack), path, file, name, stack)
+        return STATE.declare(id, kind, _source(kind, path, file, name, stack), stack)
     # One argument: the path, which is also the job id. Not under the current prefix: the data
     # is the same wherever it is used, so it is one node.
     path = os.fspath(id)
@@ -362,16 +362,17 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
     path = "/".join(parts)
     stack = user_stack()
     file = _there(kind, repr(os.fspath(id)), path, stack)
-    return _named(kind, STATE.declare("/" + path, kind, {"path": path}, stack), path, file, name, stack)
+    return STATE.declare("/" + path, kind, _source(kind, path, file, name, stack), stack)
 
 
-def _named(kind: str, node: Node, path: str, file: bool, name: str | None, stack: _core.Stack) -> Node:
-    """A file is seen by jobs under its name, or `name` (D-163)."""
+def _source(kind: str, path: str, file: bool, name: str | None, stack: _core.Stack) -> dict[str, object]:
+    """The fields of an ingest or reference. A file is stored under its name as the path is
+    written (a link `tool.py -> v3.py` is `tool.py`), or under `name` (D-181)."""
     if file:
-        _core.name_file(node, name or os.path.basename(path.rstrip("/")), stack)
+        name = name or os.path.basename(path.rstrip("/"))
     elif name is not None:
         raise XinError(f"xin.{kind}({path!r}, name={name!r}): {path} is a directory: only a file takes a name\n{where(stack, 'declared')}")
-    return node
+    return {"path": path, "name": name}
 
 
 def _there(kind: str, args: str, path: str, stack: _core.Stack) -> bool:
@@ -413,8 +414,8 @@ def ingest(
 
     **A file keeps its name in jobs**: they see it as `…/tool.py`, alone in its directory
     (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
-    `tool`. The object is the file; a Nix expression gets just that. `name="tool.py"` gives it
-    another name (only for a file: one path segment); the object, and so the build, is the same.
+    `tool`. In the store it is a directory holding that one file. A Nix expression gets just the
+    file. `name="tool.py"` gives it another name (only for a file: one path segment).
 
     **In a library**, `xin.ingest(xin.here("adapters.fa"))` is this node in a project file, but in
     code from a node (`xin.use(<node>)`) it is the path in that node's output

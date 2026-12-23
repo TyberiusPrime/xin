@@ -192,9 +192,9 @@ pub(super) fn leaf(
     node: &Node,
     inputs: Option<std::collections::BTreeMap<String, xin_sandbox::ExprInput>>,
 ) -> NodeResult {
-    let (kind, path) = match node {
-        Node::Ingest { path } => (SourceKind::Ingest, path),
-        Node::Reference { path } => (SourceKind::Reference, path),
+    let (kind, path, name) = match node {
+        Node::Ingest { path, name } => (SourceKind::Ingest, path, name.as_deref()),
+        Node::Reference { path, name } => (SourceKind::Reference, path, name.as_deref()),
         _ => return eval_leaf(cx, lock, id, node, inputs),
     };
     let Some((c, expected)) = cx
@@ -211,7 +211,7 @@ pub(super) fn leaf(
     let t0 = std::time::Instant::now();
     let checked = cx
         .store
-        .check_source(kind, &p, &expected, id, &c.session)
+        .check_source(kind, &p, name, &expected, id, &c.session)
         .pass()?;
     if checked.got != expected {
         return Ok((

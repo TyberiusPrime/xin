@@ -96,7 +96,7 @@ fn resolve(
         if !store.available(oh) {
             return Err(format!("{what} is not in the store (only on a remote?)"));
         }
-        let p = fs::canonicalize(store.object_path(oh)).map_err(|e| e.to_string())?;
+        let p = store.link_target(oh).map_err(|e| e.to_string())?;
         Ok((p, true))
     };
     let (id, output) = (&leaf.job, &leaf.output);
@@ -329,7 +329,7 @@ fn link_outputs(
         let link = dir.join(id).join(name);
         fs::create_dir_all(link.parent().expect("has parent"))?;
         let target = relative_to(
-            &fs::canonicalize(store.object_path(oh))?,
+            &store.link_target(oh)?,
             &fs::canonicalize(link.parent().expect("parent"))?,
         );
         if fs::read_link(&link).ok().as_deref() != Some(&target) {
@@ -474,7 +474,7 @@ pub fn repair_views(
             Some(oh) => stores
                 .iter()
                 .find(|s| s.available(&oh))
-                .and_then(|s| fs::canonicalize(s.object_path(&oh)).ok()),
+                .and_then(|s| s.link_target(&oh).ok()),
             None => {
                 let tail: PathBuf = target
                     .components()

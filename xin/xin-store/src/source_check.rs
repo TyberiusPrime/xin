@@ -11,7 +11,7 @@ use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Ih, Oh};
-use crate::ingest::scan;
+use crate::ingest::{scan, under_name};
 use crate::report::Pass;
 use crate::store::{Result, Store, hostname, manifest_value};
 
@@ -57,7 +57,7 @@ pub struct SourceChecked {
 }
 
 impl Store {
-    /// Check the source at `src` against `expected` (D-144): hash it again from every file,
+    /// Check the source at `src` (a file stored under `name`, D-181) against `expected` (D-144): hash it again from every file,
     /// and record the answer. Unless this store describes the content found already, its
     /// manifest is written, without the object, so that `xin check diff` can say which files
     /// differ. Nothing is ingested: the caller does that when the content is the expected one.
@@ -65,6 +65,7 @@ impl Store {
         &self,
         kind: SourceKind,
         src: &Path,
+        name: Option<&str>,
         expected: &Oh,
         job_id: &str,
         session: &str,
@@ -72,12 +73,12 @@ impl Store {
         let start = jiff::Timestamp::now();
         let t0 = std::time::Instant::now();
         let src = fs::canonicalize(src).pass()?;
-        let scan = scan(&src, &BTreeMap::new())?;
-        let got = scan.node.oh();
+        let node = under_name(scan(&src, &BTreeMap::new())?.node, name)?;
+        let got = node.oh();
         if !self.manifest_path(&got).exists() {
             self.write_manifest(
                 &got,
-                &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()),
+                &manifest_value(&node, &BTreeSet::new(), &BTreeSet::new()),
             )?;
         }
         let ih = self.put_recipe(&source_identity(kind, expected))?;

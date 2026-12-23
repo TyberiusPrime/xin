@@ -735,6 +735,123 @@ fn ingest_copies_and_caches() {
     assert_eq!(fs::read_to_string(s.object_path(&f)).unwrap(), "1\t3\n");
 }
 
+/// D-181: a file ingested under a name is a directory holding it under that name, its stat
+/// cached as for any ingest; GC sees it still at its source.
+#[test]
+fn a_file_ingested_under_a_name() {
+    use xin_store::Ingested;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let file = tmp.path().join("tool.py");
+    fs::write(&file, "print(1)\n").unwrap();
+    // A link to it is ingested under the name given, not the target's.
+    symlink("tool.py", tmp.path().join("t.py")).unwrap();
+    let name = Some("t.py");
+
+    let (oh, how) = s.ingest_named(&tmp.path().join("t.py"), name, &[]).unwrap();
+    assert_eq!(how, Ingested::Copied);
+    let obj = s.object_path(&oh);
+    assert_eq!(fs::read_to_string(obj.join("t.py")).unwrap(), "print(1)\n");
+    assert_eq!(fs::read_dir(&obj).unwrap().count(), 1);
+    assert_eq!(s.ingest_hash(&file, name).unwrap(), (oh, true));
+    assert_eq!(
+        s.ingest_named(&file, name, &[]).unwrap(),
+        (oh, Ingested::Cached)
+    );
+    // Not the bare file's object.
+    let (bare, _) = s.ingest(&file).unwrap();
+    assert_ne!(bare, oh);
+    assert_eq!(
+        s.ingest_named(&file, name, &[]).unwrap().0,
+        oh,
+        "the same object after the bare ingest rewrote the stat cache"
+    );
+
+    fs::write(&file, "print(2)\n").unwrap();
+    let (oh2, how2) = s.ingest_named(&file, name, &[]).unwrap();
+    assert_eq!(how2, Ingested::Copied);
+    assert_ne!(oh2, oh);
+    assert_eq!(
+        fs::read_to_string(s.object_path(&oh2).join("t.py")).unwrap(),
+        "print(2)\n"
+    );
+
+    let dir = tmp.path().join("d");
+    fs::create_dir(&dir).unwrap();
+    let e = s.ingest_named(&dir, Some("d"), &[]).unwrap_err();
+    assert!(e.to_string().contains("only a file"), "{e:?}");
+
+    // Unused, and still at its source: GC deletes it (the source has it).
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert!(r.deleted.iter().any(|(o, _)| *o == oh2), "{r:?}");
+}
+
+/// D-181: a referenced file is a directory holding it under its name, nothing copied: the
+/// stub leads to a link to the data. The pin is the data's alone, so one made before (or under
+/// another name) holds.
+#[test]
+fn a_file_referenced_under_a_name() {
+    use xin_store::Referenced;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let file = fs::canonicalize(tmp.path()).unwrap().join("r.txt");
+    fs::write(&file, "R\n").unwrap();
+    let pin = Node::file(false, b"R\n").oh();
+    let Ok((a, how)) = s.reference(&file, Some("a.txt"), Some(&pin)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(how, Referenced::Rehashed);
+    let Ok((b, how)) = s.reference(&file, Some("b.txt"), Some(&pin)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(how, Referenced::Unchanged);
+    // Both names of the same data stay, each alone in its directory.
+    for (oh, name) in [(&a, "a.txt"), (&b, "b.txt")] {
+        assert_eq!(
+            *oh,
+            Node::dir([(name.as_bytes().to_vec(), Node::file(false, b"R\n"))])
+                .unwrap()
+                .oh()
+        );
+        assert_eq!(s.reference_path(oh).as_deref(), Some(&*file));
+        let at = s.object_path(oh);
+        assert_eq!(fs::read_dir(&at).unwrap().count(), 1);
+        assert_eq!(fs::canonicalize(at.join(name)).unwrap(), file);
+        assert_eq!(
+            s.mount(oh).unwrap(),
+            (file.clone(), format!("{}/{name}", oh.digest.sharded_path()))
+        );
+        assert_eq!(s.reference_changed(oh).unwrap(), None);
+    }
+
+    // Copied into another store, the object has the file itself.
+    let other = Store::init(&tmp.path().join("other"), InitOptions::default()).unwrap();
+    other.copy_closure_from(&s, [a]).unwrap();
+    let copy = other.object_path(&a).join("a.txt");
+    assert!(fs::symlink_metadata(&copy).unwrap().is_file());
+
+    // New content: noticed, and once accepted, both old names go; the data is never touched.
+    fs::write(&file, "R2\n").unwrap();
+    let c = s.reference_changed(&a).unwrap().unwrap();
+    assert_eq!((c.pinned, c.now), (pin, Node::file(false, b"R2\n").oh()));
+    assert!(
+        s.reference(&file, Some("a.txt"), Some(&pin))
+            .unwrap()
+            .is_err()
+    );
+    let Ok((a2, _)) = s.reference(&file, Some("a.txt"), None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        s.references().unwrap().into_keys().collect::<Vec<_>>(),
+        [a2]
+    );
+    assert!(!s.has_object(&a) && !s.has_object(&b));
+    s.gc(&GcOptions::default()).unwrap();
+    assert!(s.references().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "R2\n");
+}
+
 #[test]
 fn ingest_tracks_files_one_by_one() {
     // D-62: a changed file is read and copied; the others keep their hash and are
@@ -806,7 +923,7 @@ fn references_pin_and_check() {
     fs::write(data.join("run1/a.fq"), "ACGT").unwrap();
     fs::write(data.join("b.fq"), "TTTT").unwrap();
 
-    let Ok((oh, how)) = s.reference(&data, None).unwrap() else {
+    let Ok((oh, how)) = s.reference(&data, None, None).unwrap() else {
         panic!()
     };
     assert_eq!(
@@ -830,7 +947,7 @@ fn references_pin_and_check() {
         vec![oh]
     );
     assert_eq!(
-        s.reference(&data, Some(&oh)).unwrap(),
+        s.reference(&data, None, Some(&oh)).unwrap(),
         Ok((oh, Referenced::Unchanged))
     );
 
@@ -844,11 +961,11 @@ fn references_pin_and_check() {
     drop(f);
     assert_eq!(s.reference_changed(&oh).unwrap(), None);
     assert_eq!(
-        s.reference(&data, Some(&oh)).unwrap(),
+        s.reference(&data, None, Some(&oh)).unwrap(),
         Ok((oh, Referenced::Rehashed))
     );
     assert_eq!(
-        s.reference(&data, Some(&oh)).unwrap(),
+        s.reference(&data, None, Some(&oh)).unwrap(),
         Ok((oh, Referenced::Unchanged))
     );
 
@@ -856,7 +973,7 @@ fn references_pin_and_check() {
     fs::write(data.join("run1/a.fq"), "ACGA").unwrap();
     fs::write(data.join("c.fq"), "C").unwrap();
     for _ in 0..2 {
-        let Err(c) = s.reference(&data, Some(&oh)).unwrap() else {
+        let Err(c) = s.reference(&data, None, Some(&oh)).unwrap() else {
             panic!()
         };
         assert_eq!(
@@ -894,7 +1011,7 @@ fn references_pin_and_check() {
     let changed = s.reference_changed(&oh).unwrap().unwrap();
     assert_eq!(changed.changed, vec![b"run1/a.fq".to_vec()]);
     // Unpinned (the caller drops the lock entry): the new content is pinned.
-    let Ok((oh2, Referenced::Pinned)) = s.reference(&data, None).unwrap() else {
+    let Ok((oh2, Referenced::Pinned)) = s.reference(&data, None, None).unwrap() else {
         panic!()
     };
     assert_ne!(oh2, oh);
@@ -1939,7 +2056,7 @@ fn a_job_output_shares_big_files_of_its_inputs() {
     let mut user = big.clone();
     user[0] ^= 1;
     fs::write(data.join("u.bin"), &user).unwrap();
-    let Ok((reference, _)) = s.reference(&data, None).unwrap() else {
+    let Ok((reference, _)) = s.reference(&data, None, None).unwrap() else {
         panic!()
     };
 

@@ -1500,9 +1500,10 @@ fn write_project(dir: &Path, program: &str) {
     fs::write(dir.join("xinfile.py"), program).unwrap();
 }
 
-/// D-163: a job sees an ingested or referenced file under its name, alone in its directory,
-/// wherever it gets it: in a script, as `script=`, in `inputs=` and in `args=`. The object is
-/// the file, so a snapshot's clone gets it back as it is.
+/// D-181: an ingested or referenced file is a directory holding it under its name, and a job
+/// gets the file in it wherever it is used: in a script, as `script=`, in `inputs=` and in
+/// `args=`. A path to it written into a file (a config, by `build_text`) holds in the jobs that
+/// get only that file, and outside the sandbox. A snapshot's clone gets the file back as it is.
 #[test]
 fn an_ingested_or_referenced_file_keeps_its_name() {
     if !sandbox_tests() {
@@ -1530,6 +1531,11 @@ sh.build("seen", script=t"""
     cat {r} >> out.txt
     ls $(dirname {r2}) >> out.txt
     """, inputs={"c": a}, args=[a], export=True)
+cfg = sh.build_text("cfg", {"etc/files": t"{a}\n{r}\n{r2}\n"}, export=True)
+sh.build("via_cfg", script=t"""
+    d={cfg}/etc
+    while read f; do basename $f; ls $(dirname $d/$f); cat $d/$f; done < $d/files > out.txt
+    """, export=True)
 "##,
     );
     for applet in ["basename", "ls"] {
@@ -1540,14 +1546,10 @@ sh.build("seen", script=t"""
     let o = xin(&dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    assert!(graph.contains(r#""tool.sh:out@tool.sh""#), "{graph}");
-    assert!(graph.contains(r#""raw/a:out@a.txt""#), "{graph}");
-    assert!(graph.contains(r#""raw/r:out@r.txt""#), "{graph}");
-    assert!(graph.contains(r#""raw/r2:out@ref.txt""#), "{graph}");
-    assert!(
-        !graph.contains(r#""name""#),
-        "nodes stay as they were: {graph}"
-    );
+    assert!(graph.contains(r#""tool.sh:out/tool.sh""#), "{graph}");
+    assert!(graph.contains(r#""raw/a:out/a.txt""#), "{graph}");
+    assert!(graph.contains(r#""raw/r:out/r.txt""#), "{graph}");
+    assert!(graph.contains(r#""raw/r2:out/ref.txt""#), "{graph}");
     assert_eq!(
         fs::read_to_string(dir.join("results/run/out.txt")).unwrap(),
         "ran\n"
@@ -1556,6 +1558,32 @@ sh.build("seen", script=t"""
         fs::read_to_string(dir.join("results/seen/out.txt")).unwrap(),
         "tool.sh\ntool.sh\na.txt\na.txt\nA\nr.txt\nR\nref.txt\n"
     );
+    assert_eq!(
+        fs::read_to_string(dir.join("results/via_cfg/out.txt")).unwrap(),
+        "a.txt\na.txt\nA\nr.txt\nr.txt\nR\nref.txt\nref.txt\nR\n"
+    );
+    // Outside the sandbox: `../../<sh>/<hex>/<name>`, from where the file is.
+    let etc = fs::canonicalize(dir.join("results/cfg/etc")).unwrap();
+    let files = fs::read_to_string(etc.join("files")).unwrap();
+    let got: Vec<String> = files
+        .lines()
+        .map(|f| fs::read_to_string(etc.join(f)).unwrap())
+        .collect();
+    assert_eq!(got, ["A\n", "R\n", "R\n"], "{files}");
+    assert!(!files.contains('@'), "{files}");
+
+    // The pin is of the data, not of its directory: a second build changes nothing, and
+    // another name is not a change of the data.
+    let lock = fs::read_to_string(dir.join("xin.lock")).unwrap();
+    let data = xin_store::tree::Node::file(false, b"R\n").oh().to_string();
+    assert!(lock.contains(&data), "{data}: {lock}");
+    let program = fs::read_to_string(dir.join("xinfile.py")).unwrap();
+    let renamed = program.replace("name=\"ref.txt\"", "name=\"other.txt\"");
+    assert_ne!(renamed, program);
+    fs::write(dir.join("xinfile.py"), renamed).unwrap();
+    let o = xin(&dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
 
     let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
     assert!(o.status.success(), "{}", text(&o));
@@ -1597,7 +1625,7 @@ sh.build("seen", script=t"""
         ),
         (
             "xin.ingest(\"data/a.txt\")\nxin.ingest(\"data/a.txt\", name=\"b.txt\")",
-            "data/a.txt is declared twice, differently:\n    name: 'a.txt' vs 'b.txt'",
+            "data/a.txt is declared twice, differently:\n    name: 'a.txt'\n          vs 'b.txt'",
         ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();

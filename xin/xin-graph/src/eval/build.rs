@@ -11,7 +11,7 @@ use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed_as}
 
 use super::estimates::Learned;
 use super::{Context, NodeResult, Settled, Status, check, failed_ih};
-use crate::format::{At, BuildNode, InputExpr, RefExpr};
+use crate::format::{BuildNode, InputExpr, RefExpr};
 
 /// A build node whose inputs are known: its job and IH.
 #[derive(Clone)]
@@ -128,16 +128,14 @@ pub(super) fn job_objects(job: &BuildJob) -> Vec<Oh> {
         .collect()
 }
 
-/// A reference's value, once its node is done. A path inside an output or a name (D-163) is
-/// one of its object; a node's value is never one already, and a Nix node's takes none
-/// (`check_refs`).
+/// A reference's value, once its node is done. A path inside an output (D-181) is inside its
+/// object; a node's value is never a path inside one, and a Nix node's has none (`check_refs`).
 pub(super) fn resolve_ref(r: &RefExpr, values: &HashMap<String, BTreeMap<String, Ref>>) -> Ref {
     match r {
-        RefExpr::Node { id, output, at } => match (&values[id][output], at) {
+        RefExpr::Node { id, output, sub } => match (&values[id][output], sub) {
             (v, None) => v.clone(),
-            (Ref::Object(oh), Some(At::Inside(sub))) => Ref::Inside(*oh, sub.clone()),
-            (Ref::Object(oh), Some(At::Named(name))) => Ref::Named(*oh, name.clone()),
-            (v, Some(_)) => unreachable!("{v:?} with {at:?}"),
+            (Ref::Object(oh), Some(sub)) => Ref::Inside(*oh, sub.clone()),
+            (v, Some(_)) => unreachable!("a path inside {v:?}"),
         },
         RefExpr::Object(oh) => Ref::Object(*oh),
         RefExpr::Nix(p) => Ref::Nix(p.clone()),

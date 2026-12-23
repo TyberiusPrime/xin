@@ -593,10 +593,9 @@ class Code:
             return _ref(self.source)
         id = f"code/{self.name}"
         if id not in STATE.nodes:
-            stack = user_stack()
-            n = STATE.declare(id, "ingest", {"path": self.source}, stack, absolute=True)
-            if source_is_file(self.source):
-                name_file(n, os.path.basename(self.source), stack)  # D-163: `import` finds it by its name
+            # D-181: `import` finds a file by its name.
+            name = os.path.basename(self.source) if source_is_file(self.source) else None
+            STATE.declare(id, "ingest", {"path": self.source, "name": name}, user_stack(), absolute=True)
         return id
 
     def __repr__(self) -> str:
@@ -897,31 +896,19 @@ def _ref(v: object, at: str = "") -> str:
 
 
 def ingested_file(job: str) -> str | None:
-    """The name of the file the ingest or reference `job` is of (D-163), `None` for any other
-    node."""
+    """The name of the file the ingest or reference `job` is of (D-181), `None` for any other
+    node. Its output is a directory with just that file."""
     n = STATE.nodes.get(job)
-    return None if n is None else n.file
-
-
-def name_file(node: Node, name: str, stack: Stack) -> None:
-    """An ingest or reference of a file is seen by jobs as `name`, alone in its directory (D-163):
-    the path's last segment as written (a link `tool.py -> v3.py` is `tool.py`) or `name=`. One
-    node has one name: declaring it again under another is an error."""
-    n = STATE.nodes[node.id]
-    if n.file is not None and n.file != name:
-        if n.also and n.also[-1] is stack:
-            n.also.pop()  # `declare` took this declaration as the same; it is shown as "again"
-        raise XinError(f"{node.id} is declared twice, differently:\n    name: {n.file!r} vs {name!r}\n{n.declared()}\n{where(stack, 'again')}")
-    n.file = name
+    return n.fields.get("name") if n is not None and n.kind in ("ingest", "reference") else None
 
 
 def _in_ref(v: object, at: str = "") -> str:
-    """`_ref` for an input: an ingested or referenced file is seen under its name
-    (`"<job>:out@<name>"`, D-163), so `$in_<name>` is `…/<name>`, alone in its directory."""
+    """`_ref` for an input: of an ingest or reference of a file, the file in its output
+    (`"<job>:out/<name>"`, D-181), so `$in_<name>` is `…/<name>`, alone in its directory."""
     r = _ref(v, at)
     job = r.removesuffix(":out")
     if ":" not in job and (name := ingested_file(job)) is not None:
-        return f"{job}:out@{name}"
+        return f"{job}:out/{name}"
     return r
 
 
@@ -1106,7 +1093,7 @@ REDECLARED = 5
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "caller", "derived", "fields", "file", "group", "id", "kind", "prefixed", "stack")
+    __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
@@ -1118,8 +1105,6 @@ class NodeDef:
         self.derived: set[str] = set()
         self.prefixed = False  # a relative id under a `under` prefix
         self.caller = False  # from a `xin.CALLER` builder: takes the base of `under(base=)` (D-65)
-        # An ingest or reference of a file: its name, which jobs see it under (D-163).
-        self.file: str | None = None
 
     def declared(self) -> str:
         """Where the node was declared: every place, so a merged declaration stays traceable."""

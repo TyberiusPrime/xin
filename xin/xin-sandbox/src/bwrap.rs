@@ -18,7 +18,8 @@ pub const PROFILE: &str = "xin-sandbox-1";
 pub struct SandboxSpec {
     /// Random per build; the store set is mounted at `/xin-<nonce>` (§5.2).
     pub nonce: String,
-    /// Read-only objects: (host path, `<sh>/<hex>` below `/xin-<nonce>/o/`).
+    /// Read-only objects: (host path, `<sh>/<hex>` below `/xin-<nonce>/o/`; a referenced file
+    /// (D-181) at `<sh>/<hex>/<name>`).
     pub objects: Vec<(PathBuf, String)>,
     /// A base environment that is a xin object (D-16): host path, mounted at `/xin-base`.
     pub base: Option<PathBuf>,

@@ -55,29 +55,44 @@ pub(super) fn eval_leaf(
         return plan_leaf(cx, plan, lock, id, node, inputs);
     }
     match node {
-        Node::Ingest { path } => {
+        Node::Ingest { path, name } => {
             let p = cx.root.join(path);
             if !p.exists() {
                 return failed(format!("{} does not exist", p.display()));
             }
-            let (oh, how) = cx.store.ingest_from(&p, cx.attached).pass()?;
+            if let Some(why) = not_a_file(&p, name) {
+                return failed(why);
+            }
+            let (oh, how) = cx
+                .store
+                .ingest_named(&p, name.as_deref(), cx.attached)
+                .pass()?;
             Ok((Status::Ingested { oh, how }, out(Ref::Object(oh))))
         }
         Node::Literal { files } => {
             let (oh, new) = write_literal(cx.store, files)?;
             Ok((Status::Written { oh, new }, out(Ref::Object(oh))))
         }
-        Node::Reference { path } => {
+        Node::Reference { path, name } => {
             let p = cx.root.join(path);
             if !p.exists() {
                 return failed(format!("{} does not exist", p.display()));
             }
+            if let Some(why) = not_a_file(&p, name) {
+                return failed(why);
+            }
             // Keyed by the path as written: relative to the project root where it is (D-62).
             let spec = reference_key(path);
             let pin = reference_pin(lock, path);
-            match cx.store.reference(&p, pin.as_ref()).pass()? {
+            match cx
+                .store
+                .reference(&p, name.as_deref(), pin.as_ref())
+                .pass()?
+            {
                 Ok((oh, how)) => {
-                    lock.pin(&spec, Value::object([("oh", Value::id(oh))]), Some(id));
+                    // The data's hash, not its directory's: the pin holds whatever the name.
+                    let data = cx.store.reference_data(&oh, name.as_deref());
+                    lock.pin(&spec, Value::object([("oh", Value::id(data))]), Some(id));
                     Ok((Status::Referenced { oh, how }, out(Ref::Object(oh))))
                 }
                 Err(c) => failed(format!(
@@ -215,12 +230,15 @@ fn plan_leaf(
         ))
     };
     match node {
-        Node::Ingest { path } => {
+        Node::Ingest { path, name } => {
             let p = cx.root.join(path);
             if !p.exists() {
                 return failed(format!("{} does not exist", p.display()));
             }
-            let (oh, unchanged) = cx.store.ingest_hash(&p).pass()?;
+            if let Some(why) = not_a_file(&p, name) {
+                return failed(why);
+            }
+            let (oh, unchanged) = cx.store.ingest_hash(&p, name.as_deref()).pass()?;
             let how = if cx.available(&oh) {
                 if unchanged {
                     Ingested::Cached
@@ -241,13 +259,20 @@ fn plan_leaf(
             plan.made(oh);
             Ok((Status::Written { oh, new }, out(Ref::Object(oh))))
         }
-        Node::Reference { path } => {
+        Node::Reference { path, name } => {
             let p = cx.root.join(path);
             if !p.exists() {
                 return failed(format!("{} does not exist", p.display()));
             }
+            if let Some(why) = not_a_file(&p, name) {
+                return failed(why);
+            }
             let pin = reference_pin(lock, path);
-            match cx.store.reference_hash(&p, pin.as_ref()).pass()? {
+            match cx
+                .store
+                .reference_hash(&p, name.as_deref(), pin.as_ref())
+                .pass()?
+            {
                 Ok((oh, how)) => {
                     plan.made(oh);
                     Ok((Status::Referenced { oh, how }, out(Ref::Object(oh))))
@@ -405,6 +430,16 @@ fn plan_fetch(
         }
         None => would(Some(ih)),
     }
+}
+
+/// A source with a `name` is a file (D-181): the program saw one when it declared it.
+fn not_a_file(p: &std::path::Path, name: &Option<String>) -> Option<String> {
+    (name.is_some() && !p.is_file()).then(|| {
+        format!(
+            "{} is no longer a file, as it was when the program declared it: run it again",
+            p.display()
+        )
+    })
 }
 
 /// The OH a literal's files (D-85) would be committed as.

@@ -692,7 +692,9 @@ pub fn log(
             reference: true,
         } => {
             writeln!(err, "{what} is a reference node: xin uses the data where it is, nothing ran, so there is no log.").pass()?;
-            writeln!(err, "  content   oh_{} (pinned in xin.lock)", short(&oh)).pass()?;
+            let name = store.named_reference(&oh).map(|(_, name)| name);
+            let data = store.reference_data(&oh, name.as_deref());
+            writeln!(err, "  content   oh_{} (pinned in xin.lock)", short(&data)).pass()?;
             match store.reference_path(&oh) {
                 Some(p) => writeln!(err, "  at        {}", p.display()).pass()?,
                 None => writeln!(

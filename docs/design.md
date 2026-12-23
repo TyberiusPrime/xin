@@ -4537,7 +4537,7 @@ what libraries need, so xin has it too, but as an explicit opt-in: root-relative
   `Node` for everything else); the reference generator shows the implementation's signature.
 
 **D-163. A job sees an ingested or referenced file under its name; an input may be a path
-inside an object** (implemented: `Ref::Inside`, `Ref::Named` and `named_path` in
+inside an object** (the names: replaced by D-181, `@<name>` is gone; paths inside objects hold; implemented: `Ref::Inside`, `Ref::Named` and `named_path` in
 `xin-sandbox/src/exec.rs`, `ExprInput::Inside` in `nix/mod.rs`; `At` and `parse_input_ref` in
 `xin-graph/src/format.rs`; `_in_ref` and `name_file` in `xin-py`; the tests
 `an_ingested_or_referenced_file_keeps_its_name` in `xin-cli/tests/program.rs`,
@@ -5372,3 +5372,37 @@ readers not called `read_…`.
 - **`ls` is `read_dir`,** unchanged.
 - **`read_lines(node, path)` is a read like the others,** awaited, instead of `lines(text)`, a helper
   on a string: every use was `xin.lines(await xin.read(…))`. No aliases (as in D-70).
+
+**D-181. An ingested or referenced file is a directory holding it under its name** (replaces
+`@<name>` of D-163; implemented: `under_name` and `ingest_named` in `xin-store/src/ingest.rs`,
+`place_reference` and `named_reference` in `reference.rs`, `Store::mount`, `copy_content`,
+`link_target` and `nix_file` in `store.rs`, `name` of `Node::Ingest` and `Node::Reference` in
+`xin-graph/src/format.rs`, `_source` and `_in_ref` in `xin-py`; the tests
+`an_ingested_or_referenced_file_keeps_its_name`, `a_file_ingested_under_a_name`,
+`a_file_referenced_under_a_name`). With D-163 the object was the bare file `o/<sh>/<hex>`, and only
+the sandbox of a job with the input `oh_…@<name>` had a `<hex>@<name>/<name>`. A job that wrote that
+path into its output (`build_text`, a config's list of reads) wrote one that existed nowhere else:
+not in the store, nor in a job that got only the config, whose closure brings the object, not the
+name. Paths between objects have to hold everywhere (§5.2), so the name belongs to the object.
+- **The object is the directory `{<name>: file}`**, for ingests and references alike:
+  `o/<sh>/<hex>/<name>`, in the store and in every sandbox. The node has the `name` (Python: the
+  path's last segment as written, or `name=`), and its users the input `"raw/a:out/a.txt"`
+  (`Ref::Inside`). In the graph the name is optional: without it, the bare file, as before.
+- **A reference still copies nothing.** D-163 held that such a directory has no place on disk; it
+  has: the stub leads (relatively, stores move) to `ext/named/<sh>/<oh>/`, where `<name>` is a
+  symlink to the data. A sandbox gets the data itself bound at `<sh>/<hex>/<name>`. What copies or
+  hashes an object's content (pruned clones, copies between stores, Nix) takes the data, not the
+  link.
+- **The pin is the data's hash, not the directory's**, so every pin in `xin.lock` made before holds,
+  and another `name=` is no change of the data. The stat caches too are of the source alone. One
+  path referenced under two names is two objects; new content removes both.
+- **Nix gets just the file**, as before: of an input that is all there is in its object, the file is
+  the fetched tree. A whole referenced directory of this kind as an input is an error.
+- **An exported ingest or reference of a file** is a directory in the result view
+  (`results/raw/a/a.txt`), as every job's output is.
+- **Costs:** jobs that get an ingested or referenced file run once more, and ingested files are
+  stored once more (the bare ones are garbage once no snapshot has them; on the same file system
+  they are hard-linked while they are there). A snapshot whose graph has `@<name>` doesn't parse any
+  more: no alias, D-163 was hours old.
+- **Not (yet):** a fetched file (`unpack="none"`, `"decompress"`) is still the bare file: its path
+  holds everywhere, but has no name.

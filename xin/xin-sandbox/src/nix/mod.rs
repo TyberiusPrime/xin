@@ -234,7 +234,7 @@ fn is_local_ref(f: &str) -> bool {
 
 /// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
 /// An input of a Nix expression: a xin object, a Nix store path, or a path inside an object
-/// (D-163: a file an ingest holds under its name). In the lock key as
+/// (D-181: a file an ingest holds under its name). In the lock key as
 /// [`Ref`](crate::Ref) is in a recipe: `"oh_…"`, `"oh_…/<path>"` or `"/nix/store/…"`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprInput {
@@ -249,8 +249,6 @@ impl From<crate::Ref> for ExprInput {
             crate::Ref::Object(oh) => ExprInput::Object(oh),
             crate::Ref::Nix(p) => ExprInput::Nix(p),
             crate::Ref::Inside(oh, sub) => ExprInput::Inside(oh, sub),
-            // D-163: Nix stores a fetched file as `…-source`: it gets the file, not the name.
-            crate::Ref::Named(oh, _) => ExprInput::Object(oh),
         }
     }
 }
@@ -285,6 +283,14 @@ pub struct ExprSpec {
     pub inputs: BTreeMap<String, ExprInput>,
 }
 
+fn locked_tree(path: &str, nar_hash: &str) -> String {
+    format!(
+        "builtins.fetchTree {{ type = \"path\"; path = {}; narHash = {}; }}",
+        nix_string(path),
+        nix_string(nar_hash)
+    )
+}
+
 /// The inputs as Nix attributes, each a locked tree (pure mode refuses plain paths, even in
 /// `/nix/store`): `"name" = builtins.fetchTree { … }; …`.
 pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -> Result<String> {
@@ -296,6 +302,20 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
         };
         let (path, nar_hash) = match input {
             ExprInput::Object(oh) | ExprInput::Inside(oh, _) => {
+                // D-181: of an ingested or referenced file, Nix gets the file, not its directory.
+                if let ExprInput::Inside(_, sub) = input
+                    && let Some((path, hash)) = store.nix_file(oh, sub).pass()?
+                {
+                    let tree = locked_tree(&path.to_string_lossy(), &hash);
+                    attrs.push_str(&format!("{} = {tree}; ", nix_string(name)));
+                    continue;
+                }
+                if store.named_reference(oh).is_some() {
+                    // What is in the store is a link to the data: Nix would take the link.
+                    return Err(Report::new(failed(
+                        "it is a referenced file: name the file, `<job>:out/<name>`".to_owned(),
+                    )));
+                }
                 let p = store.mount_source(oh).pass()?;
                 (
                     p.to_string_lossy().into_owned(),
@@ -311,11 +331,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
                 }
             },
         };
-        let tree = format!(
-            "builtins.fetchTree {{ type = \"path\"; path = {}; narHash = {}; }}",
-            nix_string(&path),
-            nix_string(&nar_hash)
-        );
+        let tree = locked_tree(&path, &nar_hash);
         let value = match input {
             // A path inside it: a string with the tree's context, as `"${tree}/sub"`.
             ExprInput::Inside(_, sub) => {

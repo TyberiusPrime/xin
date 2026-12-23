@@ -809,7 +809,7 @@ impl Parent<'_> {
     fn source(&mut self, path: &str) -> Value {
         let p = lexical(&self.root.join(path));
         match fs::metadata(&p) {
-            // A file is ingested under its name (D-163).
+            // A file is ingested under its name (D-181).
             Ok(m) => Value::object([("file", Value::Bool(m.is_file()))]),
             Err(e) => {
                 self.read.entry(p.clone()).or_insert(None);

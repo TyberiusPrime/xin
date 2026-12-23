@@ -37,8 +37,8 @@ needs an id of its own.
 
 **A file keeps its name in jobs**: they see it as `…/tool.py`, alone in its directory
 (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
-`tool`. The object is the file; a Nix expression gets just that. `name="tool.py"` gives it
-another name (only for a file: one path segment); the object, and so the build, is the same.
+`tool`. In the store it is a directory holding that one file. A Nix expression gets just the
+file. `name="tool.py"` gives it another name (only for a file: one path segment).
 
 **In a library**, `xin.ingest(xin.here("adapters.fa"))` is this node in a project file, but in
 code from a node (`xin.use(<node>)`) it is the path in that node's output

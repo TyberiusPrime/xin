@@ -546,8 +546,8 @@ impl<'a> Plan<'a> {
             let reference = s.reference_path(oh);
             if let Some(data) = reference.clone().filter(|_| !self.ingest_references) {
                 // A reference stays one: the stub, its manifest, where its data is.
-                to.ensure_dirs(to.object_path(oh).parent().expect("sharded path"))?;
-                fs_err::os::unix::fs::symlink(&data, to.object_path(oh)).pass()?;
+                let name = s.named_reference(oh).map(|(_, name)| name);
+                to.place_reference(oh, &data, name.as_deref())?;
                 for rel in [
                     sharded("m", oh, ".json"),
                     sharded("m", oh, ".tree"),
@@ -559,7 +559,7 @@ impl<'a> Plan<'a> {
                 continue;
             }
             let st = to.stage()?;
-            crate::ingest::copy_tree(&s.mount_source(oh)?, &st.payload())?;
+            s.copy_content(oh, &st.payload())?;
             let scan = ScanSpec {
                 candidates: s.refs(oh)?.iter().map(|r| r.digest).collect(),
                 nix: s

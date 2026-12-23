@@ -143,7 +143,7 @@ pub(crate) fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecE
 pub(crate) type Result<T, E = Report<ExecError>> = std::result::Result<T, E>;
 
 /// Something a job depends on: a xin object or an imported Nix store path (D-35), or, as an
-/// input, a path inside an object (D-163).
+/// input, a path inside an object (D-181).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ref {
     Object(Oh),
@@ -152,17 +152,6 @@ pub enum Ref {
     /// ingest holds under its name). The path is relative, `/`-separated, without empty, `.` or
     /// `..` segments ([`inside_ok`]).
     Inside(Oh, String),
-    /// An object that is a file, seen under a name, alone in its directory (an ingested or
-    /// referenced file, D-163): the job sees `<sh>/<hex>@<name>/<name>`. The name is a file name
-    /// (no `/`).
-    Named(Oh, String),
-}
-
-/// Where a [`Ref::Named`] is, below `/xin-<nonce>/o/`: `<sh>/<hex>@<name>/<name>`, beside the
-/// object (an object's name has no `@`), a directory per name: the same file named twice in one
-/// job is still alone in each.
-fn named_path(oh: &Oh, name: &str) -> String {
-    format!("{}@{name}/{name}", oh.digest.sharded_path())
 }
 
 /// Whether `sub` can be the path of a [`Ref::Inside`]: relative, `/`-separated, without empty,
@@ -186,7 +175,7 @@ impl From<NixPath> for Ref {
     }
 }
 
-/// In a recipe: `"oh_…"`, `"oh_…/<path>"` (D-163) or `"/nix/store/…"` (the store path is the
+/// In a recipe: `"oh_…"`, `"oh_…/<path>"` (D-181) or `"/nix/store/…"` (the store path is the
 /// identity, D-14).
 impl Serialize for Ref {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -194,7 +183,6 @@ impl Serialize for Ref {
             Ref::Object(id) => id.serialize(s),
             Ref::Nix(p) => p.serialize(s),
             Ref::Inside(id, sub) => format!("{id}/{sub}").serialize(s),
-            Ref::Named(id, name) => format!("{id}@{name}").serialize(s),
         }
     }
 }
@@ -205,12 +193,6 @@ impl<'de> Deserialize<'de> for Ref {
         let s = String::deserialize(d)?;
         if s.starts_with('/') {
             NixPath::new(&s).map(Ref::Nix).map_err(D::Error::custom)
-        } else if let Some((id, name)) = s.split_once('@') {
-            if name.contains('/') || !inside_ok(name) {
-                return Err(D::Error::custom(format!("{s:?}: a bad name after `@`")));
-            }
-            let id = Oh::parse(id).map_err(D::Error::custom)?;
-            Ok(Ref::Named(id, name.to_owned()))
         } else if let Some((id, sub)) = s.split_once('/') {
             if !inside_ok(sub) {
                 return Err(D::Error::custom(format!(
@@ -229,7 +211,7 @@ impl Ref {
     /// The xin object it binds.
     pub fn object(&self) -> Option<Oh> {
         match self {
-            Ref::Object(oh) | Ref::Inside(oh, _) | Ref::Named(oh, _) => Some(*oh),
+            Ref::Object(oh) | Ref::Inside(oh, _) => Some(*oh),
             Ref::Nix(_) => None,
         }
     }
@@ -238,7 +220,7 @@ impl Ref {
     pub fn nix(&self) -> Option<&NixPath> {
         match self {
             Ref::Nix(p) => Some(p),
-            Ref::Object(_) | Ref::Inside(..) | Ref::Named(..) => None,
+            Ref::Object(_) | Ref::Inside(..) => None,
         }
     }
 
@@ -253,7 +235,6 @@ impl Ref {
                 p.push(sub);
                 p
             }
-            Ref::Named(id, name) => bwrap::relative_object_path(&named_path(id, name)),
             Ref::Nix(p) => p.as_str().into(),
         }
     }
@@ -265,7 +246,6 @@ impl Ref {
             Ref::Inside(id, sub) => {
                 format!("/xin-{nonce}/o/{}/{sub}/bin", id.digest.sharded_path())
             }
-            Ref::Named(id, name) => format!("/xin-{nonce}/o/{}/bin", named_path(id, name)),
             Ref::Nix(p) => format!("{p}/bin"),
         }
     }
@@ -276,13 +256,12 @@ impl Ref {
             Ref::Object(id) => id.to_string(),
             Ref::Nix(p) => p.as_str().to_owned(),
             Ref::Inside(id, sub) => format!("{id}/{sub}"),
-            Ref::Named(id, name) => format!("{id}@{name}"),
         }
     }
 
     fn describe(&self) -> Described {
         let kind = match self {
-            Ref::Object(_) | Ref::Inside(..) | Ref::Named(..) => "xin",
+            Ref::Object(_) | Ref::Inside(..) => "xin",
             Ref::Nix(_) => "nix",
         };
         Described {
@@ -717,7 +696,7 @@ pub(crate) fn prepare(
                 ))));
             }
             Ref::Inside(oh, sub) if store.available(&oh) => {
-                // D-163: the path must be there; a job would otherwise see a missing input.
+                // D-181: the path must be there; a job would otherwise see a missing input.
                 let p = store.object_path(&oh).join(&sub);
                 if fs::symlink_metadata(&p).is_err() {
                     return Err(Report::new(ExecError::Invalid(format!(
@@ -726,8 +705,7 @@ pub(crate) fn prepare(
                 }
                 objects.push(oh)
             }
-            Ref::Named(oh, _) if store.available(&oh) => objects.push(oh),
-            Ref::Inside(oh, _) | Ref::Named(oh, _) => {
+            Ref::Inside(oh, _) => {
                 return Err(Report::new(ExecError::Invalid(format!(
                     "{oh} is not available in this store"
                 ))));
@@ -833,19 +811,10 @@ pub(crate) fn prepare(
     }
     check_sizes(&env, &argv)?;
 
-    let mut objects: Vec<(PathBuf, String)> = closure
+    let objects: Vec<(PathBuf, String)> = closure
         .iter()
-        .map(|oh| Ok((store.mount_source(oh).pass()?, oh.digest.sharded_path())))
+        .map(|oh| store.mount(oh).pass())
         .collect::<Result<_>>()?;
-    // D-163: a file seen under a name is bound once more, there.
-    for r in job.inputs.values().flat_map(Input::refs) {
-        if let Ref::Named(oh, name) = &r {
-            let at = named_path(oh, name);
-            if !objects.iter().any(|(_, a)| *a == at) {
-                objects.push((store.mount_source(oh).pass()?, at));
-            }
-        }
-    }
     let nix = nix_closure
         .iter()
         .map(|p| Ok((store.nix_mount_source(p).pass()?, p.as_str().to_owned())))
@@ -868,7 +837,7 @@ pub(crate) fn prepare(
             path.push(format!("{p}/bin"));
             (None, format!("{p}/bin/sh"))
         }
-        Ref::Inside(..) | Ref::Named(..) => {
+        Ref::Inside(..) => {
             return Err(Report::new(ExecError::Invalid(format!(
                 "the base is {}: a base is a whole object",
                 job.base.describe_short()
@@ -1933,10 +1902,8 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
     }
     let locate = |p: &'_ [u8]| -> Option<String> {
         if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
-            // <sh>/<hex>[/…], or a named file <sh>/<hex>@<name>/<name> (D-163); `_out/…` (the
-            // outputs) is no input and doesn't parse.
+            // <sh>/<hex>[/…]; `_out/…` (the outputs) is no input and doesn't parse.
             let hex = rest.split(|&b| b == b'/').nth(1)?;
-            let hex = hex.split(|&b| b == b'@').next()?;
             let oh = Oh::new(Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?);
             prep.closure.contains(&oh).then(|| oh.to_string())
         } else if let (Some(rest), Ref::Object(base)) = (p.strip_prefix(b"/xin-base"), &job.base) {
@@ -2218,14 +2185,10 @@ mod tests {
                     Input::labelled([("s1".to_string(), oh(b"3"))]),
                 ),
                 ("tool".to_string(), Input::one(tool)),
-                // D-163: a path inside an object.
+                // D-181: a path inside an object.
                 (
                     "file".to_string(),
                     Input::one(Ref::Inside(oh(b"4"), "a/b.txt".into())),
-                ),
-                (
-                    "named".to_string(),
-                    Input::one(Ref::Named(oh(b"5"), "tool@1.py".into())),
                 ),
             ]
             .into(),

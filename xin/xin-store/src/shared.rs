@@ -628,7 +628,7 @@ impl Store {
                 n += copy(to, from, *r, done)?;
             }
             let st = to.stage()?;
-            crate::ingest::copy_tree(&from.mount_source(&oh)?, &st.payload())?;
+            from.copy_content(&oh, &st.payload())?;
             let scan = crate::seal::ScanSpec {
                 candidates: refs.iter().map(|r| r.digest).collect(),
                 nix: from

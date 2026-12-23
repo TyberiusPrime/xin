@@ -120,8 +120,7 @@ A reference is a string:
 | `"align/s1:stats"` | output `stats` of node `align/s1` |
 | `"oh_<64 hex>"` | a literal xin object |
 | `"/nix/store/<hash>-<name>"` | a literal Nix store path (must already be imported) |
-| `"align/s1:out/a/b.txt"` | the path `a/b.txt` inside output `out` of `align/s1`: only as an input of a build or a Nix expression, and not of a Nix node. The job binds the whole object and sees that path (`$in_<name>`), Nix gets `"${tree}/a/b.txt"` |
-| `"raw/a:out@a.txt"` | output `out` of `raw/a`, a file, seen under the name `a.txt`, alone in its directory (`…/<hex>@a.txt/a.txt`). The same places as a path inside an output; Nix gets the file. `xin.ingest` and `xin.reference` of a file make their inputs this |
+| `"align/s1:out/a/b.txt"` | the path `a/b.txt` inside output `out` of `align/s1`: only as an input of a build or a Nix expression, and not of a Nix node. The job binds the whole object and sees that path (`$in_<name>`), Nix gets `"${tree}/a/b.txt"` (just the file, if it is all there is in the output) |
 
 ## Node kinds
 
@@ -134,14 +133,20 @@ A file or directory, relative to the project root or absolute. It is copied into
 A per-file stat cache avoids re-reading unchanged files. When the data changes, the next
 build copies the new content. Output: `out`.
 
-A store object's own name is its hash, so an ingested file has none of its own; an input can
-give it one (`"raw/a:out@a.txt"`, above).
+With a `name`, the data is a file, and the output a directory holding it under that name:
+
+```json
+{"kind": "ingest", "drv": {"path": "data/a.txt", "name": "a.txt"}}
+```
+Its users name the file, `"raw/a:out/a.txt"`, and see `…/<sh>/<hex>/a.txt`. `xin.ingest` and
+`xin.reference` of a file write both. Without a `name`, the output is the bare file, which has
+only its hash for a name.
 
 ### `reference`: local data used where it is
 ```json
 {"kind": "reference", "drv": {"path": "/data/sequencer/run7"}}
 ```
-Like `ingest`, but nothing is copied: for data too big to copy. Jobs see it read-only, as if
+Like `ingest`, but nothing is copied: for data too big to copy. It takes a `name` too. Jobs see it read-only, as if
 it were an object. Its content (OH) is pinned in `xin.lock` on first use, keyed by
 `{"kind": "reference", "path": <path as written>}`. When the data changes, the node fails,
 naming the changed, added and removed files, until `xin lock update <job>` accepts the new

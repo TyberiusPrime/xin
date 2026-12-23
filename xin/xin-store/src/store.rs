@@ -770,16 +770,82 @@ impl Store {
         }
     }
 
+    /// The name and the tree of the file in `oh`, if it is a directory with just one file in it
+    /// (as an ingested or referenced file is, D-181).
+    pub fn only_file(&self, oh: &Oh) -> Option<(String, Node)> {
+        let Ok(Node::Dir { entries, .. }) = self.tree(oh) else {
+            return None;
+        };
+        let mut it = entries.into_iter();
+        match (it.next(), it.next()) {
+            (Some((name, file @ Node::File { .. })), None) => {
+                Some((String::from_utf8(name).ok()?, file))
+            }
+            _ => None,
+        }
+    }
+
+    /// What to bind-mount for `oh`, and where below `o/`: the object at `<sh>/<hex>`, or, for a
+    /// referenced file (D-181), the data itself at `<sh>/<hex>/<name>` (the link to it in the
+    /// store means nothing in a sandbox).
+    pub fn mount(&self, oh: &Oh) -> Result<(PathBuf, String)> {
+        let at = oh.digest.sharded_path();
+        Ok(match self.named_reference(oh) {
+            Some((data, name)) => (fs::canonicalize(&data).pass()?, format!("{at}/{name}")),
+            None => (self.mount_source(oh)?, at),
+        })
+    }
+
+    /// Copy the content of `oh` to `dst` (a stage): a referenced file is copied, not the link to
+    /// it (D-181).
+    pub(crate) fn copy_content(&self, oh: &Oh, dst: &Path) -> Result<()> {
+        match self.named_reference(oh) {
+            Some((data, name)) => {
+                fs::create_dir(dst).pass()?;
+                crate::ingest::copy_tree(&fs::canonicalize(&data).pass()?, &dst.join(name))
+            }
+            None => crate::ingest::copy_tree(&self.mount_source(oh)?, dst),
+        }
+    }
+
+    /// The path a link from outside the store to `oh` leads to: the object, glue stubs and
+    /// references resolved; a referenced file's directory (D-181) as `o/<sh>/<hex>`, so that the
+    /// link still names its object.
+    pub fn link_target(&self, oh: &Oh) -> io::Result<PathBuf> {
+        match self.named_reference(oh) {
+            Some(_) => Ok(fs::canonicalize(&self.root)?
+                .join("o")
+                .join(oh.digest.sharded_path())),
+            None => fs::canonicalize(self.object_path(oh)),
+        }
+    }
+
     /// Nix's NAR hash of an object (SRI, `sha256-…`), for passing it to a Nix evaluation as a
     /// locked tree (D-84). Cached in `cache/nar/` per OH: an object never changes.
     pub fn object_nar_hash(&self, oh: &Oh) -> Result<String> {
+        self.nar_hash_at(oh, &self.mount_source(oh)?)
+    }
+
+    /// The file in `oh` as Nix gets it (D-181), if `name` is all there is in `oh`: its path and
+    /// its NAR hash (cached under the file's own hash).
+    pub fn nix_file(&self, oh: &Oh, name: &str) -> Result<Option<(PathBuf, String)>> {
+        let Some((_, file)) = self.only_file(oh).filter(|(n, _)| n == name) else {
+            return Ok(None);
+        };
+        let path = fs::canonicalize(self.object_path(oh).join(name)).pass()?;
+        let hash = self.nar_hash_at(&file.oh(), &path)?;
+        Ok(Some((path, hash)))
+    }
+
+    /// The NAR hash of `path`, whose content is `oh`.
+    fn nar_hash_at(&self, oh: &Oh, path: &Path) -> Result<String> {
         let cached = self.root.join("cache/nar").join(oh.digest.sharded_path());
         if let Ok(h) = fs::read_to_string(&cached)
             && h.starts_with("sha256-")
         {
             return Ok(h);
         }
-        let h = crate::nar::nar_hash(&self.mount_source(oh)?).pass()?;
+        let h = crate::nar::nar_hash(path).pass()?;
         if self.writable() {
             self.write_cache_entry(&cached, h.as_bytes())?;
         }
