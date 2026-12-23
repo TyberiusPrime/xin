@@ -83,7 +83,7 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
         if r is not None:
             raise PermissionError(
                 f"xin: the program can't list {r}: a directory comes in as a node, "
-                f"`d = xin.reference({r!r})` (or xin.ingest), then `await xin.ls(d)`"
+                f"`d = xin.reference({r!r})` (or xin.ingest), then `await xin.read_dir(d)`"
             )
     elif event.startswith(BLOCKED_EVENTS):
         raise RuntimeError(f"xin: {event} isn't allowed in the generator")

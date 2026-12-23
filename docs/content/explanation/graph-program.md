@@ -22,7 +22,7 @@ that reach outside (files, network, processes), and nothing else. Your program c
 a file directly or call a server, because then the graph would depend on something xin
 doesn't know about. Even `random` is seeded the same way every time.
 
-It can read *through nodes*: `await xin.read(node)`, `xin.read_tsv`, `xin.ls`. Those are
+It can read *through nodes*: `await xin.read(node)`, `xin.read_tsv`, `xin.read_dir`. Those are
 inputs xin tracks: an ingested sample sheet, a referenced directory, a job's output. The
 snapshot records the program and every module it loaded, so a graph can always be traced back
 to the code that made it.

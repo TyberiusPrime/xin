@@ -5,7 +5,7 @@ weight: 24
 
 # Keep the program from waiting on reads
 
-A read of a job's output (`await xin.read(…)`, `xin.read_tsv`, `xin.ls`, a nix node's
+A read of a job's output (`await xin.read(…)`, `xin.read_tsv`, `xin.read_dir`, a nix node's
 `.version`) builds that job first, and the program waits for the answer. Waiting one read at a
 time adds every job's time up; under `xin watch` that wait comes back on every save.
 
@@ -76,7 +76,7 @@ can't be avoided. But the chains of different samples don't have to. Write one c
 
 ```python
 async def sample(s: str) -> None:
-    files = await xin.ls(demux[s], suffix=".fq.gz")
+    files = await xin.read_dir(demux[s], suffix=".fq.gz")
     stats = sh.build(f"stats/{s}", script=t"…")
     n = int(await xin.read(stats, "reads.txt"))
     if n > 1_000_000:

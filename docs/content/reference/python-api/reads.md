@@ -43,6 +43,21 @@ The text of a file: `await xin.read_text(xin.ingest("notes.txt"))`.
 `target` is any node or output, `path` a file inside it (`""`: the output itself, or the one
 file in it). The same as [`xin.read`](#read), which says when reads are asked and answered.
 
+## `xin.read_lines` {#read_lines}
+
+```python
+def read_lines(target: Node | Output, path: str = '') -> Read[list[str]]
+```
+
+The lines of a text file, without the empty ones.
+
+```python
+for name in await xin.read_lines(names, "names.txt"):
+    sh.build(f"sample/{name}", script=t"…")
+```
+
+A line of spaces is empty too. `target` and `path` as for [`xin.read_text`](#read_text).
+
 ## `xin.read_tsv` {#read_tsv}
 
 ```python
@@ -88,26 +103,18 @@ A TOML file, as a dict.
 
 `target` and `path` as for [`xin.read_text`](#read_text).
 
-## `xin.ls` {#ls}
+## `xin.read_dir` {#read_dir}
 
 ```python
-def ls(target: Node | Output, path: str = '', suffix: str = '') -> Read[list[str]]
+def read_dir(target: Node | Output, path: str = '', suffix: str = '') -> Read[list[str]]
 ```
 
 The names in a directory of a node's output, sorted, without hidden ones.
 
 ```python
-names = await xin.ls(xin.reference("data/run7"), suffix=".fq.gz")
+names = await xin.read_dir(xin.reference("data/run7"), suffix=".fq.gz")
 ```
 
 `target` is any node or output, `path` a directory inside it (`""`: the output itself). With
 `suffix`, only the names ending in it. A changed directory is a changed input: repin
 (reference) or re-ingest.
-
-## `xin.lines` {#lines}
-
-```python
-def lines(text: str) -> list[str]
-```
-
-The non-empty lines of `text`, e.g. of `await xin.read(...)`.

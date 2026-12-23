@@ -3179,7 +3179,7 @@ mod tests {
         // Without a default: every node nothing uses (`a` and `b` are used).
         let plain = g("").unwrap();
         assert_eq!(at(&plain.target(&[]).unwrap()), ["a/c", "u"]);
-        // But not an ingest or reference nothing uses (D-156): `xin.ls` of a folder alone.
+        // But not an ingest or reference nothing uses (D-156): `xin.read_dir` of a folder alone.
         let leaves = parse(
             r#"{"xin":1,"nodes":{"i":{"kind":"ingest","drv":{"path":"x"}},
             "r":{"kind":"reference","drv":{"path":"y"}},

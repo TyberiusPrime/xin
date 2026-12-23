@@ -39,7 +39,7 @@ async def main() -> None:
 
 
 async def by_group(samples: Node, groups: Node) -> list[tuple[str, Node]]:
-    gs = xin.lines(await xin.read(groups, "groups.txt"))
+    gs = await xin.read_lines(groups, "groups.txt")
     # {g:env}: the value goes through the environment, quoted for sh.
     return [
         (g, sh.build(f"group/{g}", script=rt"awk -F'\t' -v g={g:env} '$2 == g' {samples} > rows.tsv"))
@@ -48,11 +48,11 @@ async def by_group(samples: Node, groups: Node) -> list[tuple[str, Node]]:
 
 
 async def by_sample(samples: Node, names: Node) -> list[Node]:
-    ns = xin.lines(await xin.read(names, "names.txt"))
+    ns = await xin.read_lines(names, "names.txt")
     # {n}: the value is inserted as text, as in Nix.
     return [sh.build(f"sample/{n}", script=t'grep -w "^{n}" {samples} | cut -f3 > value.txt') for n in ns]
 
 
 async def count(g: str, job: Node) -> tuple[str, Node, int]:
-    rows = xin.lines(await xin.read(job, "rows.tsv"))
+    rows = await xin.read_lines(job, "rows.tsv")
     return g, job, len(rows)

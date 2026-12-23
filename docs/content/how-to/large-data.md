@@ -32,7 +32,7 @@ $ xin build
 
 ```python
 async def main() -> None:
-    names = await xin.ls(run7, suffix=".fq.gz")
+    names = await xin.read_dir(run7, suffix=".fq.gz")
     for n in names:
         with xin.under(f"qc/{n.removesuffix('.fq.gz')}"):
             sh.build("fastqc", script=t"fastqc -o . {run7 / n}", path=[fastqc])

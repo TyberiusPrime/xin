@@ -111,8 +111,9 @@ What a Nix expression's t-string takes as a value: data, or Nix code as a t-stri
 
 ## `xin.types.Read` {#Read}
 
-A question to xin about a node's output ([`xin.read_text`](reads.md#read_text), [`xin.ls`](reads.md#ls), `node.version`, …),
-asked when it is made, so reads made before any is awaited are sent together. Awaited for
+A question to xin about a node's output, to await: from [`xin.read`](reads.md#read), `node.version`, ….
+
+It is asked when it is made, so reads made before any is awaited are sent together. Awaited for
 its answer; one never awaited is reported when the program ends, one put into a script or
 field is an error.
 

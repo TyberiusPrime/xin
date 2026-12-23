@@ -5366,3 +5366,9 @@ of them about exports (`export`, `exports`, `Export`, `Exports`, `ExportRef`, �
   `CALLER`. The other 20 are in `xin.types` and only there: `xin.Selection` is an error that says so.
 - `py/xin/__init__.py` imports them for its annotations only under `TYPE_CHECKING`, else they
   would be names of `xin` at run time.
+
+**D-180. `read_dir` and `read_lines`** (implemented: `py/xin/_io.py`). `ls` and `lines` were the two
+readers not called `read_…`.
+- **`ls` is `read_dir`,** unchanged.
+- **`read_lines(node, path)` is a read like the others,** awaited, instead of `lines(text)`, a helper
+  on a string: every use was `xin.lines(await xin.read(…))`. No aliases (as in D-70).

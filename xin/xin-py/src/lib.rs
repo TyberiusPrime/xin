@@ -911,7 +911,7 @@ fn answer(a: &Asked, base: &Path) -> Value {
                 ok(Value::Array(names.into_iter().map(Value::Str).collect()))
             }
             Err(e) => err(format!(
-                "xin.ls {job}:{out} {path:?}: {}",
+                "xin.read_dir {job}:{out} {path:?}: {}",
                 why_not(base, path, &e)
             )),
         }

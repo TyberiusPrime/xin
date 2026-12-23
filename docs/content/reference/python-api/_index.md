@@ -65,12 +65,12 @@ Awaited in `async def main()`: the graph can depend on data.
 |---|---|
 | [`xin.read`](reads.md#read) | The text of the file `path` in a node's output. |
 | [`xin.read_text`](reads.md#read_text) | The text of a file: `await xin.read_text(xin.ingest("notes.txt"))`. |
+| [`xin.read_lines`](reads.md#read_lines) | The lines of a text file, without the empty ones. |
 | [`xin.read_tsv`](reads.md#read_tsv) | The rows of a tab-separated file, as dicts keyed by its header line. |
 | [`xin.read_csv`](reads.md#read_csv) | The rows of a comma-separated file, as dicts keyed by its header line. |
 | [`xin.read_json`](reads.md#read_json) | A JSON file, as Python data. |
 | [`xin.read_toml`](reads.md#read_toml) | A TOML file, as a dict. |
-| [`xin.ls`](reads.md#ls) | The names in a directory of a node's output, sorted, without hidden ones. |
-| [`xin.lines`](reads.md#lines) | The non-empty lines of `text`, e.g. |
+| [`xin.read_dir`](reads.md#read_dir) | The names in a directory of a node's output, sorted, without hidden ones. |
 
 ## [Organising the graph](graph.md)
 
@@ -127,7 +127,7 @@ What the declaring functions return.
 | [`xin.types.Here`](types.md#Here) | A path next to the code that wrote it, from [`xin.here`](data.md#here). |
 | [`xin.types.InputValue`](types.md#InputValue) | One of a job's `inputs=`: a reference, or a list or dict of them. |
 | [`xin.types.NixValue`](types.md#NixValue) | What a Nix expression's t-string takes as a value: data, or Nix code as a t-string. |
-| [`xin.types.Read`](types.md#Read) | A question to xin about a node's output ([`xin.read_text`](reads.md#read_text), [`xin.ls`](reads.md#ls), `node.version`, …), asked when it is made, so reads made before any is awaited are sent together. |
+| [`xin.types.Read`](types.md#Read) | A question to xin about a node's output, to await: from [`xin.read`](reads.md#read), `node.version`, …. |
 | [`xin.types.Ref`](types.md#Ref) | What stands for a job's output: a node, one of its outputs, code from [`xin.use`](graph.md#use), or a job id. |
 | [`xin.types.Remote`](types.md#Remote) | A xin server, from [`xin.project.remote`](project.md#remote). |
 | [`xin.types.Secret`](types.md#Secret) | A secret, by name, from [`xin.secret`](jobs.md#secret). |

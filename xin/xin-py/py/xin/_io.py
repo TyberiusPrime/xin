@@ -29,6 +29,18 @@ def read_text(target: Node | Output, path: str = "") -> Read[str]:
     return _parsed(target, path, "read_text", str)
 
 
+def read_lines(target: Node | Output, path: str = "") -> Read[list[str]]:
+    """The lines of a text file, without the empty ones.
+
+    ```python
+    for name in await xin.read_lines(names, "names.txt"):
+        sh.build(f"sample/{name}", script=t"…")
+    ```
+
+    A line of spaces is empty too. `target` and `path` as for `xin.read_text`."""
+    return _parsed(target, path, "read_lines", lambda t: [ln for ln in t.split("\n") if ln.strip()])
+
+
 def read_tsv(target: Node | Output, path: str = "") -> Read[list[dict[str, str]]]:
     """The rows of a tab-separated file, as dicts keyed by its header line.
 
@@ -62,11 +74,11 @@ def read_toml(target: Node | Output, path: str = "") -> Read[dict[str, Any]]:
     return _parsed(target, path, "read_toml", tomllib.loads)
 
 
-def ls(target: Node | Output, path: str = "", suffix: str = "") -> Read[list[str]]:
+def read_dir(target: Node | Output, path: str = "", suffix: str = "") -> Read[list[str]]:
     """The names in a directory of a node's output, sorted, without hidden ones.
 
     ```python
-    names = await xin.ls(xin.reference("data/run7"), suffix=".fq.gz")
+    names = await xin.read_dir(xin.reference("data/run7"), suffix=".fq.gz")
     ```
 
     `target` is any node or output, `path` a directory inside it (`""`: the output itself). With
@@ -76,7 +88,7 @@ def ls(target: Node | Output, path: str = "", suffix: str = "") -> Read[list[str
     def names(ns: list[str]) -> list[str]:
         return [n for n in ns if n.endswith(suffix) and not n.startswith(".")]
 
-    return _request(target, path, "ls", "ls", names)
+    return _request(target, path, "ls", "read_dir", names)
 
 
 def _parsed[T](target: Node | Output, path: str, fn: str, parse: Callable[[str], T]) -> Read[T]:
@@ -87,8 +99,3 @@ def _request[T](target: Node | Output, path: str, mode: str, fn: str, post: Call
     _node(target)
     what = f"xin.{fn}({target!r}" + (f", {path!r})" if path else ")")
     return start_read(target, path, mode, user_stack(), what, post)
-
-
-def lines(text: str) -> list[str]:
-    """The non-empty lines of `text`, e.g. of `await xin.read(...)`."""
-    return [ln for ln in text.split("\n") if ln.strip()]

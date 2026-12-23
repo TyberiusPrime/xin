@@ -57,8 +57,9 @@ def _used_node(filename: str) -> tuple[str, str] | None:
 
 
 class Read[T]:
-    """A question to xin about a node's output (`xin.read_text`, `xin.ls`, `node.version`, …),
-    asked when it is made, so reads made before any is awaited are sent together. Awaited for
+    """A question to xin about a node's output, to await: from `xin.read`, `node.version`, ….
+
+    It is asked when it is made, so reads made before any is awaited are sent together. Awaited for
     its answer; one never awaited is reported when the program ends, one put into a script or
     field is an error."""
 
@@ -269,7 +270,7 @@ class Node:
 
     def __truediv__(self, sub: str) -> SubPath:
         """`node / "bin/perl"` is `node.path("bin/perl")` (D-123): `t"cp {data / name} ."` for
-        each `name` in `await xin.ls(data)`."""
+        each `name` in `await xin.read_dir(data)`."""
         if not isinstance(sub, str):  # pyright: ignore[reportUnnecessaryIsInstance]
             return NotImplemented
         return SubPath(self, sub)
