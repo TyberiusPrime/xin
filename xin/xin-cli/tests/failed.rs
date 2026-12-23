@@ -146,15 +146,30 @@ fn the_log_of_every_version_of_a_job() {
     project(dir, &[("j", "r1", "echo first; cat $in_r > f")]);
     assert!(xin(dir, &["build"]).status.success());
 
-    // Without --history: the runs of the current version only.
+    // The list has every version's runs, oldest first, and --run and --all go by it (D-184).
     let o = xin(dir, &["job", "log", "j", "--list"]);
-    let now = String::from_utf8_lossy(&o.stderr).to_string();
-    assert_eq!(
-        now.lines().filter(|l| l.starts_with("run ")).count(),
-        1,
-        "{now}"
+    let list = String::from_utf8_lossy(&o.stderr).to_string();
+    let runs: Vec<&str> = list.lines().filter(|l| l.starts_with("run ")).collect();
+    assert!(
+        runs.len() == 2 && runs[0].starts_with("run 1/2") && runs[1].contains("exit (1)"),
+        "{list}"
     );
-    // With it: both versions' runs, oldest first, and the log of the literal last one.
+    let o = xin(dir, &["job", "log", "j", "--run", "2", "--stdout"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "second\n");
+    let o = xin(dir, &["job", "log", "j", "--all", "--stdout"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "first\nsecond\n");
+    // One version's: by snapshot.
+    let o = xin(dir, &["job", "log", "j", "--list", "--snap", "HEAD"]);
+    assert_eq!(text(&o).matches("run ").count(), 1, "{}", text(&o));
+    // The plain log is the current version's, without numbers, as they would not be --run's.
+    let o = xin(dir, &["job", "log", "j"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "first\n");
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(
+        err.starts_with("run  ") && err.contains("── stdout of the latest run ──"),
+        "{err}"
+    );
+    // With --history: the log of the literal last one.
     let o = xin(dir, &["job", "log", "j", "--history", "--list"]);
     let err = String::from_utf8_lossy(&o.stderr).to_string();
     assert!(
@@ -207,7 +222,9 @@ fn log_headers_start_a_line() {
     assert!(status.success());
     let both = fs_err::read_to_string(&path).unwrap();
     assert!(
-        both.ends_with("\n── stdout of run 1/1 ──\nout\n── stderr of run 1/1 ──\nerr"),
+        both.ends_with(
+            "\n── stdout of the latest run ──\nout\n── stderr of the latest run ──\nerr"
+        ),
         "{both}"
     );
     // The added newline is not in the log itself.

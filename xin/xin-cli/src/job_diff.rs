@@ -124,11 +124,11 @@ fn versions_diff(store: &Store, job: &str, sides: &[String]) -> Res<ExitCode> {
             let n: usize = given.parse().map_err(|_| {
                 err!(
                     "{given}: not a run number (the N of `run N/M` in \
-                     `xin job log {q} --history --list`)"
+                     `xin job log {q} --list`)"
                 )
             })?;
             ok.iter().find(|(i, ..)| *i == n).cloned().with_context(|| {
-                format!("{job} has no successful run {n} (see `xin job log {q} --history --list`)")
+                format!("{job} has no successful run {n} (see `xin job log {q} --list`)")
             })
         };
         let latest = ok.last().expect("not empty").clone();
@@ -150,10 +150,38 @@ fn versions_diff(store: &Store, job: &str, sides: &[String]) -> Res<ExitCode> {
             [a, b] => (pick(a)?, pick(b)?),
             _ => unreachable!("clap takes at most two"),
         };
+        if a.0 == b.0 {
+            let others: Vec<String> = ok
+                .iter()
+                .filter(|(i, ..)| *i != a.0)
+                .map(|(i, ..)| i.to_string())
+                .collect();
+            let which = match sides {
+                [_] => format!("run {} is {job}'s latest successful run", a.0),
+                _ => format!("both are run {}", a.0),
+            };
+            return Err(match others.is_empty() {
+                true => err!("{which}, and there is no other to compare it with"),
+                false => err!(
+                    "{which}: nothing to compare. Its other successful runs: {} (see `xin job log {q} --list`)",
+                    others.join(", ")
+                ),
+            });
+        }
+        let history = store.history().pass()?;
+        // When the job started, and the build it ran in: `xin job history` has that one's time.
+        let when = |r: &Run| {
+            let build = history
+                .iter()
+                .find(|e| e.snap.to_string() == r.str("snapshot"))
+                .map(|e| format!(" in build {} of {} UTC", snap8(&e.snap), utc(e.time_ms)))
+                .unwrap_or_default();
+            format!("started {} UTC{build}", utc(r.int("start_ms")))
+        };
         let side = |(n, r, outputs): (usize, &Run, BTreeMap<String, Oh>)| -> Res<Side> {
             Ok(Side {
                 label: format!("run {n}"),
-                when: format!("{} UTC", utc(r.int("start_ms"))),
+                when: when(r),
                 ih: Some(r.ih),
                 snap: snap_with(store, job, &r.ih)?,
                 outputs,
@@ -169,6 +197,11 @@ fn versions_diff(store: &Store, job: &str, sides: &[String]) -> Res<ExitCode> {
     println!("--- {}  {}{}", a.label, a.when, ih(&a));
     println!("+++ {}  {}{}", b.label, b.when, ih(&b));
     if a.ih.is_some() && a.ih == b.ih {
+        // Two runs of one recipe conflict only if they gave different outputs (D-185).
+        if a.outputs == b.outputs {
+            println!("\nthe same recipe, and it gave the same outputs both times");
+            return Ok(ExitCode::SUCCESS);
+        }
         println!("\nthe same recipe: their outputs conflict (\"xin job diff {q} --conflict\")");
     } else {
         definition(store, job, &a, &b)?;
@@ -491,7 +524,6 @@ fn conflicts(
             });
         }
     }
-    let q = xin_graph::shell_word(job);
     if results.len() == 1 && unkept.is_empty() {
         println!(
             "{job}: no run gave other outputs ({}; {})",
@@ -545,7 +577,10 @@ fn conflicts(
                 .iter()
                 .position(|x| x.runs.contains(&n))
                 .with_context(|| {
-                    format!("run {n} gave none of these results (see `xin job log {q} --list`)")
+                    format!(
+                        "run {n} gave none of these results (see `xin job log ih_{} --list`)",
+                        short(&ih)
+                    )
                 });
         }
         (0..results.len())
@@ -591,7 +626,10 @@ fn conflicts(
         outputs_diff(store, &results[a].outputs, &results[b].outputs, &la, &lb);
     }
     if source.is_none() {
-        println!("\nlogs of every run: \"xin job log {q} --all\"");
+        println!(
+            "\nlogs of every run: \"xin job log ih_{} --all\"",
+            short(&ih)
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

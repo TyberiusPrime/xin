@@ -387,7 +387,8 @@ Options:
           Show only stderr, without the run list or a header
 
   -l, --list
-          Only list the runs (omit stdout / stderr)
+          Only list the runs (omit stdout / stderr): a job id's, of every version it had (each ih
+          over the snapshots); with `--snap`, only of the one in that snapshot
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
@@ -399,15 +400,15 @@ Options:
           [alias: --snapshot]
 
   -a, --all
-          Show the log of every run, not just the latest
+          Show the log of every run in the list, not just the latest
 
   -r, --run <N>
           Show the log of run N (the N of `run N/M` in the list) instead of the latest's, with
           everything it used
 
       --history
-          The runs of every version the job id had (each ih over the snapshots), not only of its
-          current one: its literal last run, whatever its inputs were then
+          Show the log of the job id's literal last run, whatever its inputs were then, not that of
+          its current version (`--list`, `--all` and `--run` cover every version anyway)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -503,9 +504,9 @@ Arguments:
           A job id
 
   [RUN]...
-          What to compare: run numbers (the N of `run N/M` in `xin job log <job> --history --list`;
-          one: it against the latest). With `--conflict`, results: a letter or a run number of `xin
-          job log <job> --list` (one: it against the accepted result)
+          What to compare: run numbers (the N of `run N/M` in `xin job log <job> --list`; one: it
+          against the latest). With `--conflict`, results: a letter or a run number of `xin job log
+          <ih> --list` (one: it against the accepted result)
 
 Options:
       --conflict

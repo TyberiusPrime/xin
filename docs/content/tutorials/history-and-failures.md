@@ -139,9 +139,9 @@ The failure suggests three commands. The log:
 
 ```console
 $ xin job log report
-run 1/1  2026-12-12 18:59:11 UTC      0.0s  cpu     0.0s  peak  412.0 KiB  exit (1)  job report  ih_2fc9a94538ab  x/2f/…
-── stdout of run 1/1 (empty) ──
-── stderr of run 1/1 ──
+run  2026-12-12 18:59:11 UTC      0.0s  cpu     0.0s  peak  412.0 KiB  exit (1)  job report  ih_2fc9a94538ab  x/2f/…
+── stdout of the latest run (empty) ──
+── stderr of the latest run ──
 cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
 ```
 

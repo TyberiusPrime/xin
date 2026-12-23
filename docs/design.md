@@ -5440,3 +5440,22 @@ D-170). The build's lines say it once and scroll away; `xin job log --list` says
 - **`xin job history` has a TOOK column** by the same rule: the wall time of the run behind each row.
 - **Not: the build's whole output again.** The times and `xin snapshot failed` say what one looks
   for in it, and each job's own log is kept (`xin job log`).
+
+**D-184. `xin job log --list` has the runs of every version of a job** (implemented: `log` in
+`xin-cli/src/log.rs`; the test `the_log_of_every_version_of_a_job`; refines D-38, D-103). For a job
+id it had those of the current IH only, also with `--all`, while `xin job history` showed the others:
+one had to know of `--history`.
+- **`--list`, `--all` and `--run N` of a job id** cover each IH it had over the snapshots, with one
+  numbering, which `xin job diff` takes too. With `--snap`, or for an IH: that version's only.
+  `xin job diff --conflict` and `xin check` are about one recipe, so they name its IH.
+- **The plain log stays the current version's** (what its result came from), and its lines have no
+  run numbers: they would not be the ones `--run` takes, and finding those means reading every
+  snapshot of the history. `--history` is left for one thing: the log of the literal last run.
+
+**D-185. `xin job diff` compares two runs, and calls only different outputs a conflict** (implemented:
+`diff` in `xin-cli/src/job_diff.rs`; tested in `xin-cli/tests/check.rs`). `xin job diff <job> N` with N
+the latest run compared it with itself, and said "their outputs conflict" of any two runs of one recipe.
+- **A run against itself is an error** that names the job's other successful runs.
+- **One recipe, the same outputs:** it says so. "Conflict" is for different ones.
+- **The two times are labelled:** when the job started, and the build it ran in with that one's
+  time, which is what `xin job history` shows. In a long build they are hours apart.

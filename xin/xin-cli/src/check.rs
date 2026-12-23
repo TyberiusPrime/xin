@@ -1222,6 +1222,7 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             ),
         ),
         Status::Built {
+            ih,
             outputs,
             claim: ClaimOutcome::Conflict { canonical },
             ..
@@ -1233,13 +1234,16 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             status(
                 "DIFFERS",
                 &format!(
-                    "{id}  before {}, now {}{cores}{how}\nfiles: \"xin job diff {q} --conflict\"\nlogs: \"xin job log {q} --all\"",
+                    "{id}  before {}, now {}{cores}{how}\nfiles: \"xin job diff {q} --conflict\"\nlogs: \"xin job log ih_{} --all\"",
                     outs(canonical),
-                    outs(outputs)
+                    outs(outputs),
+                    short(ih)
                 ),
             ),
         ),
-        Status::Differs { before, now, .. } => {
+        Status::Differs {
+            ih, before, now, ..
+        } => {
             let strs = |m: &BTreeMap<String, String>| {
                 Value::object(m.iter().map(|(k, v)| (k.clone(), Value::str(v))))
             };
@@ -1266,9 +1270,10 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
                     } else {
                         format!(
                             "{id}  the network gave other content: pinned {}, now {}{cores}\n\
-                         files: \"xin job diff {q} --conflict\"\nlogs: \"xin job log {q} --all\"",
+                         files: \"xin job diff {q} --conflict\"\nlogs: \"xin job log ih_{} --all\"",
                             text(before),
-                            text(now)
+                            text(now),
+                            short(ih)
                         )
                     },
                 ),

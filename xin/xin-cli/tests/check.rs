@@ -331,6 +331,25 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
         "{}",
         text(&o)
     );
+    // Two runs of one recipe with the same outputs are no conflict; one run is no pair (D-185).
+    let o = xin(dir, &["job", "diff", "det/s1", "1", "2"]);
+    let out = text(&o);
+    assert!(
+        o.status.success()
+            && out.contains("the same recipe, and it gave the same outputs both times")
+            && !out.contains("conflict")
+            && out.contains("--- run 1  started ")
+            && out.contains(" in build "),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "diff", "rand", "1", "2"]);
+    assert!(text(&o).contains("their outputs conflict"), "{}", text(&o));
+    let o = xin(dir, &["job", "diff", "det/s1", "1", "1"]);
+    assert!(
+        !o.status.success() && text(&o).contains("both are run 1: nothing to compare"),
+        "{}",
+        text(&o)
+    );
 
     // Each check is recorded, and its runs name it.
     let sessions: Vec<_> = fs::read_dir(dir.join(".xin/store/refs/checks"))
@@ -735,6 +754,13 @@ fn job_diff_shows_how_a_job_changed() {
     assert!(
         o.status.success() && out.contains("all its successful runs (1) had the same recipe"),
         "{out}"
+    );
+
+    let o = xin(dir, &["job", "diff", "b", "1"]);
+    assert!(
+        !o.status.success() && text(&o).contains("run 1 is b's latest successful run"),
+        "{}",
+        text(&o)
     );
 
     // New data upstream: `a` reads other content, `b` uses an `a` with a new recipe.

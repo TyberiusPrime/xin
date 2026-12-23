@@ -63,22 +63,23 @@ pub(crate) enum JobCmd {
         /// Show only stderr, without the run list or a header.
         #[arg(long)]
         stderr: bool,
-        /// Only list the runs (omit stdout / stderr).
+        /// Only list the runs (omit stdout / stderr): a job id's, of every version it had
+        /// (each ih over the snapshots); with `--snap`, only of the one in that snapshot.
         #[arg(long, short)]
         list: bool,
         /// Look the job id up in this snapshot instead of the latest one that has it:
         /// `HEAD~n`, a bookmark or a snapshot hash prefix (see `xin job history <job>`).
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
-        /// Show the log of every run, not just the latest.
+        /// Show the log of every run in the list, not just the latest.
         #[arg(long, short)]
         all: bool,
         /// Show the log of run N (the N of `run N/M` in the list) instead of the latest's,
         /// with everything it used.
         #[arg(long, short, value_name = "N", conflicts_with_all = ["all", "list"])]
         run: Option<usize>,
-        /// The runs of every version the job id had (each ih over the snapshots), not only
-        /// of its current one: its literal last run, whatever its inputs were then.
+        /// Show the log of the job id's literal last run, whatever its inputs were then, not
+        /// that of its current version (`--list`, `--all` and `--run` cover every version anyway).
         #[arg(long, conflicts_with = "snap")]
         history: bool,
     },
@@ -118,9 +119,9 @@ pub(crate) enum JobCmd {
         /// A job id.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
-        /// What to compare: run numbers (the N of `run N/M` in `xin job log <job> --history
+        /// What to compare: run numbers (the N of `run N/M` in `xin job log <job>
         /// --list`; one: it against the latest). With `--conflict`, results: a letter or a run
-        /// number of `xin job log <job> --list` (one: it against the accepted result).
+        /// number of `xin job log <ih> --list` (one: it against the accepted result).
         #[arg(num_args = 0..=2, value_name = "RUN")]
         sides: Vec<String>,
         /// Compare the results one recipe gave: a conflict, as `xin check` finds it.

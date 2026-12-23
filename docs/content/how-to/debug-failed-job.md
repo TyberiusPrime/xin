@@ -74,8 +74,8 @@ seconds; `--json` is for scripts.
 ```console
 $ xin job log report            # stdout, then stderr, of the latest run
 $ xin job log report --stderr   # only stderr, no header: for piping
-$ xin job log report --all      # every run, not only the latest
-$ xin job log report --list     # only the list of runs
+$ xin job log report --all      # every run in that list, not only the latest
+$ xin job log report --list     # only the list of runs, of every version the job had
 $ xin job log report --run 2 --stderr   # stderr of run 2 of that list
 ```
 

@@ -637,6 +637,10 @@ pub fn log(
     let mut err = std::io::stderr().lock();
     // One stream of one run (`--stdout`, `--stderr`): just the log, no run list.
     let bare = streams.len() == 1 && !list_only && !all;
+    // Numbers are those `--run` takes. The plain log lists the current version's runs only, so
+    // it has none (D-184).
+    let numbered = list_only || all || history || run.is_some();
+    let mut every_version = history;
     let target = if history {
         if let Some((job, _)) = what.split_once(':') {
             return Err(err!("--history takes a job id, not an output: {job}"));
@@ -653,7 +657,27 @@ pub fn log(
         }
         Target::Hosts(ihs)
     } else {
-        find(store, results, what, snap)?
+        let found = find(store, results, what, snap);
+        // The runs of a job id, listed, all shown or picked by number, are those of every
+        // version it had (D-184); also when its latest one failed before anything ran.
+        match found {
+            Ok(Target::Job(_)) | Err(_) if numbered && snap.is_none() => {
+                let mut ihs = versions(store, what)?;
+                match found {
+                    found if ihs.is_empty() => found?,
+                    Ok(Target::Job(ih)) if !ihs.contains(&ih) => {
+                        ihs.push(ih);
+                        every_version = true;
+                        Target::Hosts(ihs)
+                    }
+                    _ => {
+                        every_version = true;
+                        Target::Hosts(ihs)
+                    }
+                }
+            }
+            found => found?,
+        }
     };
     match target {
         // Nix built (or substituted) it: its log is Nix's build log, which Nix keeps itself.
@@ -803,7 +827,7 @@ pub fn log(
             }
         }
         // All runs of these IHs: a fork host's (D-91; its log is its prelude's output), or with
-        // `history` a job id's versions.
+        // `every_version` a job id's.
         Target::Hosts(ids) => {
             for ih in &ids {
                 for (rel, rec) in store.exec_records(ih).pass()? {
@@ -812,7 +836,9 @@ pub fn log(
                     }
                 }
             }
-            if runs.is_empty() && !history {
+            if runs.is_empty() && every_version {
+                writeln!(err, "{what}: no runs recorded").pass()?;
+            } else if runs.is_empty() {
                 writeln!(err, "{what} is a fork host; none was started for its jobs yet (they ran cold, or not here)").pass()?;
             }
         }
@@ -846,11 +872,13 @@ pub fn log(
                 status
             );
         }
+        let number = match numbered {
+            true => format!(" {}/{}", i + 1, runs.len()),
+            false => String::new(),
+        };
         writeln!(
             err,
-            "run {}/{}  {} UTC  {:>7.1}s  {}  {}  job {}  ih_{}  {}",
-            i + 1,
-            runs.len(),
+            "run{number}  {} UTC  {:>7.1}s  {}  {}  job {}  ih_{}  {}",
             utc(r.int("start_ms")),
             r.int("wall_ms") as f64 / 1000.0,
             usage_short(&r.rec),
@@ -893,6 +921,10 @@ pub fn log(
                 .position(|x| std::ptr::eq(x, *r))
                 .map_or(n, |p| p + 1)
         };
+        let name = match numbered {
+            true => format!("run {idx}/{n}"),
+            false => "the latest run".to_owned(),
+        };
         for which in streams {
             let log = r.log(which).map(|id| store.log_path(&id));
             let size = match &log {
@@ -911,10 +943,10 @@ pub fn log(
                 if std::mem::take(&mut out.mid_line) {
                     writeln!(err).pass()?;
                 }
-                writeln!(err, "── {which} of run {idx}/{n}{empty} ──").pass()?;
+                writeln!(err, "── {which} of {name}{empty} ──").pass()?;
                 err.flush().pass()?;
             } else if log.is_none() {
-                writeln!(err, "run {idx}/{n} has no {which} recorded").pass()?;
+                writeln!(err, "{name} has no {which} recorded").pass()?;
             }
             if let Some(p) = log.filter(|_| size > 0) {
                 std::io::copy(
