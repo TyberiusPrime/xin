@@ -576,11 +576,13 @@ py.build("py", script=t"f({logs})")
     assert_eq!(out("qc"), "s1\ns2\nstats-s1\nA\ns1 s2 stats whole\n");
     assert_eq!(out("arg"), "s2\n");
 
-    // A path that isn't in the output: the job that names it doesn't run, and says which.
+    // Paths that aren't in the output: the job that names them doesn't run, and says which, of
+    // which job (D-188).
     fs::write(
         dir.join("xinfile.py"),
         format!(
             "{program}logs[\"gone\"] = al[\"s1\"] / \"d/nope.txt\"\n\
+             logs[\"also\"] = al[\"s2\"].out(\"stats\") / \"y\"\n\
              sh.build(\"gone\", script=t\"cat {{logs}} > out.txt\", export=True)\n"
         ),
     )
@@ -589,32 +591,23 @@ py.build("py", script=t"f({logs})")
     let out = text(&o);
     assert!(
         !o.status.success()
-            && out.contains("has nothing at d/nope.txt")
+            && out.contains("logs[\"gone\"]: al/s1 has nothing at d/nope.txt (oh_")
+            && out.contains("logs[\"also\"]: al/s2:stats has nothing at y (oh_")
             && out.contains("FAILED    gone"),
         "{out}"
     );
     let log = xin(dir, &["job", "log", "gone"]);
     assert!(text(&log).contains("no runs recorded"), "{}", text(&log));
 
-    // What still isn't one.
-    for (bad, want) in [
-        (
-            r#"sh.build("x", script=t"cat {dict(logs, n=3)}")"#,
-            "holds nodes or paths mixed with other values",
-        ),
-        (
-            r#"t = xin.nix("t", flake="nixpkgs", attr="hello"); sh.build("x", script=t"cat {dict(logs, t=t / 'bin/hello')}")"#,
-            "a path in a Nix node",
-        ),
-    ] {
-        fs::write(dir.join("xinfile.py"), format!("{program}{bad}\n")).unwrap();
-        let o = xin(dir, &["eval"]);
-        assert!(
-            !o.status.success() && text(&o).contains(want),
-            "{bad}: {}",
-            text(&o)
-        );
-    }
+    // Mixed with other values, it still isn't one.
+    let bad = r#"sh.build("x", script=t"cat {dict(logs, n=3)}")"#;
+    fs::write(dir.join("xinfile.py"), format!("{program}{bad}\n")).unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(
+        !o.status.success() && text(&o).contains("holds nodes or paths mixed with other values"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// `node / "sub"` is `node.path("sub")`, and chains (D-123).

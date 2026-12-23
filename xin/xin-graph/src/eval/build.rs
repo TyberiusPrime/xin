@@ -129,12 +129,13 @@ pub(super) fn job_objects(job: &BuildJob) -> Vec<Oh> {
 }
 
 /// A reference's value, once its node is done. A path inside an output (D-181) is inside its
-/// object; a node's value is never a path inside one, and a Nix node's has none (`check_refs`).
+/// object or, of a Nix node (D-188), its store path; a node's value is never a path inside one.
 pub(super) fn resolve_ref(r: &RefExpr, values: &HashMap<String, BTreeMap<String, Ref>>) -> Ref {
     match r {
         RefExpr::Node { id, output, sub } => match (&values[id][output], sub) {
             (v, None) => v.clone(),
             (Ref::Object(oh), Some(sub)) => Ref::Inside(*oh, sub.clone()),
+            (Ref::Nix(p), Some(sub)) => Ref::InsideNix(p.clone(), sub.clone()),
             (v, Some(_)) => unreachable!("a path inside {v:?}"),
         },
         RefExpr::Object(oh) => Ref::Object(*oh),
@@ -222,6 +223,28 @@ fn run_build_node(
     (result, oom.get(), used.get())
 }
 
+/// The inputs `gone` of `b`, a line each, with the job whose output lacks the path (D-188):
+/// `logs["s1"]: align/s1 has nothing at Log.final.out (oh_…)`.
+fn not_inside(b: &BuildNode, gone: &[xin_sandbox::exec::NotInside]) -> String {
+    let named: Vec<String> = gone
+        .iter()
+        .map(|g| {
+            let r = b.inputs.get(&g.input).map(InputExpr::refs);
+            match r.and_then(|r| r.get(g.nth).copied()) {
+                Some(RefExpr::Node { id, output, .. }) => {
+                    let of = match output.as_str() {
+                        "out" => id.clone(),
+                        o => format!("{id}:{o}"),
+                    };
+                    format!("{}: {of} has nothing at {} ({})", g.place, g.sub, g.of)
+                }
+                _ => g.to_string(),
+            }
+        })
+        .collect();
+    xin_sandbox::exec::lines(&named)
+}
+
 fn run_build_inner(
     cx: &Context,
     r: &Ready,
@@ -242,7 +265,13 @@ fn run_build_inner(
         Err(e) if matches!(e.current_context(), xin_sandbox::exec::ExecError::Store(_)) => {
             return Err(passed_as::<StoreError, _, _>(e));
         }
-        Err(e) => return failed_ih(Some(ih), e.to_string()),
+        Err(e) => {
+            let why = match e.current_context() {
+                xin_sandbox::exec::ExecError::NotInside(gone) => not_inside(b, gone),
+                _ => e.to_string(),
+            };
+            return failed_ih(Some(ih), why);
+        }
     };
     Ok(match o.status {
         BuildStatus::Built { outputs, claim } => {

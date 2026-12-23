@@ -128,11 +128,42 @@ pub enum ExecError {
     Secret(#[from] Passed<SecretError>),
     #[error("{0}")]
     Invalid(String),
+    /// Inputs that are paths inside an output which it doesn't have (D-181, D-188).
+    #[error("{}", lines(.0))]
+    NotInside(Vec<NotInside>),
     #[error(transparent)]
     Io(#[from] Passed<io::Error>),
     /// Process management (spawn, wait), which has no path to report.
     #[error("{what}: {source}")]
     Process { what: String, source: io::Error },
+}
+
+/// An input that is a path inside an output which it doesn't have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotInside {
+    pub input: String,
+    /// Which of the input's references ([`Input::refs`]).
+    pub nth: usize,
+    /// The input as a program names it: `logs`, `logs[0]`, `logs["s1"]`.
+    pub place: String,
+    /// The object or store path.
+    pub of: String,
+    pub sub: String,
+}
+
+impl std::fmt::Display for NotInside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {} has nothing at {}", self.place, self.of, self.sub)
+    }
+}
+
+/// One per line, the first ten.
+pub fn lines<T: std::fmt::Display>(items: &[T]) -> String {
+    let mut out: Vec<String> = items.iter().take(10).map(T::to_string).collect();
+    if items.len() > out.len() {
+        out.push(format!("… and {} more", items.len() - out.len()));
+    }
+    out.join("\n")
 }
 
 pub(crate) fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecError {
@@ -143,7 +174,7 @@ pub(crate) fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecE
 pub(crate) type Result<T, E = Report<ExecError>> = std::result::Result<T, E>;
 
 /// Something a job depends on: a xin object or an imported Nix store path (D-35), or, as an
-/// input, a path inside an object (D-181).
+/// input, a path inside an object (D-181) or a store path (D-188).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ref {
     Object(Oh),
@@ -152,6 +183,8 @@ pub enum Ref {
     /// ingest holds under its name). The path is relative, `/`-separated, without empty, `.` or
     /// `..` segments ([`inside_ok`]).
     Inside(Oh, String),
+    /// A path inside a Nix store path (D-188), as [`Ref::Inside`].
+    InsideNix(NixPath, String),
 }
 
 /// Whether `sub` can be the path of a [`Ref::Inside`]: relative, `/`-separated, without empty,
@@ -175,14 +208,15 @@ impl From<NixPath> for Ref {
     }
 }
 
-/// In a recipe: `"oh_…"`, `"oh_…/<path>"` (D-181) or `"/nix/store/…"` (the store path is the
-/// identity, D-14).
+/// In a recipe: `"oh_…"`, `"oh_…/<path>"` (D-181), `"/nix/store/…"` (the store path is the
+/// identity, D-14) or `"/nix/store/…/<path>"` (D-188).
 impl Serialize for Ref {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Ref::Object(id) => id.serialize(s),
             Ref::Nix(p) => p.serialize(s),
             Ref::Inside(id, sub) => format!("{id}/{sub}").serialize(s),
+            Ref::InsideNix(p, sub) => format!("{p}/{sub}").serialize(s),
         }
     }
 }
@@ -191,16 +225,26 @@ impl<'de> Deserialize<'de> for Ref {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let s = String::deserialize(d)?;
-        if s.starts_with('/') {
-            NixPath::new(&s).map(Ref::Nix).map_err(D::Error::custom)
-        } else if let Some((id, sub)) = s.split_once('/') {
-            if !inside_ok(sub) {
-                return Err(D::Error::custom(format!(
+        let checked = |sub: &str| {
+            if inside_ok(sub) {
+                Ok(sub.to_owned())
+            } else {
+                Err(D::Error::custom(format!(
                     "{s:?}: a bad path inside the object"
-                )));
+                )))
             }
+        };
+        if s.starts_with('/') {
+            // `/nix/store/<hash>-<name>`, then the path inside it.
+            let end = s.match_indices('/').nth(3).map_or(s.len(), |(i, _)| i);
+            let p = NixPath::new(&s[..end]).map_err(D::Error::custom)?;
+            match s.get(end + 1..) {
+                None => Ok(Ref::Nix(p)),
+                Some(sub) => Ok(Ref::InsideNix(p, checked(sub)?)),
+            }
+        } else if let Some((id, sub)) = s.split_once('/') {
             let id = Oh::parse(id).map_err(D::Error::custom)?;
-            Ok(Ref::Inside(id, sub.to_owned()))
+            Ok(Ref::Inside(id, checked(sub)?))
         } else {
             Oh::parse(&s).map(Ref::Object).map_err(D::Error::custom)
         }
@@ -212,14 +256,14 @@ impl Ref {
     pub fn object(&self) -> Option<Oh> {
         match self {
             Ref::Object(oh) | Ref::Inside(oh, _) => Some(*oh),
-            Ref::Nix(_) => None,
+            Ref::Nix(_) | Ref::InsideNix(..) => None,
         }
     }
 
     /// The Nix store path it binds.
     pub fn nix(&self) -> Option<&NixPath> {
         match self {
-            Ref::Nix(p) => Some(p),
+            Ref::Nix(p) | Ref::InsideNix(p, _) => Some(p),
             Ref::Object(_) | Ref::Inside(..) => None,
         }
     }
@@ -236,6 +280,7 @@ impl Ref {
                 p
             }
             Ref::Nix(p) => p.as_str().into(),
+            Ref::InsideNix(p, sub) => format!("{p}/{sub}").into(),
         }
     }
 
@@ -247,6 +292,7 @@ impl Ref {
                 format!("/xin-{nonce}/o/{}/{sub}/bin", id.digest.sharded_path())
             }
             Ref::Nix(p) => format!("{p}/bin"),
+            Ref::InsideNix(p, sub) => format!("{p}/{sub}/bin"),
         }
     }
 
@@ -256,13 +302,14 @@ impl Ref {
             Ref::Object(id) => id.to_string(),
             Ref::Nix(p) => p.as_str().to_owned(),
             Ref::Inside(id, sub) => format!("{id}/{sub}"),
+            Ref::InsideNix(p, sub) => format!("{p}/{sub}"),
         }
     }
 
     fn describe(&self) -> Described {
         let kind = match self {
             Ref::Object(_) | Ref::Inside(..) => "xin",
-            Ref::Nix(_) => "nix",
+            Ref::Nix(_) | Ref::InsideNix(..) => "nix",
         };
         Described {
             kind,
@@ -671,6 +718,52 @@ pub(crate) struct Prepared {
     _etc: Stage,
 }
 
+/// The inputs that are paths inside an output which it doesn't have (D-181, D-188): the job would
+/// see a missing input. All of them, so that one run names them all.
+fn not_inside(store: &Store, job: &BuildJob) -> Result<Vec<NotInside>> {
+    let mut gone = Vec::new();
+    for (input, i) in &job.inputs {
+        for (nth, r) in i.refs().iter().enumerate() {
+            let (root, of, sub) = match r {
+                Ref::Inside(oh, sub) => (store.object_path(oh), oh.to_string(), sub),
+                Ref::InsideNix(p, sub) => (store.nix_mount_source(p).pass()?, p.to_string(), sub),
+                Ref::Object(_) | Ref::Nix(_) => continue,
+            };
+            if has_inside(&root, sub) {
+                continue;
+            }
+            gone.push(NotInside {
+                input: input.clone(),
+                nth,
+                place: match i {
+                    Input::One(_) => input.clone(),
+                    Input::List(_) => format!("{input}[{nth}]"),
+                    Input::Labelled(m) => {
+                        format!("{input}[{:?}]", m.keys().nth(nth).expect("as many labels"))
+                    }
+                },
+                of,
+                sub: sub.clone(),
+            });
+        }
+    }
+    Ok(gone)
+}
+
+/// Whether there is something at `root`/`sub`. Yes too if a directory on the way is a link that
+/// leads nowhere here: into a Nix path that may be there only in the sandbox (an archived one).
+fn has_inside(root: &Path, sub: &str) -> bool {
+    if fs::symlink_metadata(root.join(sub)).is_ok() {
+        return true;
+    }
+    let mut p = root.to_owned();
+    let dirs = sub.rsplit_once('/').map_or("", |(d, _)| d);
+    dirs.split('/').filter(|s| !s.is_empty()).any(|seg| {
+        p.push(seg);
+        p.is_symlink() && !p.exists()
+    })
+}
+
 pub(crate) fn prepare(
     store: &Store,
     job: &BuildJob,
@@ -695,28 +788,23 @@ pub(crate) fn prepare(
                     "{oh} is not available in this store"
                 ))));
             }
-            Ref::Inside(oh, sub) if store.available(&oh) => {
-                // D-181: the path must be there; a job would otherwise see a missing input.
-                let p = store.object_path(&oh).join(&sub);
-                if fs::symlink_metadata(&p).is_err() {
-                    return Err(Report::new(ExecError::Invalid(format!(
-                        "{oh} has nothing at {sub}"
-                    ))));
-                }
-                objects.push(oh)
-            }
+            Ref::Inside(oh, _) if store.available(&oh) => objects.push(oh),
             Ref::Inside(oh, _) => {
                 return Err(Report::new(ExecError::Invalid(format!(
                     "{oh} is not available in this store"
                 ))));
             }
-            Ref::Nix(p) if store.nix_available(&p) => nix_roots.push(p),
-            Ref::Nix(p) => {
+            Ref::Nix(p) | Ref::InsideNix(p, _) if store.nix_available(&p) => nix_roots.push(p),
+            Ref::Nix(p) | Ref::InsideNix(p, _) => {
                 return Err(Report::new(ExecError::Invalid(format!(
                     "Nix path {p} is not imported into this store (resolve its nix node first)"
                 ))));
             }
         }
+    }
+    let gone = not_inside(store, job)?;
+    if !gone.is_empty() {
+        return Err(Report::new(ExecError::NotInside(gone)));
     }
     let closure = store.closure(objects).pass()?;
     // Runtime Nix dependencies of xin objects come along too.
@@ -837,7 +925,7 @@ pub(crate) fn prepare(
             path.push(format!("{p}/bin"));
             (None, format!("{p}/bin/sh"))
         }
-        Ref::Inside(..) => {
+        Ref::Inside(..) | Ref::InsideNix(..) => {
             return Err(Report::new(ExecError::Invalid(format!(
                 "the base is {}: a base is a whole object",
                 job.base.describe_short()
@@ -2184,7 +2272,12 @@ mod tests {
                     "lab".to_string(),
                     Input::labelled([("s1".to_string(), oh(b"3"))]),
                 ),
-                ("tool".to_string(), Input::one(tool)),
+                ("tool".to_string(), Input::one(tool.clone())),
+                // D-188: a path inside a store path.
+                (
+                    "bin".to_string(),
+                    Input::one(Ref::InsideNix(tool, "bin/a b".into())),
+                ),
                 // D-181: a path inside an object.
                 (
                     "file".to_string(),

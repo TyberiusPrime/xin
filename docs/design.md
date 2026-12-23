@@ -5481,5 +5481,19 @@ a dict of nodes and a list of `.path()`s, but not `{s: n / "Log.final.out" for s
 - **One labelled input**, `{"s1": "aligned/s1:out/Log.final.out", …}` (a path inside an object,
   D-163), so all that a dict of nodes does holds: a mapping label → path, `{d:labels}`, `$in_d` in
   shell, and a path that isn't in the output is an error before the job runs. Nodes may be among them.
-- **Not of a Nix node:** its outputs take no path in an input. That is an error which says so.
+- ~~Not of a Nix node~~ (D-188).
 - A list of paths stays as it is (an input per element): its recipes hold.
+
+**D-188. An input may be a path inside a Nix node's store path; a path that isn't there names its job**
+(refines D-163, D-181, D-187; implemented: `Ref::InsideNix`, `not_inside` in
+`xin-sandbox/src/exec.rs`, `not_inside` in `xin-graph/src/eval/build.rs`; the tests
+`a_dict_with_paths_inside_a_nix_node`, `a_dict_of_paths_in_a_script`). `{tool / "bin/x"}` and a list of
+such worked, a dict (D-187) didn't: D-163 let an input be a path inside an object only.
+- **`"<job>:out/<path>"` of a Nix node:** `"/nix/store/<hash>-<name>/<path>"` in the recipe. The job
+  binds the whole store path with its closure, as before. Nix gets `(fetchTree {…}).outPath +
+  "/<path>"`. Not a base, as before. Recipes without it are unchanged.
+- **Paths that aren't there** are all reported at once, before the job runs, by input, label and job:
+  `logs["s1"]: align/s1 has nothing at Log.final.out (oh_…)`; the first ten. A path through a link
+  that leads nowhere on this host (into an archived Nix path) can't be judged, and isn't reported.
+- **GC and pruned clones** take `oh_…/<path>` in a recipe as naming its object; they skipped it since
+  D-163 (the job that made it nearly always kept the object).

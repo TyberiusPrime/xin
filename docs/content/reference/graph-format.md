@@ -120,7 +120,7 @@ A reference is a string:
 | `"align/s1:stats"` | output `stats` of node `align/s1` |
 | `"oh_<64 hex>"` | a literal xin object |
 | `"/nix/store/<hash>-<name>"` | a literal Nix store path (must already be imported) |
-| `"align/s1:out/a/b.txt"` | the path `a/b.txt` inside output `out` of `align/s1`: only as an input of a build or a Nix expression, and not of a Nix node. The job binds the whole object and sees that path (`$in_<name>`), Nix gets `"${tree}/a/b.txt"` (just the file, if it is all there is in the output) |
+| `"align/s1:out/a/b.txt"` | the path `a/b.txt` inside output `out` of `align/s1`: only as an input of a build or a Nix expression. `align/s1` may be a Nix node too. The job binds the whole object and sees that path (`$in_<name>`), Nix gets `"${tree}/a/b.txt"` (just the file, if it is all there is in the output) |
 
 ## Node kinds
 

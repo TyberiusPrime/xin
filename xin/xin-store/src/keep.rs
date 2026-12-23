@@ -146,10 +146,10 @@ pub(crate) struct Roots {
 
 impl Roots {
     /// The objects and Nix paths named in `v` (a recipe's base and inputs, a job's outputs);
-    /// a path inside a Nix store path names that store path.
+    /// a path inside an object (D-181) or a Nix store path names that object or store path.
     pub fn add(&mut self, v: &Value) {
         strings(v, &mut |s| {
-            if let Ok(id) = Oh::parse(s) {
+            if let Ok(id) = Oh::parse(s.split('/').next().unwrap_or(s)) {
                 self.objects.insert(id);
             } else if let Some(rest) = s.strip_prefix("/nix/store/") {
                 let base = rest.split('/').next().unwrap_or("");
@@ -699,18 +699,22 @@ mod tests {
     #[test]
     fn roots_are_the_objects_and_nix_paths_named() {
         let oh = Oh::new(Digest::of(b"x"));
+        let inside = Oh::new(Digest::of(b"y"));
         let nix = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-hello";
         let v = Value::object([
             ("base", Value::id(oh)),
             (
                 "inputs",
-                Value::Array(vec![Value::str(format!("{nix}/bin/hello"))]),
+                Value::Array(vec![
+                    Value::str(format!("{nix}/bin/hello")),
+                    Value::str(format!("{inside}/a.txt")),
+                ]),
             ),
             ("argv", Value::Array(vec![Value::str("/bin/sh")])),
         ]);
         let mut r = Roots::default();
         r.add(&v);
-        assert_eq!(r.objects, [oh].into());
+        assert_eq!(r.objects, [oh, inside].into());
         assert_eq!(r.nix, [NixPath::new(nix).unwrap()].into());
     }
 

@@ -232,15 +232,15 @@ fn is_local_ref(f: &str) -> bool {
         .any(|p| f.starts_with(p))
 }
 
-/// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
-/// An input of a Nix expression: a xin object, a Nix store path, or a path inside an object
-/// (D-181: a file an ingest holds under its name). In the lock key as
-/// [`Ref`](crate::Ref) is in a recipe: `"oh_…"`, `"oh_…/<path>"` or `"/nix/store/…"`.
+/// An input of a plain-expression `nix` node (D-84): a xin object, a Nix store path, or a path
+/// inside one (D-181: a file an ingest holds under its name; D-188). In the lock key as
+/// [`Ref`](crate::Ref) is in a recipe: `"oh_…"` or `"/nix/store/…"`, with `/<path>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprInput {
     Object(Oh),
     Nix(NixPath),
     Inside(Oh, String),
+    InsideNix(NixPath, String),
 }
 
 impl From<crate::Ref> for ExprInput {
@@ -249,6 +249,7 @@ impl From<crate::Ref> for ExprInput {
             crate::Ref::Object(oh) => ExprInput::Object(oh),
             crate::Ref::Nix(p) => ExprInput::Nix(p),
             crate::Ref::Inside(oh, sub) => ExprInput::Inside(oh, sub),
+            crate::Ref::InsideNix(p, sub) => ExprInput::InsideNix(p, sub),
         }
     }
 }
@@ -259,6 +260,7 @@ impl From<&ExprInput> for crate::Ref {
             ExprInput::Object(oh) => crate::Ref::Object(*oh),
             ExprInput::Nix(p) => crate::Ref::Nix(p.clone()),
             ExprInput::Inside(oh, sub) => crate::Ref::Inside(*oh, sub.clone()),
+            ExprInput::InsideNix(p, sub) => crate::Ref::InsideNix(p.clone(), sub.clone()),
         }
     }
 }
@@ -322,7 +324,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
                     store.object_nar_hash(oh).pass()?,
                 )
             }
-            ExprInput::Nix(p) => match store.nix_import(p).pass()? {
+            ExprInput::Nix(p) | ExprInput::InsideNix(p, _) => match store.nix_import(p).pass()? {
                 Some(rec) => (p.as_str().to_owned(), rec.nar_hash),
                 None => {
                     return Err(Report::new(failed(format!(
@@ -334,7 +336,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
         let tree = locked_tree(&path, &nar_hash);
         let value = match input {
             // A path inside it: a string with the tree's context, as `"${tree}/sub"`.
-            ExprInput::Inside(_, sub) => {
+            ExprInput::Inside(_, sub) | ExprInput::InsideNix(_, sub) => {
                 format!("({tree}).outPath + {}", nix_string(&format!("/{sub}")))
             }
             _ => tree,
@@ -348,7 +350,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
 fn input_objects(inputs: &BTreeMap<String, ExprInput>) -> impl Iterator<Item = Oh> + '_ {
     inputs.values().filter_map(|i| match i {
         ExprInput::Object(oh) | ExprInput::Inside(oh, _) => Some(*oh),
-        ExprInput::Nix(_) => None,
+        ExprInput::Nix(_) | ExprInput::InsideNix(..) => None,
     })
 }
 

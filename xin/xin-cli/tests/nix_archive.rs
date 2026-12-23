@@ -235,3 +235,102 @@ fn tool_path(_store: &Store, dir: &std::path::Path) -> NixPath {
     let start = lock[..i].rfind("\"/nix/store/").unwrap() + 1;
     NixPath::new(&lock[start..i + 5]).unwrap()
 }
+
+/// D-188: an input may be a path inside a Nix node's store path, among others in a dict, also
+/// once the path is a copy in the store; and one that isn't there is said before the job runs.
+#[test]
+fn a_dict_with_paths_inside_a_nix_node() {
+    let Some(bb) = nix_tests() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let flake = dir.join("flake");
+    fs::create_dir_all(&flake).unwrap();
+    fs::write(flake.join("flake.nix"), FLAKE.replace("@BB@", &bb)).unwrap();
+    fs::write(flake.join("note.txt"), "noted").unwrap();
+    fs::write(dir.join("a.txt"), "A\n").unwrap();
+    let st = Command::new("nix")
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "flake",
+            "lock",
+        ])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let program = |script: &str, path: &str| {
+        format!(
+            r#"import xin
+sh = xin.with_base(xin.ingest("base"))
+tool = xin.nix("tool", flake="./flake")
+d = {{"note": tool / "{path}", "a": xin.ingest("a.txt"), "whole": tool}}
+sh.build("use", script=t"{script}", export=True)
+"#
+        )
+    };
+    let cat = r#"set -- {d}; cat $1 $2 $3/note > f; echo {d:labels} $2 >> f"#;
+    fs::write(dir.join("xinfile.py"), program(cat, "note")).unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(dir.join("results/use/f")).unwrap();
+    assert!(
+        got.starts_with("A\ndownloaded, noted\ndownloaded, noted\na note whole /nix/store/")
+            && got.ends_with("-tool/note\n"),
+        "{got}"
+    );
+    let o = xin(dir, &["job", "show", "use", "--json"]);
+    assert!(
+        o.status.success() && text(&o).contains("-tool/note\""),
+        "{}",
+        text(&o)
+    );
+
+    let gone = "d[\"note\"]: tool has nothing at bin/nope (/nix/store/";
+    fs::write(dir.join("xinfile.py"), program(cat, "bin/nope")).unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(
+        !o.status.success() && text(&o).contains(gone),
+        "{}",
+        text(&o)
+    );
+
+    // On the copy, not the host's path.
+    let o = xin(dir, &["store", "nix", "archive"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["build"]);
+    assert!(
+        !o.status.success() && text(&o).contains(gone),
+        "{}",
+        text(&o)
+    );
+    fs::write(
+        dir.join("xinfile.py"),
+        program(&cat.replace("> f", "> g"), "note"),
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("results/use/g")).unwrap(), got);
+
+    // In a Nix expression.
+    let p = dir.join("expr");
+    fs::create_dir(&p).unwrap();
+    fs::write(
+        p.join("xin.json"),
+        r#"{"xin": 1, "nodes": {
+        "tool": {"kind": "nix", "drv": {"flake": "../flake"}},
+        "e": {"kind": "nix", "drv": {
+            "expr": "{ t, system }: builtins.toFile \"x\" (builtins.readFile t)",
+            "inputs": {"t": "tool:out/note"}}}
+    }, "exports": {"default": {"e": ["out"]}}}"#,
+    )
+    .unwrap();
+    let o = xin(&p, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(p.join("results/e")).unwrap(),
+        "downloaded, noted\n"
+    );
+}

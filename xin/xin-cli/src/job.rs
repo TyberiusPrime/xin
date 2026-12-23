@@ -628,6 +628,7 @@ impl Shown {
             Ref::Object(oh) => (oh.to_string(), store.object_path(oh)),
             Ref::Inside(oh, sub) => (oh.to_string(), store.object_path(oh).join(sub)),
             Ref::Nix(p) => (p.as_str().to_owned(), p.as_path().to_path_buf()),
+            Ref::InsideNix(p, sub) => (p.as_str().to_owned(), p.as_path().join(sub)),
         };
         Shown {
             r: r.clone(),
@@ -653,6 +654,7 @@ impl Shown {
                 Ref::Object(oh) => Value::id(*oh),
                 Ref::Inside(oh, sub) => Value::str(format!("{oh}/{sub}")),
                 Ref::Nix(p) => Value::str(p.as_str()),
+                Ref::InsideNix(p, sub) => Value::str(format!("{p}/{sub}")),
             },
         );
         m.insert("path".to_owned(), Value::str(abs_path(&self.path)));

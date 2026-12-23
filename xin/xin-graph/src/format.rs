@@ -2382,9 +2382,7 @@ fn check_refs(g: &Graph) -> Result<()> {
         };
         for (field, r) in refs {
             if let RefExpr::Node {
-                id: dep,
-                output,
-                sub,
+                id: dep, output, ..
             } = r
             {
                 let Some(target) = g.nodes.get(dep) else {
@@ -2402,14 +2400,6 @@ fn check_refs(g: &Graph) -> Result<()> {
                         format!(
                             "{dep:?} has no output {output:?} (it has: {})",
                             target.outputs().join(", ")
-                        ),
-                    );
-                }
-                if sub.is_some() && matches!(target, Node::Nix { .. } | Node::NixExpr { .. }) {
-                    return invalid(
-                        format!("{id}.drv.{field}"),
-                        format!(
-                            "{dep:?} is a Nix node: an input is its whole store path, not a path inside it"
                         ),
                     );
                 }
@@ -2732,8 +2722,8 @@ mod tests {
         "#);
     }
 
-    /// D-181: an input may be a path inside a node's output; nothing else may, and a Nix
-    /// node's output has none. An ingest's `name` is a file name.
+    /// D-181: an input may be a path inside a node's output, a Nix node's too (D-188); nothing
+    /// else may. An ingest's `name` is a file name.
     #[test]
     fn paths_inside_outputs() {
         let g = |nodes: &str| {
@@ -2744,7 +2734,7 @@ mod tests {
             )
         };
         let ok = parse(&g(
-            r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"f:out/t.py","l":["f:out/t.py"]}}}"#,
+            r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"f:out/t.py","l":["f:out/t.py"],"n":"n:out/bin"}}}"#,
         ))
         .unwrap();
         let Node::Build(a) = &ok.nodes["a"] else {
@@ -2773,10 +2763,6 @@ mod tests {
             (
                 r#""a":{"kind":"build","drv":{"base":"f:out/t.py","script":"x"}}"#,
                 "a.drv.base: bad reference",
-            ),
-            (
-                r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"n:out/bin"}}}"#,
-                "a.drv.inputs.i: \"n\" is a Nix node: an input is its whole store path",
             ),
             (
                 r#""a":{"kind":"ingest","drv":{"path":"a","name":"x/y"}}"#,
