@@ -45,12 +45,12 @@ pub(crate) enum SnapshotCmd {
         #[arg(long)]
         graph: bool,
     },
-    // D-170
+    // D-170, D-174
     /// The jobs that failed in a build, also while it is still running.
     ///
-    /// Default: the latest build (HEAD), finished or not. Each failed job with the ih of its
-    /// run, for `xin job log <ih> --stderr` and `xin job enter <ih>`; skipped and blocked jobs
-    /// are only counted.
+    /// Default: the latest build (HEAD), finished or not. Each failed job's FAILED block, as
+    /// the build printed it: its error, the end of its stderr, where its outputs are and the
+    /// commands to look further. Skipped and blocked jobs are only counted.
     #[command(visible_alias = "errors")]
     Failed {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
@@ -908,34 +908,50 @@ fn failed(store: &Store, snap: &Snap, json: bool) -> Res<()> {
             jobs.len()
         ),
     };
-    let header = format!(
-        "build {}{}: {how}",
-        snap8(snap),
-        markers(store, snap, store.head().pass()?)?.replacen("  ", " ", 1)
-    );
-    // On a terminal, notes go with the table; piped, the table alone is on stdout.
-    let note = |t: &str| match tty() {
-        true => println!("{t}"),
-        false => eprintln!("{t}"),
-    };
-    note(&header);
-    if bad.is_empty() {
-        return Ok(());
+    let marks = markers(store, snap, store.head().pass()?)?.replacen("  ", " ", 1);
+    let build = format!("build {}", snap8(snap));
+    // On a terminal, the header goes with the jobs; piped, the jobs alone are on stdout.
+    match tty() {
+        true => println!("{}{marks}: {how}", style::header(&build)),
+        false => eprintln!("{build}{marks}: {how}"),
     }
-    let rows: Vec<Vec<String>> = bad
-        .iter()
-        .map(|(id, e)| {
-            let m = obj(e);
-            let get = |k: &str| m.map_or("", |m| s(m, k));
-            let why = match get("state") {
-                "differs" => "gave other outputs than before".to_owned(),
-                _ => get("why").lines().next().unwrap_or("").to_owned(),
-            };
-            vec![id.clone(), short(get("ih")), why]
-        })
-        .collect();
-    table(&["job", "ih", "why"], &rows);
-    note("its log: xin job log <ih> --stderr; its sandbox: xin job enter <ih>");
+    // Each failed job as the build said it (D-174).
+    for (id, e) in &bad {
+        let m = obj(e);
+        let get = |k: &str| m.map_or("", |m| s(m, k));
+        let ih = Ih::parse(get("ih")).ok();
+        let opt = |k: &str| Some(get(k)).filter(|v| !v.is_empty());
+        let block = match get("state") {
+            "differs" => {
+                crate::format::status("DIFFERS", &format!("{id}: gave other outputs than before"))
+            }
+            _ => {
+                let wall = get("wall")
+                    .strip_suffix('s')
+                    .and_then(|w| w.parse::<f64>().ok())
+                    .map_or(
+                        std::time::Duration::ZERO,
+                        std::time::Duration::from_secs_f64,
+                    );
+                let stack = declared_stack(store, snap, id);
+                let trace = (!stack.is_empty()).then(|| {
+                    let stack: Vec<&str> = stack.iter().map(String::as_str).collect();
+                    xin_graph::format::trace_lines(&stack).join("\n")
+                });
+                crate::build::failed_block(
+                    store,
+                    id,
+                    get("why"),
+                    ih.as_ref(),
+                    opt("kept"),
+                    opt("record"),
+                    wall,
+                    trace,
+                )
+            }
+        };
+        println!("{}", style::status(&block));
+    }
     Ok(())
 }
 

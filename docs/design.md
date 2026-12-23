@@ -5297,3 +5297,15 @@ pushed their line out of the table.
   column. In a pipe there is no cap: one line a job, for `grep` and `awk`.
 - **The state column is as wide as the longest state** (`referenced` is 10), and a job without
   an IH (a leaf) leaves its IH cell blank when others have one, so outputs and Nix paths line up.
+
+**D-174. `xin snapshot failed` prints the build's `FAILED` blocks** (implemented: `failed_block`
+in `xin-cli/src/build.rs`, `failed` in `xin-cli/src/snapshot.rs`; refines D-170). D-170's table
+(job, ih, the first line of why) sent one to `xin job log` for every job to see what had gone
+wrong, while the build had already said it.
+- **Each failed job's block, as the build printed it**, from the same code: the error, how long
+  it ran, where it was declared (the snapshot's declarations), the end of its stderr, its
+  stdout, where its outputs are, and the commands (by ih, D-153). A snapshot entry has all of
+  it (`why`, `ih`, `record`, `kept`, `wall`). A job that `differs`: its `DIFFERS` line. Skipped
+  and blocked jobs are still only counted, in the header.
+- **The header** (`build <snap> [HEAD]: …`) goes with the blocks on a terminal, on stderr when
+  piped, as before. The tab-separated table is gone: `--json` is for scripts, unchanged.

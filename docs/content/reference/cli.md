@@ -838,8 +838,9 @@ Options:
 ```text
 The jobs that failed in a build, also while it is still running.
 
-Default: the latest build (HEAD), finished or not. Each failed job with the ih of its run, for `xin
-job log <ih> --stderr` and `xin job enter <ih>`; skipped and blocked jobs are only counted.
+Default: the latest build (HEAD), finished or not. Each failed job's FAILED block, as the build
+printed it: its error, the end of its stderr, where its outputs are and the commands to look
+further. Skipped and blocked jobs are only counted.
 
 Usage: xin snapshot failed [OPTIONS] [SNAPSHOT]
 

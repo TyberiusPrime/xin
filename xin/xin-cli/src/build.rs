@@ -1300,10 +1300,7 @@ impl Progress<'_> {
         })
     }
 
-    /// The `FAILED` block of a job: the error under the job id, how long it ran, where it was
-    /// declared, the end of its stderr, its stdout, then where to look further. `ih`: what ran
-    /// (without one nothing ran: a nix node, an input that failed to resolve, and the error is
-    /// all there is).
+    /// The `FAILED` block of a job ([`failed_block`]), where the current graph declared it.
     fn failed(
         &self,
         id: &str,
@@ -1313,65 +1310,12 @@ impl Progress<'_> {
         record: Option<&str>,
         wall: std::time::Duration,
     ) -> String {
-        let ran = ih.is_some();
-        // D-78: each command in double quotes. They name the run by its ih, not the job id
-        // (D-153): a job built for the program's reads before the program failed is in no
-        // snapshot, and the job id would find an older run.
-        let (q, head) = match ih {
-            Some(ih) => {
-                let at = format!("ih_{}", short(ih));
-                (at.clone(), format!("{id} ({at})"))
-            }
-            None => (xin_graph::shell_word(id), id.to_owned()),
-        };
-        let mut b = Block::new("FAILED", &head);
-        b.indented(why.trim_end());
-        if ran {
-            b.field("time-till-failure", &crate::format::duration(wall));
-        }
         let trace = self
             .current
             .borrow()
             .declared_stack(id)
             .map(|s| xin_graph::format::trace_lines(&s).join("\n"));
-        b.optional_field("trace", trace);
-        let tail = |which| record.and_then(|r| log::log_tail(self.store, r, which, STDERR_TAIL));
-        // The end of its stderr, which usually says what went wrong.
-        match tail("stderr") {
-            Some(t) if t.total == 0 => b.field("stderr", "(empty)"),
-            Some(t) if t.lines.len() < t.total => {
-                b.field(
-                    "stderr",
-                    &format!(
-                        "last {} of {} lines; all: \"xin job log {q} --stderr\"",
-                        t.lines.len(),
-                        t.total
-                    ),
-                );
-                b.quoted(&t.lines);
-            }
-            Some(t) => {
-                b.field("stderr", &format!("all {} line(s)", t.total));
-                b.quoted(&t.lines);
-            }
-            None if ran => b.field("logs", &format!("\"xin job log {q}\"")),
-            None => {}
-        }
-        match tail("stdout") {
-            Some(t) if t.total == 0 => b.field("stdout", "(empty)"),
-            Some(t) => b.field(
-                "stdout",
-                &format!("{} line(s): \"xin job log {q} --stdout\"", t.total),
-            ),
-            None => {}
-        }
-        // D-79: where its outputs are.
-        b.optional_field("outputs", kept.map(|rel| job::kept_dir(self.store, rel)));
-        if ran {
-            b.field("script", &format!("\"xin job show {q}\""));
-        }
-        b.optional_field("inspect", kept.map(|_| format!("\"xin job enter {q}\"")));
-        b.finish() + "\n"
+        failed_block(self.store, id, why, ih, kept, record, wall, trace)
     }
 
     /// ` (<where>)`: where the graph program declared a job, outermost call first.
@@ -1382,6 +1326,77 @@ impl Progress<'_> {
             .map(|d| format!(" ({d})"))
             .unwrap_or_default()
     }
+}
+
+/// The `FAILED` block of a job, as a build prints it and `xin snapshot failed` (D-174): the
+/// error under the job id, how long it ran, where it was declared (`trace`, its lines), the end
+/// of its stderr, its stdout, then where to look further. `ih`: what ran (without one nothing
+/// ran: a nix node, an input that failed to resolve, and the error is all there is).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn failed_block(
+    store: &Store,
+    id: &str,
+    why: &str,
+    ih: Option<&Ih>,
+    kept: Option<&str>,
+    record: Option<&str>,
+    wall: std::time::Duration,
+    trace: Option<String>,
+) -> String {
+    let ran = ih.is_some();
+    // D-78: each command in double quotes. They name the run by its ih, not the job id
+    // (D-153): a job built for the program's reads before the program failed is in no
+    // snapshot, and the job id would find an older run.
+    let (q, head) = match ih {
+        Some(ih) => {
+            let at = format!("ih_{}", short(ih));
+            (at.clone(), format!("{id} ({at})"))
+        }
+        None => (xin_graph::shell_word(id), id.to_owned()),
+    };
+    let mut b = Block::new("FAILED", &head);
+    b.indented(why.trim_end());
+    if ran {
+        b.field("time-till-failure", &crate::format::duration(wall));
+    }
+    b.optional_field("trace", trace);
+    let tail = |which| record.and_then(|r| log::log_tail(store, r, which, STDERR_TAIL));
+    // The end of its stderr, which usually says what went wrong.
+    match tail("stderr") {
+        Some(t) if t.total == 0 => b.field("stderr", "(empty)"),
+        Some(t) if t.lines.len() < t.total => {
+            b.field(
+                "stderr",
+                &format!(
+                    "last {} of {} lines; all: \"xin job log {q} --stderr\"",
+                    t.lines.len(),
+                    t.total
+                ),
+            );
+            b.quoted(&t.lines);
+        }
+        Some(t) => {
+            b.field("stderr", &format!("all {} line(s)", t.total));
+            b.quoted(&t.lines);
+        }
+        None if ran => b.field("logs", &format!("\"xin job log {q}\"")),
+        None => {}
+    }
+    match tail("stdout") {
+        Some(t) if t.total == 0 => b.field("stdout", "(empty)"),
+        Some(t) => b.field(
+            "stdout",
+            &format!("{} line(s): \"xin job log {q} --stdout\"", t.total),
+        ),
+        None => {}
+    }
+    // D-79: where its outputs are.
+    b.optional_field("outputs", kept.map(|rel| job::kept_dir(store, rel)));
+    if ran {
+        b.field("script", &format!("\"xin job show {q}\""));
+    }
+    b.optional_field("inspect", kept.map(|_| format!("\"xin job enter {q}\"")));
+    b.finish() + "\n"
 }
 
 /// `; snapshot <id>`, or nothing for a build for reads.

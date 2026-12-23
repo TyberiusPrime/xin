@@ -425,15 +425,22 @@ fn the_failed_jobs_of_a_build_finished_or_running() {
         ],
     );
     assert!(!xin(dir, &["build"]).status.success());
-    // Piped: the table on stdout (tab-separated), the notes on stderr.
+    // Piped: each failed job's FAILED block on stdout, as the build printed it (D-174); the
+    // header on stderr.
     let o = xin(dir, &["snapshot", "failed"]);
     assert!(o.status.success(), "{}", text(&o));
     let out = String::from_utf8_lossy(&o.stdout).to_string();
-    let rows: Vec<&str> = out.lines().skip(1).collect();
+    let heads: Vec<&str> = out.lines().filter(|l| l.starts_with("FAILED")).collect();
     assert!(
-        rows.len() == 1 && rows[0].starts_with("bad\tih_"),
+        heads.len() == 1 && heads[0].starts_with("FAILED    bad (ih_"),
         "{}",
         text(&o)
+    );
+    assert!(
+        out.contains("          exit code 3\n")
+            && out.contains("          │ oops\n")
+            && out.contains("          script: \"xin job show ih_"),
+        "{out}"
     );
     let err = String::from_utf8_lossy(&o.stderr).to_string();
     assert!(
@@ -441,7 +448,10 @@ fn the_failed_jobs_of_a_build_finished_or_running() {
         "{err}"
     );
     // Its ih finds the run.
-    let ih = rows[0].split('\t').nth(1).unwrap();
+    let ih = heads[0]
+        .split(['(', ')'])
+        .nth(1)
+        .expect("FAILED <job> (<ih>)");
     let o = xin(dir, &["job", "log", ih, "--stderr"]);
     assert_eq!(String::from_utf8_lossy(&o.stdout), "oops\n", "{}", text(&o));
     let o = xin(dir, &["snapshot", "errors", "HEAD", "--json"]);
@@ -473,7 +483,7 @@ fn the_failed_jobs_of_a_build_finished_or_running() {
     let seen = loop {
         let o = xin(dir, &["snapshot", "failed"]);
         let t = text(&o);
-        if t.contains("worse\tih_") {
+        if t.contains("FAILED    worse (ih_") {
             break t;
         }
         assert!(start.elapsed() < Duration::from_secs(20), "{t}");
