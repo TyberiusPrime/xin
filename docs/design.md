@@ -5218,3 +5218,28 @@ Ctrl-C, which cancels what runs: "build what I have, then stop watching" had no 
   build`: 0, 1 when nodes failed, 130 when stopped by `x`. `q` again: `--- q off: watching for
   changes after this version`.
 - In `xin build` and `xin check`, `q` is a key that does nothing: they end after the graph anyway.
+
+**D-170. `xin snapshot failed`: the failed jobs of a build, also while it runs** (implemented:
+`failed` in `xin-cli/src/snapshot.rs`, `Journal` in `xin-store/src/history.rs`, `Progress::settled`
+in `xin-cli/src/build.rs`; the tests `the_failed_jobs_of_a_build_finished_or_running`,
+`a_journal_until_the_result`; refines D-53, D-153). A large graph's failures scroll out of the
+terminal, and a snapshot's jobs were only known once its result was written (at the end of the
+version): what had failed in a build still running could not be asked for at all.
+- **A journal per running snapshot:** `s/<sh>/<hex>.journal`. The build appends each job's
+  entry (as the result will have it, `job_entry`) the moment it settles: `{"job":…,"entry":…}`,
+  one line of canonical JSON each, one `write` with `O_APPEND`, so a reader takes a file still
+  being written; the last line for a job wins, a line cut short (xin killed mid-write) is
+  skipped. It is a log, not a record, so not pretty JSON (an exception to D-40, as JSON lines
+  must be). It is removed once the result is written (`put_snapshot_result`) and by `--prune`;
+  a killed build leaves it, so its failures stay findable. Appending costs O(1) per job; a
+  file rewritten (throttled) would cost O(n) per write and lag.
+- **`xin snapshot failed [SNAPSHOT]`** (alias `errors`; default `HEAD`, which a build advances
+  when it starts, so it is the running build): the result's jobs, else the journal's. Lists the
+  jobs in state `failed` or `differs` with the short ih of their run (`xin job log <ih>
+  --stderr`, `xin job enter <ih>`, D-153) and the first line of why; skipped and blocked jobs
+  are only counted. A header says finished or "no result yet (still running, or xin was
+  killed)" and how many nodes settled so far. Piped, the table alone is on stdout. `--json`:
+  `snapshot`, `finished`, `settled`, `skipped`, `blocked` and `failed` (job id → its entry).
+- **Not:** telling "running" from "killed" (that needs a liveness check of the build's
+  process), jobs built for the graph program's reads (they settle in a build of their own, with
+  no snapshot, D-153), and the journal in `xin snapshot show` (it shows results only).

@@ -58,7 +58,7 @@ pub use gc::{
     GcLock, GcOptions, GcReport, Keep, Policy, Retention, RootStatus, Snapshots, SweepReport,
 };
 pub use hash::{Blob, Digest, HashKind, Id, IdError, Ih, Lock, Log, Oh, Snap, TypedId};
-pub use history::{HistoryEntry, Worktree};
+pub use history::{HistoryEntry, Journal, Worktree};
 pub use history_prune::{PruneMarker, PruneOptions, PruneReport};
 pub use ingest::Ingested;
 pub use keep::PinsUsed;

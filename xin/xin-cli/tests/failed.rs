@@ -6,7 +6,10 @@
 
 mod common;
 
-use common::{project, text, xin};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{XIN, project, text, xin};
 
 #[test]
 fn a_failed_job_shows_the_end_of_its_stderr() {
@@ -401,5 +404,93 @@ fn a_running_build_is_named_when_an_older_entry_is_shown() {
             && text(&fresh).contains(" has it but no result yet (still running, or killed)"),
         "{}",
         text(&fresh)
+    );
+}
+
+/// `xin snapshot failed` (D-170): the failed jobs of a finished build, and of one still running
+/// (from its journal).
+#[test]
+fn the_failed_jobs_of_a_build_finished_or_running() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("ok", "r1", "cat $in_r > f"),
+            ("bad", "r1", "echo oops >&2; exit 3"),
+            ("after", "bad", "cat $in_r > f"),
+        ],
+    );
+    assert!(!xin(dir, &["build"]).status.success());
+    // Piped: the table on stdout (tab-separated), the notes on stderr.
+    let o = xin(dir, &["snapshot", "failed"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let rows: Vec<&str> = out.lines().skip(1).collect();
+    assert!(
+        rows.len() == 1 && rows[0].starts_with("bad\tih_"),
+        "{}",
+        text(&o)
+    );
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(
+        err.contains("[HEAD]: finished, 1 of ") && err.contains("(1 skipped)"),
+        "{err}"
+    );
+    // Its ih finds the run.
+    let ih = rows[0].split('\t').nth(1).unwrap();
+    let o = xin(dir, &["job", "log", ih, "--stderr"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "oops\n", "{}", text(&o));
+    let o = xin(dir, &["snapshot", "errors", "HEAD", "--json"]);
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        out.contains("\"finished\": true")
+            && out.contains("\"bad\": {")
+            && !out.contains("\"after\": {"),
+        "{out}"
+    );
+
+    // A build still running: what failed so far, from its journal.
+    project(
+        dir,
+        &[
+            ("slow", "r1", "sleep 30; cat $in_r > f"),
+            ("worse", "r2", "echo oops >&2; exit 4"),
+        ],
+    );
+    let mut child = Command::new(XIN)
+        .args(["--no-status", "build"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let seen = loop {
+        let o = xin(dir, &["snapshot", "failed"]);
+        let t = text(&o);
+        if t.contains("worse\tih_") {
+            break t;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{t}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        seen.contains("no result yet (still running, or xin was killed): 1 failed of the "),
+        "{seen}"
+    );
+    assert!(child.try_wait().unwrap().is_none(), "the build ended early");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Killed: the journal still says what it did.
+    let o = xin(dir, &["snapshot", "failed", "--json"]);
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        out.contains("\"finished\": false") && out.contains("\"worse\": {"),
+        "{out}"
     );
 }

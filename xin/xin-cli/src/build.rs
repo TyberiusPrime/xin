@@ -400,6 +400,7 @@ impl<'a> Rounds<'a> {
             failed_nodes: Cell::new(0),
             drained: Cell::new(false),
             live: RefCell::new(None),
+            journal: RefCell::new(None),
             current: RefCell::new(first.graph.clone()),
             before: RefCell::new(snapshot::Before::new(store)),
             rounds: None,
@@ -711,6 +712,7 @@ fn run(
         failed_nodes: Cell::new(0),
         drained: Cell::new(false),
         live: RefCell::new(None),
+        journal: RefCell::new(None),
         current: RefCell::new(first.graph.clone()),
         before: RefCell::new(snapshot::Before::new(&store)),
         rounds: Some(&rounds),
@@ -768,6 +770,9 @@ struct Progress<'a> {
     drained: Cell<bool>,
     /// The view of the version being evaluated, assembled as its jobs settle (D-60).
     live: RefCell<Option<Live>>,
+    /// The journal of the version being evaluated (D-170): what `xin snapshot failed` reads
+    /// while it runs.
+    journal: RefCell<Option<xin_store::Journal>>,
     /// The graph of the version being evaluated: where it declared its nodes, for FAILED lines.
     current: RefCell<Arc<Graph>>,
     /// What each job gave before, to say when a job that ran gave the same outputs again.
@@ -786,6 +791,11 @@ impl Progress<'_> {
             return;
         };
         self.status.settled(id, st);
+        if let Some(j) = self.journal.borrow_mut().as_mut()
+            && let Err(e) = j.record(id, &xin_graph::snapshot::job_entry(st))
+        {
+            eprintln!("xin: {id}: can't write to the snapshot's journal: {e}");
+        }
         if !(self.how.quiet && unremarkable(st)) {
             println!("{}", style::status(&line));
         }
@@ -802,6 +812,12 @@ impl Progress<'_> {
         self.status.version_started();
         self.current.replace(version.graph.clone());
         self.before.borrow_mut().refresh();
+        *self.journal.borrow_mut() = version.snapshot.and_then(|snap| {
+            self.store
+                .snapshot_journal(&snap)
+                .inspect_err(|e| eprintln!("xin: can't start the snapshot's journal: {e}"))
+                .ok()
+        });
         let mut live = self.live.borrow_mut();
         *live = None;
         let t = match version.graph.target(self.targets) {
@@ -821,6 +837,7 @@ impl Progress<'_> {
     /// has none), summarize.
     fn done(&self, version: &Version, eval: Evaluation) -> Result<(), Report<EvalError>> {
         let snap = version.snapshot;
+        self.journal.borrow_mut().take();
         let lock_after = fs::read(self.root.join(LOCK)).ok();
         let store = self.store;
         self.drained.set(eval.drained);

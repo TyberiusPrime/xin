@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use fs_err as fs;
+use fs_err::os::unix::fs::OpenOptionsExt;
 
 use crate::canon::Value;
 use crate::hash::{Digest, Oh, Snap};
@@ -56,6 +57,23 @@ pub struct Worktree {
     pub root: Option<PathBuf>,
 }
 
+/// The journal of a snapshot being built (D-170): one line per job as it settles, `{"job":
+/// <id>, "entry": <its entry, as in the result>}` in canonical JSON (a line each, so a write
+/// appends a whole line and a reader can take a file still being written).
+pub struct Journal {
+    file: fs::File,
+}
+
+impl Journal {
+    /// `job` settled: its entry, as the snapshot's result will have it.
+    pub fn record(&mut self, job: &str, entry: &Value) -> Result<()> {
+        let mut line = Value::object([("job", Value::str(job)), ("entry", entry.clone())]).encode();
+        line.push(b'\n');
+        // One write per line: with O_APPEND it lands whole.
+        io::Write::write_all(&mut self.file, &line).pass()
+    }
+}
+
 /// One entry of the history: when, and which snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -98,9 +116,68 @@ impl Store {
     }
 
     /// Record what happened to a snapshot's jobs (D-53), once: `jobs` and `config_after`.
+    /// Its journal (D-170) has served its purpose then: it is removed.
     pub fn put_snapshot_result(&self, snap: &Snap, result: &Value) -> Result<()> {
-        self.put_immutable(&self.result_path(snap), &result.pretty())
-            .map(drop)
+        self.put_immutable(&self.result_path(snap), &result.pretty())?;
+        match fs::remove_file(self.journal_path(snap)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(passed(e)),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn journal_path(&self, snap: &Snap) -> PathBuf {
+        self.root()
+            .join("s")
+            .join(format!("{}.journal", snap.digest.sharded_path()))
+    }
+
+    /// Start the journal of a snapshot being built (D-170): each job's entry as it settles,
+    /// so what a build has done so far can be read while it runs (or after it was killed).
+    pub fn snapshot_journal(&self, snap: &Snap) -> Result<Journal> {
+        self.lease()?;
+        let path = self.journal_path(snap);
+        self.ensure_dirs(path.parent().expect("journal path"))?;
+        // Kept open: the file is created read-only, as the store's other records are.
+        let file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(self.header().read.file_mode())
+            .open(&path)
+            .pass()?;
+        Ok(Journal { file })
+    }
+
+    /// What a snapshot's journal (D-170) says so far: job id → its entry, the last one written
+    /// for each. `None`: it has none (its result is written, or it never had one).
+    pub fn snapshot_journal_entries(&self, snap: &Snap) -> Result<Option<Vec<(String, Value)>>> {
+        let bytes = match fs::read(self.journal_path(snap)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(passed(e)),
+        };
+        let mut order = Vec::new();
+        let mut entries: std::collections::BTreeMap<String, Value> = Default::default();
+        // A line cut short (xin was killed while writing it) is left out.
+        for line in bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let Ok(Value::Object(mut m)) = Value::decode_lenient(line) else {
+                continue;
+            };
+            let (Some(Value::Str(id)), Some(entry)) = (m.remove("job"), m.remove("entry")) else {
+                continue;
+            };
+            if entries.insert(id.clone(), entry).is_none() {
+                order.push(id);
+            }
+        }
+        Ok(Some(
+            order
+                .into_iter()
+                .map(|id| {
+                    let e = entries.remove(&id).expect("recorded");
+                    (id, e)
+                })
+                .collect(),
+        ))
     }
 
     /// What happened to a snapshot's jobs; `None` while it runs or if it was interrupted.
@@ -435,5 +512,44 @@ mod tests {
         assert_eq!(super::utc(0), "1970-01-01 00:00:00");
         assert_eq!(super::utc(315_532_800_000), "1980-01-01 00:00:00");
         assert_eq!(super::utc(1_796_396_803_000), "2026-12-04 15:06:43");
+    }
+
+    /// D-170: the journal gives the last entry per job, skips a line cut short, and goes
+    /// when the result is written.
+    #[test]
+    fn a_journal_until_the_result() {
+        use crate::{Store, Value};
+        use fs_err as fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let snap = store
+            .put_snapshot(&Value::object([("v", Value::Int(2))]))
+            .unwrap();
+        assert_eq!(store.snapshot_journal_entries(&snap).unwrap(), None);
+        let entry = |st: &str| Value::object([("state", Value::str(st))]);
+        let mut j = store.snapshot_journal(&snap).unwrap();
+        j.record("a", &entry("failed")).unwrap();
+        j.record("b", &entry("built")).unwrap();
+        j.record("a", &entry("built")).unwrap();
+        drop(j);
+        let path = store.journal_path(&snap);
+        // Written by hand: the journal is read-only once its writer is gone.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"{\"job\": \"c\", \"en");
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let got = store.snapshot_journal_entries(&snap).unwrap().unwrap();
+        assert_eq!(
+            got,
+            vec![
+                ("a".to_owned(), entry("built")),
+                ("b".to_owned(), entry("built"))
+            ]
+        );
+        store
+            .put_snapshot_result(&snap, &Value::object([("jobs", Value::object::<&str>([]))]))
+            .unwrap();
+        assert!(!path.exists());
+        assert_eq!(store.snapshot_journal_entries(&snap).unwrap(), None);
     }
 }

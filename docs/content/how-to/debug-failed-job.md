@@ -38,6 +38,23 @@ snapshot has that run either. Its line names the ih:
 built     assembly (ih_c40a5fa76788)  0aff19355bd3  0.4s
 ```
 
+## List what failed
+
+A large graph's `FAILED` blocks scroll out of the terminal. `xin snapshot failed` lists the
+failed jobs of the latest build, each with the ih of its run, also while that build is still
+running (in `xin watch` too: the version being built):
+
+```text
+$ xin snapshot failed
+build 05abcfc1 [HEAD]: no result yet (still running, or xin was killed): 1 failed of the 212 node(s) settled so far (3 skipped)
+job     ih               why
+report  ih_2fc9a945c41e  exit code 1
+its log: xin job log <ih> --stderr; its sandbox: xin job enter <ih>
+```
+
+An older build: `xin snapshot failed HEAD~1` (or a bookmark, or a snapshot hash). `--json`
+prints each failed job's entry as the snapshot records it, for scripts and agents.
+
 ## Read the log
 
 ```console

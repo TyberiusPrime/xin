@@ -340,6 +340,7 @@ impl Store {
             let base = self.root().join("s").join(snap.digest.sharded_path());
             remove_file(&base.with_extension("json"))?;
             remove_file(&base.with_extension("result.json"))?;
+            remove_file(&self.journal_path(snap))?;
         }
         for (rel, _) in &drop_records {
             remove_file(&self.root().join(rel))?;

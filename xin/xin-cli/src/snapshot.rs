@@ -1,4 +1,4 @@
-//! `xin snapshot list|show|diff|link|clone|bookmark` and `xin job history` (§4.7, D-38, D-55, D-72).
+//! `xin snapshot list|show|failed|diff|link|clone|bookmark` and `xin job history` (§4.7, D-38, D-55, D-72).
 
 use crate::err;
 use crate::error::{Context, Wrap};
@@ -43,6 +43,21 @@ pub(crate) enum SnapshotCmd {
         /// Print the graph.
         #[arg(long)]
         graph: bool,
+    },
+    // D-170
+    /// The jobs that failed in a build, also while it is still running.
+    ///
+    /// Default: the latest build (HEAD), finished or not. Each failed job with the ih of its
+    /// run, for `xin job log <ih> --stderr` and `xin job enter <ih>`; skipped and blocked jobs
+    /// are only counted.
+    #[command(visible_alias = "errors")]
+    Failed {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), default_value = "HEAD")]
+        snapshot: String,
+        /// Print JSON: the failed jobs' entries, as the snapshot records them.
+        #[arg(long)]
+        json: bool,
     },
     // D-68
     /// Make a new working directory from a snapshot, to rebuild or branch off from it.
@@ -116,6 +131,10 @@ pub(crate) fn run(cx: &Ctx, cmd: SnapshotCmd) -> Res<ExitCode> {
             } else {
                 show(&s, &snap)?;
             }
+        }
+        SnapshotCmd::Failed { snapshot, json } => {
+            let snap = resolve_snap(&s, &snapshot)?;
+            failed(&s, &snap, json)?;
         }
         SnapshotCmd::Clone { snapshot, dir } => {
             let snap = resolve_snap(&s, &snapshot)?;
@@ -790,6 +809,105 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
 }
 
 /// `xin snapshot show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
+/// The states `xin snapshot failed` lists (D-170): a job that ran and failed, or whose
+/// result broke a rule (an ephemeral job that gave other outputs).
+const FAILED: [&str; 2] = ["failed", "differs"];
+
+/// `xin snapshot failed` (D-170): the failed jobs of `snap`, from its result, or from its
+/// journal while it has none.
+fn failed(store: &Store, snap: &Snap, json: bool) -> Res<()> {
+    let (finished, jobs): (bool, Vec<(String, Value)>) = match store.snapshot_result(snap).pass()? {
+        Some(r) => {
+            let jobs = obj(&r)
+                .and_then(|m| m.get("jobs"))
+                .and_then(obj)
+                .map(|j| j.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            (true, jobs)
+        }
+        None => (
+            false,
+            store
+                .snapshot_journal_entries(snap)
+                .pass()?
+                .unwrap_or_default(),
+        ),
+    };
+    let state = |e: &Value| obj(e).map_or("", |m| s(m, "state")).to_owned();
+    let count = |st: &str| jobs.iter().filter(|(_, e)| state(e) == st).count();
+    let (skipped, blocked) = (count("skipped"), count("blocked"));
+    let bad: Vec<&(String, Value)> = jobs
+        .iter()
+        .filter(|(_, e)| FAILED.contains(&state(e).as_str()))
+        .collect();
+    if json {
+        let v = Value::object([
+            ("snapshot", Value::id(*snap)),
+            ("finished", Value::Bool(finished)),
+            ("settled", Value::Int(jobs.len() as i64)),
+            ("skipped", Value::Int(skipped as i64)),
+            ("blocked", Value::Int(blocked as i64)),
+            (
+                "failed",
+                Value::object(bad.iter().map(|(id, e)| (id.clone(), e.clone()))),
+            ),
+        ]);
+        std::io::Write::write_all(&mut std::io::stdout().lock(), &v.pretty()).pass()?;
+        return Ok(());
+    }
+    let mut also: Vec<String> = Vec::new();
+    for (n, what) in [(skipped, "skipped"), (blocked, "blocked")] {
+        if n > 0 {
+            also.push(format!("{n} {what}"));
+        }
+    }
+    let also = match also.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", also.join(", ")),
+    };
+    let how = match finished {
+        true => format!(
+            "finished, {} of {} node(s) failed{also}",
+            bad.len(),
+            jobs.len()
+        ),
+        false => format!(
+            "no result yet (still running, or xin was killed): {} failed of the {} node(s) settled so far{also}",
+            bad.len(),
+            jobs.len()
+        ),
+    };
+    let header = format!(
+        "build {}{}: {how}",
+        snap8(snap),
+        markers(store, snap, store.head().pass()?)?.replacen("  ", " ", 1)
+    );
+    // On a terminal, notes go with the table; piped, the table alone is on stdout.
+    let note = |t: &str| match tty() {
+        true => println!("{t}"),
+        false => eprintln!("{t}"),
+    };
+    note(&header);
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = bad
+        .iter()
+        .map(|(id, e)| {
+            let m = obj(e);
+            let get = |k: &str| m.map_or("", |m| s(m, k));
+            let why = match get("state") {
+                "differs" => "gave other outputs than before".to_owned(),
+                _ => get("why").lines().next().unwrap_or("").to_owned(),
+            };
+            vec![id.clone(), short(get("ih")), why]
+        })
+        .collect();
+    table(&["job", "ih", "why"], &rows);
+    note("its log: xin job log <ih> --stderr; its sandbox: xin job enter <ih>");
+    Ok(())
+}
+
 pub fn show_file(store: &Store, snap: &Snap, source: Option<&str>) -> Res<()> {
     let m = store.snapshot(snap).pass()?;
     let m = obj(&m).context("bad snapshot record")?;

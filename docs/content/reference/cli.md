@@ -26,6 +26,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
 - [`xin snapshot`](#xin-snapshot)
   - [`xin snapshot list`](#xin-snapshot-list)
   - [`xin snapshot show`](#xin-snapshot-show)
+  - [`xin snapshot failed`](#xin-snapshot-failed)
   - [`xin snapshot clone`](#xin-snapshot-clone)
   - [`xin snapshot link`](#xin-snapshot-link)
   - [`xin snapshot diff`](#xin-snapshot-diff)
@@ -745,6 +746,7 @@ Usage: xin snapshot [OPTIONS] <COMMAND>
 Commands:
   list      The dated history of builds (snapshots), newest last
   show      Show a snapshot: its jobs, their states and outputs, and the files it keeps
+  failed    The jobs that failed in a build, also while it is still running [alias: errors]
   clone     Make a new working directory from a snapshot, to rebuild or branch off from it
   link      Link a snapshot's results into a directory, laid out like that build's view
   diff      Compare two snapshots by job id
@@ -823,6 +825,43 @@ Options:
 
       --graph
           Print the graph
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin snapshot failed {#xin-snapshot-failed}
+
+```text
+The jobs that failed in a build, also while it is still running.
+
+Default: the latest build (HEAD), finished or not. Each failed job with the ih of its run, for `xin
+job log <ih> --stderr` and `xin job enter <ih>`; skipped and blocked jobs are only counted.
+
+Usage: xin snapshot failed [OPTIONS] [SNAPSHOT]
+
+Arguments:
+  [SNAPSHOT]
+          `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix
+          
+          [default: HEAD]
+
+Options:
+      --json
+          Print JSON: the failed jobs' entries, as the snapshot records them
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

@@ -41,6 +41,7 @@ design doc or the code, those win.
 │
 ├── s/<sh>/<hex>.json                     snapshots: one per `xin build` / watched version (D-38, D-53)
 ├── s/<sh>/<hex>.result.json              what happened to a snapshot's jobs (pretty JSON)
+├── s/<sh>/<hex>.journal                  a snapshot's jobs as they settle, until its result (D-170)
 ├── refs/HEAD                            the latest snapshot
 ├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
 ├── refs/history/<ms>-pruned-<rand>.json where `xin store gc --prune` removed entries (D-105)
@@ -252,6 +253,10 @@ its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what 
          "tools/jq":{"state":"resolved","nix_path":"/nix/store/…"}}}
 ```
 A snapshot without a result was killed (or is still running). Readers see both merged.
+While it runs, the build appends each job's entry as it settles to its **journal**
+`s/<sh>/<hex>.journal`: one line per job, `{"entry":{…},"job":"…"}` in canonical JSON, the entry
+as the result will have it (the last line for a job wins; a line cut short is skipped). It is
+removed once the result is written; a killed build leaves it. `xin snapshot failed` reads it.
 Bookmarks are files like HEAD. Read them with `xin snapshot list|show|diff|bookmark` and
 `xin job history <job>`; `xin job log <job id>` uses them to find failed jobs.
 
