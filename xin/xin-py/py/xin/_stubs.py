@@ -61,6 +61,17 @@ def _attr_docs(cls: type) -> dict[str, str]:
     return out
 
 
+def job_options(fields: type) -> str:
+    """The options a `**fields: Unpack[…]` stands for, as a list for the docstring: a hover then
+    says what each does. From the groups they are declared in (`_core.RecipeFields`, …)."""
+    out: list[str] = []
+    for group in fields.__orig_bases__:  # type: ignore[attr-defined]
+        out.append(f"\n**{inspect.getdoc(group)}**\n")
+        for name, d in _attr_docs(group).items():
+            out.append(f"- `{name}`: " + d.replace("\n", "\n  "))
+    return "\n".join(out)
+
+
 def _default(v: object) -> str:
     if v is None or isinstance(v, (bool, int, str)):
         return repr(v)
@@ -104,7 +115,12 @@ def _function(fn: Callable[..., Any], name: str, indent: str = "", method: bool 
     if len(head) > 100:  # one parameter per line
         inner = "".join(f"{indent}    {p},\n" for p in params)
         head = f"{indent}{kw} {name}(\n{inner}{indent}){ret}:"
-    doc = _doc(fn, indent + "    ")
+    text = inspect.getdoc(fn) or ""
+    for p in inspect.signature(fn, annotation_format=Format.STRING).parameters.values():
+        if p.kind is p.VAR_KEYWORD and str(p.annotation).startswith("Unpack["):
+            fields = getattr(_core, str(p.annotation).removeprefix("Unpack[").removesuffix("]"))
+            text += "\n" + job_options(fields)
+    doc = _quote(text, indent + "    ") if text else ""
     return f"{head}\n{doc}" if doc else f"{head} ...\n"
 
 

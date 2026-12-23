@@ -939,41 +939,120 @@ def _job_of(ref: str) -> str | None:
 # that the two agree.
 
 
-class _JobFields(TypedDict, total=False):
+# Each group of options is a class: its docstring says what they have in common, the string
+# after each field is its documentation. The stubs (`_stubs.job_options`) and the reference page
+# (`docs/gen_reference.py`) are made from them. A last line `Default: …` is the default.
+
+
+class RecipeFields(TypedDict, total=False):
+    """What the job computes: changing one of these rebuilds it."""
+
     script: Template | str | Node | Output
+    """What to run: a t-string in the builder's language (`/bin/sh` for `xin.build`), or a file
+    (a node such as `xin.ingest("scripts/prep.sh")`). One of `script` and `argv` is required."""
     args: Sequence[Arg]
+    """The script's arguments (`"$@"`), a list with one item per argument:
+    `[reads, "out.txt", t"--min={cutoff}"]`. Text is passed as it is (no shell splits, globs or
+    expands it), a node as its path, a list of nodes as one argument per path."""
     argv: Sequence[str]
+    """A command to run without a shell, instead of `script`: `["/bin/tool", "--flag"]`."""
     inputs: Mapping[str, InputValue]
+    """More inputs than those the script names: name to node (or a list or dict of nodes),
+    `inputs={"ref": genome}`. The script finds each at `$in_<name>`."""
     path: str | Node | Output | Sequence[str | Node | Output]
+    """Tools whose `bin/` goes on `PATH`, in this order: `path=[samtools, bwa]`. One needs no
+    list: `path=samtools`."""
     env: Mapping[str, str]
+    """More environment variables: `env={"LC_ALL": "C"}`."""
     base: Ref | Caller
+    """The base environment: `/bin/sh` and the end of `PATH`. Every job needs one; bind it once
+    with `xin.with_base(base)`. `xin.CALLER` is the base of the enclosing `xin.under(…, base=)`.
+    Default: the builder's."""
     salt: str
+    """Any text; changing it forces a rebuild."""
     list_env: bool
-    cpus: int | Literal["all", "exclusive"]
+    """`False` puts lists and dicts of inputs only into `$XIN_INPUTS` (`/etc/xin/inputs.json`),
+    not into `$in_<name>`: for lists too big for the environment (about 1,500 paths). Python and
+    R builders read them from there anyway.
+    Default: `True`."""
+
+
+class LimitFields(TypedDict, total=False):
+    """Limits on the running job: one that goes over them fails. Changing them never rebuilds."""
+
     memory: int | str
+    """The most memory the job may use, in bytes or as `"8G"`; also what xin reserves for it.
+    A job over it is killed (`out of memory`).
+    Default: no limit; xin reserves what earlier runs used."""
     pids: int
+    """The most processes and threads the job may have at once; starting another one fails.
+    Default: no limit."""
     walltime: int | str
-    store: str | Store
+    """The longest the job may run, in seconds or as `"90s"`, `"30m"`, `"2h"`, `"1d"` (one number
+    and one unit: `"90m"`, not `"1h30m"`). It counts from the job's start, not while it waits in
+    the queue. A job over it is killed, with every process it started, and fails; nothing of its
+    output is kept as a result.
+    Default: no limit."""
+
+
+class RunFields(TypedDict, total=False):
+    """How the job is scheduled and where its outputs are kept. Changing them never rebuilds
+    (`trace` runs a built job once more)."""
+
+    cpus: int | Literal["all", "exclusive"]
+    """How many CPUs the job gets, for itself. `"all"`: every CPU xin may use; `"exclusive"`: every
+    CPU, and nothing else runs meanwhile. The job sees the number in `$XIN_CORES`.
+    Default: `1`."""
     group: str
-    trace: bool
+    """Which jobs are alike, for time and memory estimates: jobs with the same `group` are.
+    Default: jobs from the same template."""
+    store: str | Store
+    """Which of the project's stores the outputs go to (`xin.store`).
+    Default: the project store, or the one declared with `default=True`."""
     ephemeral: bool
+    """For an intermediate too big to keep: the build removes the outputs once every job that uses
+    them has succeeded (`xin store gc` collects them otherwise), unless a result view links them. A
+    build makes them again only when a job that uses them has to run.
+    Default: `False`."""
+    trace: bool
+    """Record which inputs the job actually uses, for `xin job accessed`. A job already built runs
+    once more to get a trace.
+    Default: `False`."""
 
 
-class BuildFields(_JobFields, total=False):
-    """The keyword arguments of `xin.build` and `Builder.build`."""
+class BuildOnlyFields(TypedDict, total=False):
+    """Only for `build`. Changing it rebuilds the job."""
 
     outputs: Sequence[str]
+    """The names of the outputs. Each is a directory, `$out_<name>` in the script; the job runs
+    in the first. `node.out("pdf")` refers to one.
+    Default: `["out"]`."""
 
 
-class NetbuildFields(_JobFields, total=False):
-    """The keyword arguments of `xin.netbuild` and `Builder.netbuild`."""
+class NetbuildOnlyFields(TypedDict, total=False):
+    """Only for `netbuild`."""
 
     oh: str
+    """The expected output (`"oh_…"`), written into the graph instead of pinned in `xin.lock`."""
     hosts: str | Sequence[str]
+    """The servers the job downloads from: `"example.org"`, or a list. It waits for their fetches
+    and netbuilds as a fetch does, one at a time unless `xin.configure_fetch` allows more.
+    Changing it never runs the job again."""
     secrets: Secret | str | Sequence[Secret | str]
+    """The secrets the job reads (`xin.secret`), each a read-only file `/run/secrets/<name>`. Those
+    written into the script (`{token}`) need not be named here. Their names are part of the
+    recipe, their values aren't."""
 
 
-class Fields(BuildFields, NetbuildFields, total=False):
+class BuildFields(RecipeFields, LimitFields, RunFields, BuildOnlyFields, total=False):
+    """The keyword arguments of `xin.build` and `Builder.build`."""
+
+
+class NetbuildFields(RecipeFields, LimitFields, RunFields, NetbuildOnlyFields, total=False):
+    """The keyword arguments of `xin.netbuild` and `Builder.netbuild`."""
+
+
+class Fields(RecipeFields, LimitFields, RunFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
     """The fields `set` can change: those of `build` and `netbuild`."""
 
 

@@ -636,51 +636,32 @@ def fetch(
 def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> Node:
     """A job: a script run in the sandbox, with its inputs read-only and no network.
 
-    `script` is a t-string (`t"…"`, or `rt'''…'''` so backslashes stay), run with
-    `/bin/sh -e -o pipefail`. Indentation is stripped. In it,
+    ```python
+    sh = xin.with_base(base)  # once: every job needs a base
+    sh.build("count", script=t"wc -l < {reads} > n.txt", export=True)
+    sh.build("align", script=t"bwa mem {genome} {reads} > a.sam", path=bwa, cpus=8, memory="32G")
+    ```
+
+    **The script** is a t-string (`t"…"`, or `rt'''…'''` so backslashes stay), run with
+    `/bin/sh -e -o pipefail` in the job's first output directory. Indentation is stripped. In it,
     - `{node}`, `{node.out("x")}`, or a list or dict of them, is an input: inserted as
       `$in_<name>`, its path (a list: the paths separated by spaces; `{d:labels}`: a dict's keys);
     - `{value:env}` is passed through the environment: inserted as `"$p_<name>"`;
-    - `{value}` is inserted as text.
-    The job runs in its first output's directory; awk's braces are written `{{ }}`.
+    - `{value}` is inserted as text;
+    - awk's braces are written `{{ }}`.
+
     A plain string is used as written: nothing substituted, indentation kept (inputs then come
-    in through `inputs=`, as `$in_<name>`). `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
-    `/bin/sh -e -o pipefail <file> "$@"`; nothing is substituted in it. `args` is a list, one
-    item per argument (`[reads, "out.txt", t"--min={cutoff}"]`), the script's `"$@"`: text as it is
-    (no shell splits, globs or expands it), a node its path, a list of nodes one argument per path. Scripts in other languages:
-    `python.builder("bin/python3").build(…)` (`Builder`).
-    A script longer than 1 KiB (as rendered) is kept once, as a literal node
-    (`xin-scripts/<hash>`), and run as a file: jobs whose scripts are the same text share it.
-    So pass what differs per job as `{value:env}` or `args=`, not as text in the script.
+    in through `inputs=`, as `$in_<name>`).
 
-    What the job computes (changing it rebuilds):
-    - `script` or `argv`: the command, one of the two;
-    - `inputs`: more inputs, name to node (or a list or dict of nodes), as `$in_<name>`;
-    - `outputs`: the output names, default `["out"]`; each is a directory, `$out_<name>`;
-    - `path`: tools whose `bin/` goes on `PATH`, in this order (one needs no list: `path=samtools`);
-    - `env`: more environment variables;
-    - `base`: the base environment (`/bin/sh` and the end of `PATH`), required; bind it once
-      with `xin.with_base(base)` (a builder) or `functools.partial(xin.build, base=…)`;
-      `xin.CALLER`: the base of the enclosing `xin.under(…, base=)`;
-    - `salt`: any text, to force a rebuild;
-    - `list_env`: `False` puts lists and dicts of inputs only into `$XIN_INPUTS`
-      (`/etc/xin/inputs.json`), not into `$in_<name>`: for lists too big for the environment
-      (about 1,500 paths). Python and R builders read them from there anyway.
+    **A script file** is a node, `script=xin.ingest("scripts/prep.sh")`, run as
+    `/bin/sh -e -o pipefail <file> "$@"`. Nothing is substituted in it: it gets its inputs through
+    `args` or `inputs`.
 
-    Hints (changing them never rebuilds):
-    - `cpus`: a number (default 1), `"all"` or `"exclusive"`;
-    - `memory`: a limit, in bytes or as `"8G"`; `pids`; `walltime`: seconds or `"2h"`;
-    - `store`: which of the project's stores the outputs go to (`xin.store`; default: the
-      project store, or the one declared with `default=True`);
-    - `group`: which jobs are alike, for time and memory estimates (default: the same template);
-    - `trace`: record which inputs the job actually uses (`xin job accessed`);
-    - `ephemeral`: an intermediate too big to keep: the build removes its outputs once every job
-      that uses them has succeeded (`xin store gc` collects them otherwise), unless a result
-      view links them, and a build makes them again only when a job that uses them has to run.
+    **Other languages**: `python.builder("bin/python3").build(…)`, see `Builder`.
 
-    `export` adds the job to an export (`Export`, as every node's `export=` and `node.export()`):
-    `True` its `out` to `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those
-    outputs to `default`.
+    **Many jobs from one script**: pass what differs as `{value:env}` or `args=`, not as text in
+    the script. A script longer than 1 KiB (as rendered) is kept once, as a literal node
+    (`xin-scripts/<hash>`), and jobs whose scripts are the same text share it.
     """
     _core.check_kwargs("build", fields, BuildFields.__optional_keys__)
     return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None)
@@ -712,28 +693,20 @@ def secret(name: str) -> Secret:
 
 def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields]) -> Node:
     """A job with network: for what xin's fetchers can't download, such as other version control
-    systems or a resolution that looks things up (`uv lock --exclude-newer <date>`).
+    systems or a resolution that looks things up.
 
-    It takes what `xin.build` takes, except `outputs`: it has one output, `out`. It runs in the
-    sandbox, with the host's network, DNS, CA certificates and proxy variables.
+    ```python
+    lock = sh.netbuild("lock", script=t"uv lock --exclude-newer {date}", path=uv)
+    ```
 
-    It is identified by its output, not by its recipe: the first run pins the output in
-    `xin.lock` (for this recipe), and later builds use the pinned result without running it.
-    Changing the recipe (a new date) resolves again; the same answer rebuilds nothing
-    downstream. A run whose output differs from the pin fails; `xin lock update <id>` accepts the
-    new one. `oh` (`"oh_…"`) writes the expected output into the graph instead.
+    It takes the options of `xin.build`, except `outputs`: it has one output, `out`. It runs in
+    the sandbox, with the host's network, DNS, CA certificates and proxy variables.
 
-    `hosts`: the servers it downloads from (`"example.org"`, or a list), as a hint: it waits for
-    their fetches and netbuilds as a fetch does, one at a time unless `xin.configure_fetch` allows
-    more. Changing it never runs it again.
-
-    `secrets`: the secrets it reads (`xin.secret`), each a read-only file `/run/secrets/<name>`;
-    those written into the script (`{token}`) need not be named here. Their names are part of
-    the recipe, their values aren't.
-
-    `ephemeral`: as for `build`, an output too big to keep: removed once every job that uses it
-    has succeeded (or by `xin store gc`), and made again (and checked against its pin) only when a job that
-    uses it has to run.
+    **Pinned by its output**, not by its recipe: the first run pins the output in `xin.lock` (for
+    this recipe), and later builds use the pinned result without running it. Changing the recipe
+    (a new date) resolves again; the same answer rebuilds nothing downstream. A run whose output
+    differs from the pin fails; `xin lock update <id>` accepts the new one. An `ephemeral` one made
+    again is checked against its pin.
     """
     _core.check_kwargs("netbuild", fields, NetbuildFields.__optional_keys__)
     return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None, kind="netbuild")
