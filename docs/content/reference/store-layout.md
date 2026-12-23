@@ -54,6 +54,7 @@ is removed.
 ├── ext/named/<sh>/<oh>/<name>           …of a referenced file: a symlink to it
 ├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)
 ├── cache/reference/<hash of path>.json  …and for referenced data
+├── cache/fetch/<hash of fetch>          an object with this fetched file, whatever its name
 ├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates
 ├── cache/job-estimates/<hash of job>.json  a job's last run, read when it is queued
 ├── tmp/<rand>/…                         staging areas, one per lease
@@ -215,7 +216,7 @@ whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<h
 - What a `nix` node resolved to is pinned in the project's `xin.lock`, not in the store.
 
 **Fetches** are jobs too: their recipe in `d/` is the content identity
-(`{kind: fetch, type: url, sha256, unpack}` or `{…, type: git, commit, submodules}`), they get a
+(`{kind: fetch, type: url, sha256, unpack}`, with the `name` a file is stored under, or `{…, type: git, commit, submodules}`), they get a
 realisation, and every download writes an `x/` record (`kind: fetch`) with the stderr of curl/git/tar.
 Its `status` is `ok`, `failed` (`detail`: the error), or `mismatch` when the content isn't the pin
 (`detail: {expected, got}`, sha256 hashes or commits); `check` names the check session
@@ -295,7 +296,8 @@ execution records.
   `{"v":2,"path":…,"oh":…,"files":[["rel/path","<stat>","blob_…"],…]}`. A file whose stat
   differs is read again; the others keep their hash. A changed object is staged from the
   previous one: its unchanged files are hard links of the previous object's files. `cache/reference/`
-  is the same for references. Deleting `cache/` is always safe: everything is read once.
+  is the same for references. Deleting `cache/` is always safe: everything is read once
+  (and a fetched file given another name is downloaded again).
 
 The project around the store holds `xin.json` (the graph), `xin.lock` (pins) and
 the result views: `results/` for the default export, `results-<export>/` and

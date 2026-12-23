@@ -19,6 +19,7 @@ fn url_spec(file: &Path, sha256: Option<&str>, unpack: Unpack) -> FetchSpec {
         mirrors: vec![],
         sha256: sha256.map(str::to_owned),
         unpack,
+        name: None,
         http: Http::default(),
     }
 }
@@ -626,6 +627,7 @@ fn downloads_say_they_are_xin() {
         mirrors: vec![],
         sha256: None,
         unpack: Unpack::None,
+        name: None,
         http: Http::default(),
     };
     fetch(&s, &mut lock, &spec, None).unwrap();
@@ -646,6 +648,7 @@ fn downloads_with_user_agent_and_headers() {
         mirrors: vec![],
         sha256: None,
         unpack: Unpack::None,
+        name: None,
         http: Http::default(),
     };
     let FetchSpec::Url { url, .. } = &plain else {
@@ -656,6 +659,7 @@ fn downloads_with_user_agent_and_headers() {
         mirrors: vec![],
         sha256: None,
         unpack: Unpack::None,
+        name: None,
         http: Http {
             user_agent: Some("Mozilla/5.0 (X11; Linux x86_64)".into()),
             headers: [
@@ -675,4 +679,60 @@ fn downloads_with_user_agent_and_headers() {
     assert_eq!(header(&headers, "referer"), ["https://example.org/"]);
     // The same pin without them: no download (the server is gone).
     assert_eq!(fetch(&s, &mut lock, &plain, None).unwrap().oh, f.oh);
+}
+
+/// D-182: a file fetched under a name is alone in a directory. The pin is the download's; the
+/// file under another name, or bare from before it had one, isn't downloaded again.
+#[test]
+fn a_file_fetched_under_a_name() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("data.txt");
+    fs::write(&file, "version 1\n").unwrap();
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let bare = url_spec(&file, None, Unpack::None);
+    let named = |n: &str| {
+        let mut spec = bare.clone();
+        let FetchSpec::Url { name, .. } = &mut spec else {
+            unreachable!()
+        };
+        *name = Some(n.to_owned());
+        spec
+    };
+    let old = fetch(&s, &mut lock, &bare, Some("f")).unwrap();
+    let pins = lock.entries().count();
+
+    // Upstream is gone: whatever follows can't be a download.
+    fs::remove_file(&file).unwrap();
+    let a = fetch(&s, &mut lock, &named("a.txt"), Some("f")).unwrap();
+    assert_eq!((a.how, &a.pin), (How::Cached, &old.pin));
+    assert_ne!((a.ih, a.oh), (old.ih, old.oh));
+    let at = s.object_path(&a.oh).join("a.txt");
+    assert_eq!(fs::read_to_string(&at).unwrap(), "version 1\n");
+    assert_eq!(
+        fs::metadata(&at).unwrap().ino(),
+        fs::metadata(s.object_path(&old.oh)).unwrap().ino(),
+        "a hard link, not a copy"
+    );
+    assert_eq!(lock.entries().count(), pins);
+    let again = fetch(&s, &mut lock, &named("a.txt"), Some("f")).unwrap();
+    assert_eq!((again.how, again.oh), (How::Cached, a.oh));
+
+    // Downloaded under a name, then renamed; and from an attached store, a copy.
+    fs::write(&file, "version 1\n").unwrap();
+    let s2 = store(tmp.path(), "store2");
+    let first = fetch(&s2, &mut lock, &named("a.txt"), Some("f")).unwrap();
+    assert_eq!((first.how, first.oh), (How::Downloaded, a.oh));
+    fs::remove_file(&file).unwrap();
+    let b = fetch(&s2, &mut lock, &named("b.txt"), Some("f")).unwrap();
+    assert_eq!(b.how, How::Cached);
+    let s3 = store(tmp.path(), "store3");
+    let attached = [("lab".to_owned(), s2)];
+    let c = xin_sandbox::fetch_from(&s3, &attached, &mut lock, &named("c.txt"), Some("f")).unwrap();
+    assert_eq!(c.how, How::Cached);
+    assert_eq!(
+        fs::read_to_string(s3.object_path(&c.oh).join("c.txt")).unwrap(),
+        "version 1\n"
+    );
 }

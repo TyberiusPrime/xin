@@ -1508,6 +1508,21 @@ fn a_pinned_fetch_comes_from_our_remote_before_upstream() {
         "from upstream\nfrom upstream\n"
     );
 
+    // Named since (D-182): the remote has only the bare file, which is stored under the name.
+    let mut d = project();
+    fs::copy(a.root.join("xin.lock"), d.root.join("xin.lock")).unwrap();
+    std::mem::swap(&mut d.remotes, &mut b.remotes);
+    let named = graph
+        .replace("upstream.txt\"", "upstream.txt\", \"name\": \"up.txt\"")
+        .replace("\"d\": \"dl\"", "\"d\": \"dl:out/up.txt\"")
+        .replace("cat $in_d > f", "echo ${in_d##*/} > f; cat $in_d >> f");
+    let e = d.eval(&named, &["use"]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(
+        fs::read_to_string(d.root.join("results-adhoc/use/f")).unwrap(),
+        "up.txt\nfrom upstream\n"
+    );
+
     // Without the remote, and upstream gone, the fetch fails.
     let mut c = project();
     fs::copy(a.root.join("xin.lock"), c.root.join("xin.lock")).unwrap();

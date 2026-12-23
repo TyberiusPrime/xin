@@ -365,7 +365,7 @@ class SubPath:
             raise XinError(f"{of!r}.path({sub!r}): want a relative path without '.', '..' or '//'")
         if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", sub):
             raise XinError(f"{of!r}.path({sub!r}): only letters, digits and ._+@%=,:-/ (it goes into a script unquoted)")
-        if (isinstance(of, Node) or of.name == "out") and (name := ingested_file(of.id)) is not None:
+        if (isinstance(of, Node) or of.name == "out") and (name := file_name(of.id)) is not None:
             raise XinError(f"{of!r}.path({sub!r}): {of!r} is a file, {name}: there is nothing inside it; use it as it is")
         self.of, self.sub = of, sub
 
@@ -895,19 +895,19 @@ def _ref(v: object, at: str = "") -> str:
             raise XinError(f"{what} {r} ({type(v).__name__}), not a node, an output, oh_… or /nix/store/…")
 
 
-def ingested_file(job: str) -> str | None:
-    """The name of the file the ingest or reference `job` is of (D-181), `None` for any other
-    node. Its output is a directory with just that file."""
+def file_name(job: str) -> str | None:
+    """The name of the file the ingest, reference or fetch `job` is of (D-181, D-182), `None` for any
+    other node. Its output is a directory with just that file."""
     n = STATE.nodes.get(job)
-    return n.fields.get("name") if n is not None and n.kind in ("ingest", "reference") else None
+    return n.fields.get("name") if n is not None and n.kind in ("ingest", "reference", "fetch") else None
 
 
 def _in_ref(v: object, at: str = "") -> str:
-    """`_ref` for an input: of an ingest or reference of a file, the file in its output
+    """`_ref` for an input: of an ingest, reference or fetch of a file, the file in its output
     (`"<job>:out/<name>"`, D-181), so `$in_<name>` is `…/<name>`, alone in its directory."""
     r = _ref(v, at)
     job = r.removesuffix(":out")
-    if ":" not in job and (name := ingested_file(job)) is not None:
+    if ":" not in job and (name := file_name(job)) is not None:
         return f"{job}:out/{name}"
     return r
 

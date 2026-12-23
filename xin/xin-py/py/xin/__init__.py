@@ -314,12 +314,14 @@ def literal(
     return _core.export_as(STATE.declare(id, "literal", fields, stack), export)
 
 
+def _file_name(name: object) -> bool:
+    return isinstance(name, str) and name not in ("", ".", "..") and "/" not in name and "\0" not in name
+
+
 def _data(
     kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None, export: Export, name: str | None
 ) -> Node | Output | SubPath:
-    if name is not None and (
-        not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\0" in name  # pyright: ignore[reportUnnecessaryIsInstance]
-    ):
+    if name is not None and not _file_name(name):
         raise XinError(f"xin.{kind}: name={name!r} is not a file name (one path segment)\n{where(user_stack(), 'declared')}")
     if isinstance(h := id if path is None else path, _core.Here) and h.at is not None:
         # D-162: the data is in the output the code came from, which pins it: no node of its own.
@@ -475,6 +477,28 @@ def here(sub: str = "") -> Here:
     return _core.here_of(sys._getframe(1).f_code.co_filename, sub)  # pyright: ignore[reportPrivateUsage]
 
 
+def _url_name(url: str, decompress: bool) -> str | None:
+    """The name of the file at `url` (D-182): its path's last segment, decoded; decompressed, without
+    the compression's suffix. `None` if it has none."""
+    from urllib.parse import unquote
+
+    path = re.split(r"[?#]", url, maxsplit=1)[0].partition("://")[2]
+    raw = path.partition("/")[2].rsplit("/", 1)[-1]
+    try:
+        name = unquote(raw, errors="strict")
+    except UnicodeDecodeError:
+        name = raw
+    if not name.isprintable() or not _file_name(name):
+        name = raw
+    if decompress:
+        stem, dot, ext = name.rpartition(".")
+        if stem and dot:
+            tar = {"tgz", "tbz", "tbz2", "txz", "tzst"}
+            packed = {"gz", "bgz", "bgzf", "bz2", "xz", "zst", "zstd"}
+            name = f"{stem}.tar" if ext.lower() in tar else stem if ext.lower() in packed else name
+    return name if _file_name(name) else None
+
+
 def fetch(
     id: str,
     *,
@@ -483,6 +507,7 @@ def fetch(
     sha256: str | None = None,
     unpack: Literal["none", "tar", "zip", "decompress"] | None = None,
     strip: int | None = None,
+    name: str | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
     user_agent: str | None = None,
@@ -505,7 +530,7 @@ def fetch(
     **From git**: `rev` is a branch, tag or commit; `submodules=True` fetches the submodules too.
 
     **From a url**, `unpack` says what becomes the output:
-    - `"none"` (the default): the downloaded file itself.
+    - `"none"` (the default): the downloaded file, as it is.
     - `"tar"`: a directory, the file unpacked as a tar archive, compressed or not (gzip, bzip2,
       xz, zstd: whatever the host's `tar` reads).
     - `"zip"`: a directory, the file unpacked as a zip archive (by xin itself: files,
@@ -514,6 +539,13 @@ def fetch(
       concatenated members included), bzip2, xz or zstd, told apart by the file's first bytes.
       For `genome.fa.gz` when only `genome.fa` is wanted; no job, and the `.gz` isn't kept.
       Recompressing (to bgzip, say) is a job's work.
+
+    **A file keeps its name in jobs**, as an ingested one does: they see `…/hg38.fa.gz`, alone in its
+    directory. It is the last part of the (first) URL's path, without a `?query`; with
+    `"decompress"` also without the compression's suffix (`hg38.fa`), and the job id's last segment if
+    the URL has none. `name="hg38.fa"` gives it another name (one path segment; not for archives and
+    git), which downloads nothing again while the file is in the store. In the store it is a directory
+    holding that one file; a Nix expression gets just the file.
 
     `strip` (only with `"tar"` or `"zip"`) drops that many leading path components, as
     `tar --strip-components` does: `strip=1` for the usual `tool-1.2/` top directory of a
@@ -535,7 +567,17 @@ def fetch(
     downloads it again (checked against its pin) only when a job that uses it has to run. Changing it
     never downloads again; `node.set(ephemeral=True)` sets it later.
     """
-    f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules, "user_agent": user_agent, "headers": None if headers is None else dict(headers), "ephemeral": ephemeral, "store": store}
+    if git is None and url and unpack in (None, "none", "decompress"):
+        if name is None:
+            name = _url_name(url if isinstance(url, str) else url[0], unpack == "decompress") or id.rstrip("/").rsplit("/", 1)[-1]
+        elif not _file_name(name):
+            raise XinError(f"xin.fetch({id!r}): name={name!r} is not a file name (one path segment)\n{where(user_stack(), 'declared')}")
+    elif name is not None:
+        raise XinError(
+            f"xin.fetch({id!r}, name={name!r}): only a file takes a name (`url`, with unpack \"none\" or \"decompress\")\n"
+            f"{where(user_stack(), 'declared')}"
+        )
+    f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "name": name, "rev": rev, "submodules": submodules, "user_agent": user_agent, "headers": None if headers is None else dict(headers), "ephemeral": ephemeral, "store": store}
     return _core.export_as(STATE.declare(id, "fetch", f, user_stack()), export)
 
 
@@ -779,7 +821,9 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
         nm = name or job.rsplit("/", 1)[-1].replace("-", "_").replace(".", "_")
         if kind is None:
             raise XinError(f"xin.use: nothing to import from {job}:{out}: it has nothing at {loc}\n{where(stack, 'used')}")
-        if kind == "dir" and os.path.join(loc, "__init__.py") not in _code.SOURCES:
+        if (file := _core.file_name(job)) is not None and os.path.join(loc, file) in _code.SOURCES:
+            loc = os.path.join(loc, file)  # a fetched file (D-182)
+        elif kind == "dir" and os.path.join(loc, "__init__.py") not in _code.SOURCES:
             if os.path.join(loc, f"{nm}.py") in _code.SOURCES:
                 loc = os.path.join(loc, f"{nm}.py")
             else:

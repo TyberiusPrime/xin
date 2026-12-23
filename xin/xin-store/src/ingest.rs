@@ -419,6 +419,64 @@ impl Store {
         Ok((oh, how))
     }
 
+    /// The OH of the file in `oh` (a bare file, or a directory with just one) stored under
+    /// `name` (D-182). `None`: `oh` isn't here, or holds something else.
+    pub fn renamed_hash(&self, oh: &Oh, name: &str) -> Result<Option<Oh>> {
+        Ok(match self.one_file(oh) {
+            Some((_, file)) => Some(under_name(file, Some(name))?.oh()),
+            None => None,
+        })
+    }
+
+    /// Store the file in `oh`, an object of `from`, here under `name` (D-182): a hard link if
+    /// `from` is this store and holds the object itself, else a copy. `None` as for
+    /// [`Self::renamed_hash`], or if the copy turned out to be something else.
+    pub fn store_renamed(&self, from: &Store, oh: &Oh, name: &str) -> Result<Option<Oh>> {
+        from.protect([*oh])?;
+        let Some((path, file)) = from.one_file(oh) else {
+            return Ok(None);
+        };
+        let Node::File { blob, .. } = &file else {
+            unreachable!("one_file gives a file")
+        };
+        let blob = *blob;
+        let want = under_name(file, Some(name))?.oh();
+        self.protect([want])?;
+        if self.available(&want) {
+            return Ok(Some(want));
+        }
+        let st = self.stage()?;
+        let dir = st.payload();
+        fs::create_dir(&dir).pass()?;
+        let dst = dir.join(name);
+        // Never a link to what a stub leads to: another store's file, or the user's own.
+        let own = self.root() == from.root() && self.has_object(oh) && !self.is_glue(oh);
+        let mut known = HashMap::new();
+        if own && fs::hard_link(&path, &dst).is_ok() {
+            known.insert(PathBuf::from(name), blob);
+        } else {
+            fs::copy(&path, &dst).pass()?;
+        }
+        let got = self.commit_reusing(&st, &known)?.oh;
+        Ok((got == want).then_some(got))
+    }
+
+    /// The file in `oh`, bare or alone in its directory, and where it is.
+    fn one_file(&self, oh: &Oh) -> Option<(PathBuf, Node)> {
+        if !self.available(oh) {
+            return None;
+        }
+        let at = self.object_path(oh);
+        let (path, file) = match self.tree(oh).ok()? {
+            file @ Node::File { .. } => (at, file),
+            _ => {
+                let (name, file) = self.only_file(oh)?;
+                (at.join(name), file)
+            }
+        };
+        Some((fs::canonicalize(path).ok()?, file))
+    }
+
     /// What [`Self::ingest_named`] would give `src`, for a dry run (D-147): its OH, hashed with
     /// the help of the stat cache (only files whose stat changed are read), and whether it is
     /// unchanged since the last ingest of this path. Nothing is written, the cache neither.

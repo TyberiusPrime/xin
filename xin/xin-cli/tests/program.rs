@@ -1638,6 +1638,156 @@ sh.build("via_cfg", script=t"""
     }
 }
 
+/// D-182: a fetched file is named too, after its URL or by `name=`: in jobs, in a file that lists
+/// it, for a job that gets only that file, and outside the sandbox.
+#[test]
+fn a_fetched_file_keeps_its_name() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    let up = tmp.path().join("up");
+    fs::create_dir(&up).unwrap();
+    fs::write(up.join("a b.txt"), "A\n").unwrap();
+    fs::write(up.join("helper-1.py"), "N = 7\n").unwrap();
+    assert!(
+        std::process::Command::new("sh")
+            .args(["-c", "echo G | gzip > g.fa.gz"])
+            .current_dir(&up)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let program = r##"import xin
+
+UP = "file://@UP@"
+sh = xin.with_base(xin.ingest("base"))
+a = xin.fetch("dl/a", url=f"{UP}/a%20b.txt")
+g = xin.fetch("dl/g", url=f"{UP}/g.fa.gz", unpack="decompress")
+n = xin.fetch("dl/n", url=f"{UP}/g.fa.gz", name="reads.gz")
+xin.use(xin.fetch("helper", url=f"{UP}/helper-1.py"))
+import helper
+
+sh.build("seen", script=t"""
+    basename "{g}" > out.txt
+    ls $(dirname {g}) >> out.txt
+    cat {g} >> out.txt
+    basename "$in_c" >> out.txt
+    basename "$1" >> out.txt
+    echo {helper.N} >> out.txt
+    """, inputs={"c": a}, args=[n], export=True)
+cfg = sh.build_text("cfg", {"etc/files": t"{a}\n{g}\n{n}\n"}, export=True)
+sh.build("via_cfg", script=t"""
+    d={cfg}/etc
+    while read f; do basename "$f"; wc -c < "$d/$f"; done < $d/files > out.txt
+    """, export=True)
+
+
+async def main() -> None:
+    print("got", (await xin.read_text(g)).strip())
+"##
+    .replace("@UP@", &up.display().to_string());
+    write_project(&dir, &program);
+    for applet in ["basename", "ls", "wc"] {
+        fs_err::os::unix::fs::symlink("busybox", dir.join("base/bin").join(applet)).unwrap();
+    }
+    let o = xin(&dir, &["build"]);
+    assert!(
+        o.status.success() && text(&o).contains("got G"),
+        "{}",
+        text(&o)
+    );
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for want in [
+        r#""dl/a:out/a b.txt""#,
+        r#""dl/g:out/g.fa""#,
+        r#""dl/n:out/reads.gz""#,
+    ] {
+        assert!(graph.contains(want), "{want}: {graph}");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("results/seen/out.txt")).unwrap(),
+        "g.fa\ng.fa\nG\na b.txt\nreads.gz\n7\n"
+    );
+    let size = fs::metadata(up.join("g.fa.gz")).unwrap().len();
+    assert_eq!(
+        fs::read_to_string(dir.join("results/via_cfg/out.txt")).unwrap(),
+        format!("a b.txt\n2\ng.fa\n2\nreads.gz\n{size}\n")
+    );
+    let etc = fs::canonicalize(dir.join("results/cfg/etc")).unwrap();
+    let files = fs::read_to_string(etc.join("files")).unwrap();
+    for (f, name) in files.lines().zip(["a b.txt", "g.fa", "reads.gz"]) {
+        assert!(etc.join(f).is_file() && f.ends_with(name), "{files}");
+    }
+
+    // Another name: the pin holds, and nothing is downloaded (upstream is gone).
+    let lock = fs::read_to_string(dir.join("xin.lock")).unwrap();
+    fs::remove_dir_all(&up).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        program.replace("reads.gz", "other.gz"),
+    )
+    .unwrap();
+    let o = xin(&dir, &["build", "--dry-run"]);
+    assert!(!text(&o).contains("fetch"), "{}", text(&o));
+    let o = xin(&dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
+    assert!(
+        fs::read_to_string(dir.join("results/seen/out.txt"))
+            .unwrap()
+            .contains("other.gz")
+    );
+
+    // The name of the URL, and names refused.
+    let eval = |call: &str| {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!("import xin\nxin.fetch(\"x/last\", {call}, export=True)\n"),
+        )
+        .unwrap();
+        let o = xin(&dir, &["eval"]);
+        let graph: String = fs::read_to_string(dir.join("xin.json")).unwrap();
+        (o.status.success(), text(&o), graph)
+    };
+    for (call, name) in [
+        (r#"url="https://e.org/f/x.fa.gz?download=1#y""#, "x.fa.gz"),
+        (
+            r#"url=["https://e.org/m.gz", "https://e.org/o.gz"]"#,
+            "m.gz",
+        ),
+        (r#"url="https://e.org/x.TGZ", unpack="decompress""#, "x.tar"),
+        (r#"url="https://e.org/.gz", unpack="decompress""#, ".gz"),
+        (r#"url="https://e.org/a%2Fb""#, "a%2Fb"),
+        (r#"url="https://e.org/f/""#, "last"),
+        (r#"url="https://e.org""#, "last"),
+    ] {
+        let (ok, out, graph) = eval(call);
+        assert!(ok, "{call}: {out}");
+        assert!(
+            graph.contains(&format!("\"name\": \"{name}\"")),
+            "{call}: {graph}"
+        );
+    }
+    let (ok, out, graph) = eval(r#"url="https://e.org/x.tgz", unpack="tar""#);
+    assert!(ok && !graph.contains("\"name\""), "{out}\n{graph}");
+    for (call, error) in [
+        (r#"url="https://e.org/x", name="a/b""#, "is not a file name"),
+        (
+            r#"url="https://e.org/x.tgz", unpack="tar", name="a""#,
+            "only a file takes a name",
+        ),
+        (
+            r#"git="https://e.org/x", name="a""#,
+            "only a file takes a name",
+        ),
+    ] {
+        let (ok, out, _) = eval(call);
+        assert!(!ok && out.contains(error), "{call}: {out}");
+    }
+}
+
 /// D-140: `build_text` writes a node as its path relative to the file it is in, so the path
 /// holds in a job that uses the file (the node comes along, as a runtime reference) and in the
 /// store outside the sandbox.

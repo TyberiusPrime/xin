@@ -3,7 +3,8 @@
 //! declarative (`curl`, `git`, `tar` on the host do the work).
 //!
 //! Identity: what the content *is*, never where it came from (D-17):
-//! - URL: `{kind: fetch, type: url, sha256, unpack, strip}`
+//! - URL: `{kind: fetch, type: url, sha256, unpack, strip}`, and the `name` a file is stored
+//!   under (D-182), if it has one
 //! - git: `{kind: fetch, type: git, commit, submodules}`
 //!
 //! If the graph doesn't say (no `sha256`, a branch or tag instead of a commit), the
@@ -93,6 +94,10 @@ pub enum FetchSpec {
         /// Expected SHA-256 of the downloaded file (hex or SRI `sha256-…`).
         sha256: Option<String>,
         unpack: Unpack,
+        /// The output is a directory holding the file (`Unpack::None` or `Decompress`) under
+        /// this name (D-182). `None`: the bare file. Not part of the lock key: the pin is of
+        /// the download.
+        name: Option<String>,
         http: Http,
     },
     Git {
@@ -284,8 +289,16 @@ impl FetchSpec {
         #[derive(Serialize)]
         #[serde(tag = "type", rename_all = "snake_case")]
         enum What<'a> {
-            Url { sha256: &'a str, unpack: &'a Unpack },
-            Git { commit: &'a str, submodules: bool },
+            Url {
+                sha256: &'a str,
+                unpack: &'a Unpack,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                name: Option<&'a str>,
+            },
+            Git {
+                commit: &'a str,
+                submodules: bool,
+            },
         }
         #[derive(Serialize)]
         struct Identity<'a> {
@@ -295,9 +308,10 @@ impl FetchSpec {
             what: What<'a>,
         }
         let what = match self {
-            FetchSpec::Url { unpack, .. } => What::Url {
+            FetchSpec::Url { unpack, name, .. } => What::Url {
                 sha256: pin,
                 unpack,
+                name: name.as_deref(),
             },
             FetchSpec::Git { submodules, .. } => What::Git {
                 commit: pin,
@@ -310,6 +324,24 @@ impl FetchSpec {
             what,
         })
         .expect("an identity is plain data")
+    }
+
+    /// The name the fetched file is stored under (D-182).
+    fn name(&self) -> Option<&str> {
+        match self {
+            FetchSpec::Url { name, .. } => name.as_deref(),
+            FetchSpec::Git { .. } => None,
+        }
+    }
+
+    /// This fetch of the bare file; `None` if it has no name.
+    pub fn nameless(&self) -> Option<FetchSpec> {
+        self.name()?;
+        let mut bare = self.clone();
+        if let FetchSpec::Url { name, .. } = &mut bare {
+            *name = None;
+        }
+        Some(bare)
     }
 
     fn source(&self) -> &str {
@@ -429,6 +461,30 @@ pub fn fetch_into(
         }
     }
 
+    // The same file is here under another name (D-182): no download.
+    if let Some(pin) = &known
+        && let Some((from, have, _)) = under_other_name(store, attached, spec, pin)?
+        && let Some(oh) = target
+            .store_renamed(from, &have, spec.name().expect("it has another"))
+            .pass()?
+    {
+        let ih = ih_of(spec, pin);
+        store.put_recipe(&spec.identity(pin)).pass()?;
+        claim_into(store, target, spec, pin, &ih, oh, None)?;
+        remember_file(target, spec, pin, &oh)?;
+        if explicit.is_none() {
+            lock.pin(&key, pin_value(spec, pin), job_id);
+        }
+        return Ok(Fetched {
+            oh,
+            ih,
+            how: How::Cached,
+            pin: pin.clone(),
+            from: None,
+            download: None,
+        });
+    }
+
     // Download. The record and stderr log are kept for failures too (`xin job log`).
     let start = Timestamp::now();
     let t0 = Instant::now();
@@ -467,6 +523,7 @@ pub fn fetch_into(
     store.put_recipe(&spec.identity(&pin)).pass()?;
     let rec = record(store, &ih, job_id, None, spec, start, t0, stderr, Ok(&oh))?;
     claim_into(store, target, spec, &pin, &ih, oh, Some(&rec))?;
+    remember_file(target, spec, &pin, &oh)?;
     if explicit.is_none() {
         lock.pin(&key, pin_value(spec, &pin), job_id);
     }
@@ -527,6 +584,57 @@ pub fn pin_of(lock: &LockFile, spec: &FetchSpec) -> Result<Option<String>> {
 /// The IH of `spec`'s content pinned as `pin`.
 pub fn ih_of(spec: &FetchSpec, pin: &str) -> Ih {
     spec.identity(pin).encode_with_id::<Ih>().1
+}
+
+/// `cache/fetch/<hash>`: an object holding the file `spec` pinned as `pin` gives, whatever its
+/// name (the hash is the IH of the bare file).
+fn file_index(store: &Store, bare: &Ih) -> std::path::PathBuf {
+    store
+        .root()
+        .join("cache/fetch")
+        .join(bare.digest.sharded_path())
+}
+
+/// Note that `store` has the file of `spec` as `oh`, for a fetch of it under another name
+/// (D-182). Nothing to note for a bare file: its realisation says it.
+pub fn remember_file(store: &Store, spec: &FetchSpec, pin: &str, oh: &Oh) -> Result<()> {
+    if let Some(bare) = spec.nameless() {
+        let at = file_index(store, &ih_of(&bare, pin));
+        store
+            .write_cache_entry(&at, oh.to_string().as_bytes())
+            .pass()?;
+    }
+    Ok(())
+}
+
+/// The file `spec` (pinned as `pin`) names, if a store has it bare or under another name
+/// (D-182): the store, its object there, and the OH it has under `spec`'s name.
+pub fn under_other_name<'a>(
+    store: &'a Store,
+    attached: &'a [(String, Store)],
+    spec: &FetchSpec,
+    pin: &str,
+) -> Result<Option<(&'a Store, Oh, Oh)>> {
+    let (Some(name), Some(bare)) = (spec.name(), spec.nameless()) else {
+        return Ok(None);
+    };
+    let ih = ih_of(&bare, pin);
+    for s in std::iter::once(store).chain(attached.iter().map(|(_, s)| s)) {
+        let bare = s
+            .lookup(&ih)
+            .pass()?
+            .filter(|r| !r.conflicted)
+            .and_then(|r| r.outputs.get("out").copied());
+        let named = fs::read_to_string(file_index(s, &ih))
+            .ok()
+            .and_then(|t| t.parse().ok());
+        for have in [bare, named].into_iter().flatten() {
+            if let Some(oh) = s.renamed_hash(&have, name).pass()? {
+                return Ok(Some((s, have, oh)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// A fetch done again by `xin check` (D-93).
@@ -770,8 +878,20 @@ fn download(
             url,
             mirrors,
             unpack,
+            name,
             ..
         } => {
+            // Where a file goes: the object itself, or in it under its name (D-182).
+            let one = || -> Result<std::path::PathBuf> {
+                let p = st.payload();
+                Ok(match name {
+                    None => p,
+                    Some(n) => {
+                        fs::create_dir(&p).pass()?;
+                        p.join(n)
+                    }
+                })
+            };
             let file = st.payload().with_file_name("download");
             // The first URL that downloads; content that differs from the pin is an error
             // either way, not a reason to try the next.
@@ -831,7 +951,7 @@ fn download(
                 }));
             }
             match unpack {
-                Unpack::None => fs::rename(&file, st.payload()).pass()?,
+                Unpack::None => fs::rename(&file, one()?).pass()?,
                 Unpack::Tar { strip } => {
                     fs::create_dir(st.payload()).pass()?;
                     run(
@@ -851,7 +971,7 @@ fn download(
                     fs::remove_file(&file).pass()?;
                 }
                 Unpack::Decompress => {
-                    decompress(&file, &st.payload())?;
+                    decompress(&file, &one()?)?;
                     fs::remove_file(&file).pass()?;
                 }
             }
@@ -1162,6 +1282,7 @@ mod tests {
             mirrors: vec![],
             sha256: None,
             unpack: Unpack::None,
+            name: None,
             http: Http::default(),
         };
         let b = FetchSpec::Url {
@@ -1169,16 +1290,26 @@ mod tests {
             mirrors: vec![],
             sha256: None,
             unpack: Unpack::None,
+            name: None,
             http: Http::default(),
         };
         assert_eq!(a.identity("ab"), b.identity("ab"));
         assert_ne!(a.lock_key(), b.lock_key());
+        // A name is of the object, not of the download (D-182): another IH, the same pin.
+        let mut named = a.clone();
+        if let FetchSpec::Url { name, .. } = &mut named {
+            *name = Some("x".into());
+        }
+        assert_eq!(a.lock_key(), named.lock_key());
+        assert_ne!(a.identity("ab"), named.identity("ab"));
+        assert_eq!(named.nameless(), Some(a.clone()));
         // Mirrors keep the pin (D-88).
         let c = FetchSpec::Url {
             url: "https://a/x".into(),
             mirrors: vec!["https://m/x".into()],
             sha256: None,
             unpack: Unpack::None,
+            name: None,
             http: Http::default(),
         };
         assert_eq!(a.lock_key(), c.lock_key());
@@ -1188,6 +1319,7 @@ mod tests {
             mirrors: vec![],
             sha256: None,
             unpack: Unpack::None,
+            name: None,
             http: Http {
                 user_agent: Some("Mozilla/5.0".into()),
                 headers: [("Referer".into(), "https://a/".into())].into(),

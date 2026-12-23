@@ -27,6 +27,15 @@ genome = xin.fetch("ref/genome", url="https://example.org/genome.fa.gz", sha256=
 Then the graph itself says what the data is, and nothing needs to be in the lock. To get a
 pin into the graph, copy it from `xin lock show <job>`.
 
+Jobs see the file under its name, `…/genome.fa.gz`, taken from the URL. If the URL has no good
+one (`…/download?id=17`), give it:
+
+```python
+genome = xin.fetch("ref/genome", url="https://example.org/download?id=17", name="genome.fa.gz")
+```
+
+A new name doesn't download the file again, but the jobs that use it run again.
+
 ## A file with mirrors
 
 ```python
@@ -37,7 +46,8 @@ pkg = xin.fetch("src/pkg", url=[
 ```
 
 They're tried in order until one downloads; the pin holds for all of them. The URLs aren't
-part of the data's identity: moving to another mirror with the same content changes nothing.
+part of the data's identity: moving to another mirror with the same content changes nothing, as
+long as the file is called the same (it is named after the first URL; `name=` fixes the name).
 
 A URL that downloads other content than the pin fails the download: the next one isn't
 tried, as a mirror that serves something else is worth knowing about. The error names the
@@ -105,7 +115,7 @@ A `sha256` is the hash of the archive as downloaded.
 genome = xin.fetch("ref/genome", url="https://example.org/GRCh38.fa.gz", unpack="decompress")
 ```
 
-The output is the decompressed file (`GRCh38.fa`'s contents); the `.gz` isn't kept. gzip,
+The output is the decompressed file, `GRCh38.fa`; the `.gz` isn't kept. gzip,
 bgzip, bzip2, xz and zstd are recognised by the file's first bytes, whatever the URL ends in.
 The `sha256` is still that of the compressed download.
 

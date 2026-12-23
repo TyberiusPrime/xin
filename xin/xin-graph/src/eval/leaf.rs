@@ -394,6 +394,14 @@ fn plan_fetch(
             return fetched(oh, Some(name.clone()), Some(name.clone()));
         }
     }
+    // Here under another name (D-182): stored under this one, without a download.
+    if let Some((_, _, oh)) =
+        xin_sandbox::fetch::under_other_name(cx.store, cx.attached, spec, &pin)
+            .map_err(passed_as::<StoreError, _, _>)?
+    {
+        plan.made(oh);
+        return fetched(oh, None, None);
+    }
     for remote in cx.remotes {
         let answer = remote.lookup_many(&[ih]);
         let Some(oh) = answer
@@ -547,6 +555,12 @@ fn from_remotes(
             return Ok(None);
         }
     }
+    if xin_sandbox::fetch::under_other_name(cx.store, cx.attached, spec, &pin)
+        .map_err(passed_as::<StoreError, _, _>)?
+        .is_some()
+    {
+        return Ok(None);
+    }
     for remote in cx.remotes {
         let answer = remote.lookup_many(&[ih]);
         let Some(hit) = answer.hits.get(&ih).filter(|h| !h.conflicted) else {
@@ -576,6 +590,8 @@ fn from_remotes(
         target
             .claim(&ih, &[("out".to_owned(), oh)].into(), None)
             .pass()?;
+        xin_sandbox::fetch::remember_file(target, spec, &pin, &oh)
+            .map_err(passed_as::<StoreError, _, _>)?;
         return Ok(Some((
             Status::Fetched {
                 oh,
@@ -591,6 +607,11 @@ fn from_remotes(
             },
             out(Ref::Object(oh)),
         )));
+    }
+    // A remote may have the bare file, from before it had a name (D-182): brought here, it is
+    // found under its other name, and stored under this one.
+    if let Some(bare) = spec.nameless() {
+        from_remotes(cx, lock, &bare, target, place)?;
     }
     Ok(None)
 }

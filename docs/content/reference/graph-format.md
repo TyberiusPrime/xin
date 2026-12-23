@@ -215,6 +215,7 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 | `url` *or* `git` | required | what to download (curl), or the repository to check out (git). `url` may be a list of mirrors of the same file, tried in order until one downloads; the lock key is the first |
 | `sha256` | optional, url | the file's expected SHA-256 (hex, or SRI `sha256-<base64>`) |
 | `unpack` | optional, url | what the output is: `none` (default) the file itself; `tar` a directory, the file unpacked as a tar archive (any compression the host's `tar` reads); `zip` a directory, the file unpacked as a zip archive (by xin itself); `decompress` a file, the download decompressed (gzip, bgzip, bzip2, xz or zstd, told by its first bytes; by xin itself) |
+| `name` | optional, `none`/`decompress` | store the file under this name: the output is a directory holding it, and its users name it, `"dl/a:out/a.txt"`, as for an [ingest](#ingest-local-data). Without it, the output is the bare file. `xin.fetch` always writes one |
 | `strip` | optional, tar/zip | leading path components to drop, as `tar --strip-components`; entries with no more than that are left out (`1` for most release archives; default `0`) |
 | `rev` | optional, git | branch, tag or full commit; default: the remote's default branch |
 | `submodules` | optional, git | `true` to check out submodules too |
@@ -226,6 +227,8 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
   path outside the archive (absolute, `..`) is an error.
 - `sha256` is the hash of the downloaded file, whatever `unpack` says. The unpack mode (with
   `strip`) is part of the identity: one file unpacked two ways makes two objects.
+- So is the `name`, but the pin isn't of it: under another name, the file is taken from the store
+  if it is there, not downloaded again.
 - Fetches run outside the sandbox, with network. Build jobs never have network (netbuilds do).
 - Identity is the content (sha256 or commit), not the URL, user agent or headers: a mirror with the same hash is a cache
   hit, and a known fetch never touches the network.

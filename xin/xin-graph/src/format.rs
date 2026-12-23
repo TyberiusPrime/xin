@@ -888,6 +888,7 @@ struct FetchDrv {
     sha256: Option<String>,
     unpack: Option<String>,
     strip: Option<u64>,
+    name: Option<String>,
     rev: Option<String>,
     submodules: Option<bool>,
     user_agent: Option<String>,
@@ -1589,14 +1590,7 @@ fn parse_node(
             if d.path.is_empty() {
                 return invalid(at("path"), "empty");
             }
-            if let Some(n) = &d.name
-                && (n.contains('/') || !xin_sandbox::exec::inside_ok(n))
-            {
-                return invalid(
-                    at("name"),
-                    format!("{n:?}: a file name (no `/`, not empty, `.` or `..`)"),
-                );
-            }
+            check_file_name(&at("name"), d.name.as_deref())?;
             let (path, name) = (PathBuf::from(d.path), d.name);
             match kind {
                 "ingest" => Node::Ingest { path, name },
@@ -1824,6 +1818,17 @@ fn parse_literal(id: &str, d: LiteralDrv) -> Result<BTreeMap<String, (String, bo
     Ok(files)
 }
 
+/// The `name` a node stores its file under (D-181): one path segment.
+fn check_file_name(at: &str, name: Option<&str>) -> Result<()> {
+    match name {
+        Some(n) if n.contains('/') || !xin_sandbox::exec::inside_ok(n) => invalid(
+            at,
+            format!("{n:?}: a file name (no `/`, not empty, `.` or `..`)"),
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
     let at = |k: &str| format!("{id}.drv.{k}");
     // `url`: one, or a list of mirrors tried in order (D-88).
@@ -1884,6 +1889,13 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
                     );
                 }
             };
+            if d.name.is_some() && !matches!(unpack, Unpack::None | Unpack::Decompress) {
+                return invalid(
+                    at("name"),
+                    "only of a file: with \"unpack\": \"none\" or \"decompress\"",
+                );
+            }
+            check_file_name(&at("name"), d.name.as_deref())?;
             if let Some(h) = &d.sha256
                 && let Err(e) = xin_sandbox::fetch::normalize_sha256(h)
             {
@@ -1895,6 +1907,7 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
                 mirrors: urls,
                 sha256: d.sha256,
                 unpack,
+                name: d.name,
                 http,
             })
         }
@@ -1902,6 +1915,7 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
             for (k, set) in [
                 ("unpack", d.unpack.is_some()),
                 ("strip", d.strip.is_some()),
+                ("name", d.name.is_some()),
                 ("sha256", d.sha256.is_some()),
             ] {
                 if set {
@@ -2544,7 +2558,7 @@ mod tests {
             .collect();
         insta::assert_snapshot!(table.join("\n"), @r"
         build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
-        fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta store ephemeral
+        fetch: drv url git sha256 unpack strip name rev submodules user_agent headers | meta store ephemeral
         ingest: drv path name | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace ephemeral hosts
@@ -3309,11 +3323,15 @@ mod tests {
         let errors = [
             r#","unpack":"decompress","strip":1"#,
             r#","unpack":"gunzip""#,
+            r#","unpack":"tar","name":"a""#,
+            r#","name":"a/b""#,
         ]
         .map(|d| err(&g(d)));
         insta::assert_snapshot!(errors.join("\n"), @r#"
         f.drv.strip: only with "unpack": "tar" or "zip"
         f.drv.unpack: unknown unpack mode "gunzip" (none, tar, zip, decompress)
+        f.drv.name: only of a file: with "unpack": "none" or "decompress"
+        f.drv.name: "a/b": a file name (no `/`, not empty, `.` or `..`)
         "#);
     }
 

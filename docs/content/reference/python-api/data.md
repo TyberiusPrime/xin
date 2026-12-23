@@ -105,6 +105,7 @@ def fetch(
     sha256: str | None = None,
     unpack: Literal['none', 'tar', 'zip', 'decompress'] | None = None,
     strip: int | None = None,
+    name: str | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
     user_agent: str | None = None,
@@ -129,7 +130,7 @@ Give either `url` or `git`. Without `sha256` or a commit, the first download is 
 **From git**: `rev` is a branch, tag or commit; `submodules=True` fetches the submodules too.
 
 **From a url**, `unpack` says what becomes the output:
-- `"none"` (the default): the downloaded file itself.
+- `"none"` (the default): the downloaded file, as it is.
 - `"tar"`: a directory, the file unpacked as a tar archive, compressed or not (gzip, bzip2,
   xz, zstd: whatever the host's `tar` reads).
 - `"zip"`: a directory, the file unpacked as a zip archive (by xin itself: files,
@@ -138,6 +139,13 @@ Give either `url` or `git`. Without `sha256` or a commit, the first download is 
   concatenated members included), bzip2, xz or zstd, told apart by the file's first bytes.
   For `genome.fa.gz` when only `genome.fa` is wanted; no job, and the `.gz` isn't kept.
   Recompressing (to bgzip, say) is a job's work.
+
+**A file keeps its name in jobs**, as an ingested one does: they see `…/hg38.fa.gz`, alone in its
+directory. It is the last part of the (first) URL's path, without a `?query`; with
+`"decompress"` also without the compression's suffix (`hg38.fa`), and the job id's last segment if
+the URL has none. `name="hg38.fa"` gives it another name (one path segment; not for archives and
+git), which downloads nothing again while the file is in the store. In the store it is a directory
+holding that one file; a Nix expression gets just the file.
 
 `strip` (only with `"tar"` or `"zip"`) drops that many leading path components, as
 `tar --strip-components` does: `strip=1` for the usual `tool-1.2/` top directory of a

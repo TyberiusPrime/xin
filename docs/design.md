@@ -5404,5 +5404,23 @@ name. Paths between objects have to hold everywhere (§5.2), so the name belongs
   stored once more (the bare ones are garbage once no snapshot has them; on the same file system
   they are hard-linked while they are there). A snapshot whose graph has `@<name>` doesn't parse any
   more: no alias, D-163 was hours old.
-- **Not (yet):** a fetched file (`unpack="none"`, `"decompress"`) is still the bare file: its path
-  holds everywhere, but has no name.
+- A fetched file followed in D-182.
+
+**D-182. A fetched file is a directory holding it under its name** (refines D-39, D-150, extends
+D-181; implemented: `name` of `FetchSpec::Url`, `under_other_name` and `remember_file` in
+`xin-sandbox/src/fetch.rs`, `store_renamed` in `xin-store/src/ingest.rs`, `_url_name` in `xin-py`; the
+tests `a_fetched_file_keeps_its_name`, `a_file_fetched_under_a_name`). A download used to be the
+bare `o/<sh>/<hex>`: its path held everywhere, but tools that go by the suffix (`.fa.gz`) saw none.
+- **`name` of a `fetch`** with `unpack` `none` or `decompress` (an error otherwise): the output is
+  `{<name>: file}`, and its users name `"dl/a:out/a.txt"`. Without it, the bare file, as before.
+- **Python always gives one:** `name=`, else the last segment of the first URL's path (decoded, no
+  query; decompressed: without `.gz` and the like, `.tgz` → `.tar`), else the job id's last segment.
+  Not from the server (`Content-Disposition`): the name has to be known before the download.
+- **The name is in the identity, not in the lock key:** the output differs, the download doesn't.
+  Every pin holds.
+- **Another name is no download:** a store that has the file bare (from before this) or under another
+  name gives it, hard-linked in the same store, copied from an attached one. `cache/fetch/` maps the
+  bare file's IH to the last object with it; the bare one is found by its realisation, on remotes
+  too. Under another name on a remote only, it is downloaded from its URL.
+- **Costs:** jobs that get a fetched file run once more. A mirror put first whose file is called
+  otherwise renames the file; `name=` keeps it.
