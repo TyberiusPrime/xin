@@ -14,7 +14,7 @@ use fs_err as fs;
 use xin_store::{HistoryEntry, Ih, Oh, Pass, Snap, Store, TypedId, Value};
 
 use crate::context::Ctx;
-use crate::format::utc;
+use crate::format::{id_cell, id_width, utc};
 use crate::{Res, complete};
 
 pub(crate) type Jobs = BTreeMap<String, BTreeMap<String, Value>>;
@@ -542,10 +542,40 @@ fn outputs_str(job: &BTreeMap<String, Value>) -> String {
     }
 }
 
-fn job_line(job: &BTreeMap<String, Value>) -> String {
-    let mut parts = vec![style::pad(s(job, "state"), 9, style::state)];
+/// How wide a [`job_line`] usually is: its state, IH and one output.
+const JOB_LINE: usize = 44;
+
+/// The columns of a table of jobs' lines (D-173): as wide as the longest state, and an IH
+/// column if any job has one.
+#[derive(Clone, Copy)]
+struct Cols {
+    state: usize,
+    ih: bool,
+}
+
+impl Cols {
+    fn of<'a>(jobs: impl IntoIterator<Item = &'a BTreeMap<String, Value>>) -> Cols {
+        let mut c = Cols {
+            state: 0,
+            ih: false,
+        };
+        for j in jobs {
+            c.state = c.state.max(s(j, "state").len());
+            c.ih |= !s(j, "ih").is_empty();
+        }
+        c
+    }
+}
+
+/// A job's line in a table of jobs with columns `cols`; a job without an IH (a leaf) leaves
+/// its cell blank, so that outputs line up.
+fn job_line(job: &BTreeMap<String, Value>, cols: Cols) -> String {
+    let mut parts = vec![style::pad(s(job, "state"), cols.state, style::state)];
     if !s(job, "ih").is_empty() {
         parts.push(style::faint(&short(s(job, "ih"))));
+    } else if cols.ih {
+        // `ih_` and 12 digits.
+        parts.push(" ".repeat(15));
     }
     let outs = outputs_str(job);
     if !outs.is_empty() {
@@ -1432,8 +1462,10 @@ pub fn show(store: &Store, snap: &Snap) -> Res<()> {
     }
     // The jobs, apart from the head.
     println!();
+    let w = id_width(jobs.keys().map(String::as_str), 2, JOB_LINE);
+    let cols = Cols::of(jobs.values());
     for (id, j) in &jobs {
-        println!("  {} {}", style::pad(id, 24, style::job), job_line(j));
+        println!("{}{}", id_cell("  ", id, w), job_line(j, cols));
     }
     Ok(())
 }
@@ -1508,6 +1540,8 @@ pub fn diff(store: &Store, (a, a_given): (&Snap, &str), (b, b_given): (&Snap, &s
 
     let mut same = 0;
     let ids: std::collections::BTreeSet<&String> = ja.keys().chain(jb.keys()).collect();
+    let w = id_width(ids.iter().map(|id| id.as_str()), 2, JOB_LINE);
+    let cols = Cols::of(ja.values().chain(jb.values()));
     for id in ids {
         match (ja.get(id), jb.get(id)) {
             (Some(_), None) if was.contains(id) => {}
@@ -1515,16 +1549,16 @@ pub fn diff(store: &Store, (a, a_given): (&Snap, &str), (b, b_given): (&Snap, &s
                 let old = renamed[id];
                 let mut what = vec![format!("renamed from {old}")];
                 what.extend(changes(&ja[old], y));
-                println!("~ {id:<24} {}", what.join("; "));
+                println!("{}{}", id_cell("~ ", id, w), what.join("; "));
             }
-            (None, Some(j)) => println!("+ {id:<24} {}", job_line(j)),
-            (Some(j), None) => println!("- {id:<24} {}", job_line(j)),
+            (None, Some(j)) => println!("{}{}", id_cell("+ ", id, w), job_line(j, cols)),
+            (Some(j), None) => println!("{}{}", id_cell("- ", id, w), job_line(j, cols)),
             (Some(x), Some(y)) => {
                 let what = changes(x, y);
                 if what.is_empty() {
                     same += 1;
                 } else {
-                    println!("~ {id:<24} {}", what.join("; "));
+                    println!("{}{}", id_cell("~ ", id, w), what.join("; "));
                 }
             }
             (None, None) => unreachable!(),

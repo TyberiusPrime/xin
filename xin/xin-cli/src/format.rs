@@ -159,6 +159,41 @@ pub(crate) fn wrap(line: &str, hang: usize, width: Option<usize>) -> Vec<String>
     }
 }
 
+/// How wide a column of job ids is (D-173): as the longest id, so that a table is no wider than
+/// it needs to be. On a terminal, at most what leaves `rest` columns for what follows `lead` and
+/// the id (and at least 16): [`id_cell`] gives a longer id a line of its own. In a pipe, as wide
+/// as the longest id, each job on one line.
+pub(crate) fn id_width<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    lead: usize,
+    rest: usize,
+) -> usize {
+    let longest = ids
+        .into_iter()
+        .map(|i| i.chars().count())
+        .max()
+        .unwrap_or(0);
+    match terminal_width() {
+        Some(w) => longest.min(w.saturating_sub(lead + 1 + rest).max(16)),
+        None => longest,
+    }
+}
+
+/// `lead` (`  `, `+ `), `id` bold and padded to `width`, a space: where the rest of its line
+/// starts. An id longer than `width` is alone on its line, and the rest starts below, in the
+/// column.
+pub(crate) fn id_cell(lead: &str, id: &str, width: usize) -> String {
+    if id.chars().count() <= width {
+        format!("{lead}{} ", crate::style::pad(id, width, crate::style::job))
+    } else {
+        format!(
+            "{lead}{}\n{} ",
+            crate::style::job(id),
+            " ".repeat(lead.chars().count() + width)
+        )
+    }
+}
+
 /// The width of the terminal stdout is, if it is one.
 fn terminal_width() -> Option<usize> {
     // SAFETY: TIOCGWINSZ fills a winsize; the fd is stdout's.
@@ -244,6 +279,18 @@ pub(crate) fn secs(us: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn id_columns() {
+        // In tests stdout is no terminal: as wide as the longest id.
+        assert_eq!(id_width(["a", "sample/s12", "b/c"], 2, 44), 10);
+        assert_eq!(id_cell("  ", "a/b", 6), "  a/b    ");
+        // Too long for the column: alone, and the rest starts below, in the column.
+        assert_eq!(
+            id_cell("+ ", "count/shuffled/count", 8),
+            "+ count/shuffled/count\n           "
+        );
+    }
 
     #[test]
     fn rates() {

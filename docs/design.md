@@ -5283,3 +5283,14 @@ output's store path look like the values that matter.
   `xin snapshot diff`'s `+`/`-` lines, which share the job line); `(gone)`, `left out` yellow,
   `CONFLICT` red. A blank line parts the head from the jobs, and the sources are one a line,
   the first with the hint, the others below it in the value column.
+
+**D-173. Tables of jobs are as wide as their ids** (implemented: `id_width`, `id_cell` in
+`xin-cli/src/format.rs`, `Cols` in `xin-cli/src/snapshot.rs`; refines D-172). `xin snapshot
+show` and `xin snapshot diff` padded job ids to 24 columns: short ids left a gap, longer ones
+pushed their line out of the table.
+- **The id column is as wide as the longest id.** On a terminal (its width from `TIOCGWINSZ`)
+  at most what leaves about 44 columns for the rest of the line (state, IH, one output), and at
+  least 16; a longer id is alone on its line, and the rest of it starts on the next, in the
+  column. In a pipe there is no cap: one line a job, for `grep` and `awk`.
+- **The state column is as wide as the longest state** (`referenced` is 10), and a job without
+  an IH (a leaf) leaves its IH cell blank when others have one, so outputs and Nix paths line up.
