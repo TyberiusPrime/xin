@@ -145,7 +145,8 @@ Change a weight, save, and watch the summaries update. Stop it with Ctrl-C.
 
 The bottom row of the terminal says what xin does at the moment: how many jobs are done,
 running, waiting for CPUs or for their inputs, and how much CPU and memory the build uses.
-Press Enter to list the jobs running now, with how long each has run, `f` for the jobs that
+Press Enter to list the jobs running now, with how long each has run and, from earlier runs,
+how long it is expected to (`1:02 of ~3:05`), `f` for the jobs that
 failed, `x` to let the running jobs finish but start no new ones (`xin watch` then waits for
 the next change, `xin build` ends; `x` again carries on), `q` in `xin watch` to finish this
 version and then exit, and `?` for the keys.

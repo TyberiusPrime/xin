@@ -1595,6 +1595,14 @@ impl<'a, 'f> Engine<'a, 'f> {
                     id: id.clone(),
                     started: *self.task_started.get(task)?,
                     network: is_fetch(id) || is_netbuild(id),
+                    expected: match graph.nodes.get(id) {
+                        Some(Node::Build(b)) => self
+                            .estimates
+                            .get(id, &b.group(id))
+                            .and_then(|l| l.wall_ms)
+                            .map(std::time::Duration::from_millis),
+                        _ => None,
+                    },
                 })
             })
             .collect();

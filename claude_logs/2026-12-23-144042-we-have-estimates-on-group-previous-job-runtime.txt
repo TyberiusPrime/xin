@@ -1,0 +1,216 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ We have estimates on group & previous job runtime. I build/watch 'enter', add 
+  that guestimate                                                               
+
+  Searched for 2 patterns, ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● Looking at how Enter's "what runs now" report is built so I can add each job's
+  expected runtime next to its elapsed time.
+
+  Searched for 2 patterns, listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+
+● Found it: Enter's report lives in statusbar.rs, and the engine already knows
+  each job's estimate. Now wiring the estimate through Task.
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  xin/xin-cli/src/statusbar.rs:764:            Task {
+     xin/xin-cli/src/statusbar.rs:769:            Task {
+     xin/xin-graph/src/eval/engine.rs:1594:                Some(Task {
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +8
+      1595                      id: id.clone(),
+      1596                      started: *self.task_started.get(task)?,
+      1597                      network: is_fetch(id) || is_netbuild(id),
+      1598 +                    expected: match graph.nodes.get(id) {    
+      1599 +                        Some(Node::Build(b)) => self         
+      1600 +                            .estimates                       
+      1601 +                            .get(id, &b.group(id))           
+      1602 +                            .and_then(|l| l.wall_ms)         
+      1603 +                            .map(std::time::Duration::from_mi
+           +llis),                                                       
+      1604 +                        _ => None,                           
+      1605 +                    },                                       
+      1606                  })
+      1607              })
+      1608              .collect();
+  ⎿  Updated xin/xin-graph/src/eval/mod.rs +3
+      427      pub started: std::time::Instant,
+      428      /// A fetch or a netbuild: it waits on the network.
+      429      pub network: bool,
+      430 +    /// How long it is expected to run (D-175): its own last r
+          +un's wall time, else the median                               
+      431 +    /// of its group's (D-53); `None` without either.         
+      432 +    pub expected: Option<std::time::Duration>,                
+      433  }
+      434 
+      435  impl Load {
+
+● Now the report: an of ~m:ss column, shown only when some running job has an
+  estimate.
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-cli/src/statusbar.rs'…)
+  ⎿  812:                "       1:02 of ~3:05  ▸ a/slow",
+     820:            "✔1 ✘1+1 ∑10 │ ▸1 ↓3 ⋯1 ∘2 ↯1 │ 0:00 · 0:00–1:02 │ cpu
+      1.5/8 mem 1.0G"
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +20 -6
+      225      }
+      226 
+      227      /// What runs now, for a person who asked (Enter, D-107): 
+           a `---` line, then the status
+      228 -    /// line's groups in words (D-136), then each running task
+          - with how long it has run,                                    
+      229 -    /// longest first.                                        
+      228 +    /// line's groups in words (D-136), then each running task
+          + with how long it has run and                                 
+      229 +    /// how long it is expected to (D-175), longest first.    
+      230      pub fn running_report(&self) -> Vec<String> {
+      231          self.read(|st| {
+      232              let phase = st
+     ...
+      281                      l.blocked()
+      282                  ),
+      283              ];
+      284 -            out.extend(l.jobs.iter().map(|t| {                
+      284 +            // What each is expected to take, from earlier run
+          +s (D-175): a column only if any                               
+      285 +            // has an estimate.                               
+      286 +            let expected: Vec<String> = l                     
+      287 +                .jobs                                         
+      288 +                .iter()                                       
+      289 +                .map(|t| {                                    
+      290 +                    t.expected                                
+      291 +                        .map(|e| format!(" of ~{}", clock(e)))
+      292 +                        .unwrap_or_default()                  
+      293 +                })                                            
+      294 +                .collect();                                   
+      295 +            let width = expected.iter().map(|e| e.chars().coun
+          +t()).max().unwrap_or(0);                                      
+      296 +            out.extend(l.jobs.iter().zip(&expected).map(|(t, e
+          +)| {                                                          
+      297                  format!(
+      286 -                    "    {:>7}  {} {}",                       
+      298 +                    "    {:>7}{e:<width$}  {} {}",            
+      299                      clock(t.started.elapsed()),
+      300                      if t.network { '↓' } else { '▸' },
+      301                      t.id
+     ...
+      777                  id: "a/slow".to_owned(),
+      778                  started: now - Duration::from_secs(62),
+      779                  network: false,
+      780 +                expected: Some(Duration::from_secs(185)),     
+      781              },
+      782              Task {
+      783                  id: "f".to_owned(),
+     … +16 lines (ctrl+o to expand)
+
+● Updating help text, docs and the design record, then building and testing.
+
+● Bash(sed -i 's|"    Enter   the jobs running now, and how long each has
+      run",|"    Enter   the jobs running now, how long each has run and is
+      expected to",|' xin/xin…)
+  ⎿  The bottom row of the terminal says what xin does at the moment: how m
+     any jobs are done,
+     running, waiting for CPUs or for their inputs, and how much CPU and me
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/keys.rs +1 -1
+      163  fn help(watching: bool) -> Vec<String> {
+      164      let mut keys = vec![
+      165          "--- keys",
+      166 -        "    Enter   the jobs running now, and how long each h
+          -as run",                                                      
+      166 +        "    Enter   the jobs running now, how long each has r
+          +un and is expected to",                                       
+      167          "    f       the jobs of this version that went wrong"
+           ,
+      168          "    x       finish the jobs running now, start no new
+            ones (again: carry on)",
+      169      ];
+
+● Bash(sed -i 's|Press Enter to list the jobs running now, with how long each
+      has run, `f` for the jobs that|Press Enter to list the jobs running now,
+      with how long ea…)
+  ⎿  `cargo metadata` exited with an error: error: manifest path `/home/fin
+     kernagel/upstream/xin2/xin/xin/Cargo.toml` does not exist
+     … +27 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/tutorials/data-driven.md +2 -1
+      145 
+      146  The bottom row of the terminal says what xin does at the momen
+           t: how many jobs are done,
+      147  running, waiting for CPUs or for their inputs, and how much CP
+           U and memory the build uses.
+      148 -Press Enter to list the jobs running now, with how long each h
+          -as run, `f` for the jobs that                                 
+      148 +Press Enter to list the jobs running now, with how long each h
+          +as run and, from earlier runs,                                
+      149 +how long it is expected to (`1:02 of ~3:05`), `f` for the jobs
+          + that                                                         
+      150  failed, `x` to let the running jobs finish but start no new on
+           es (`xin watch` then waits for
+      151  the next change, `xin build` ends; `x` again carries on), `q`
+           in `xin watch` to finish this
+      152  version and then exit, and `?` for the keys.
+  ⎿  Updated docs/design.md +10
+      5309    and blocked jobs are still only counted, in the header.
+      5310  - **The header** (`build <snap> [HEAD]: …`) goes with the blo
+            cks on a terminal, on stderr when
+      5311    piped, as before. The tab-separated table is gone: `--json`
+             is for scripts, unchanged.
+      5312 +                                                             
+      5313 +**D-175. Enter's report says how long each running job is exp
+           +ected to take** (implemented:                                
+      5314 +`Task::expected` in `xin-graph/src/eval/mod.rs`, `running_rep
+           +ort` in `xin-cli/src/statusbar.rs`;                          
+      5315 +refines D-53, D-107, D-136). The estimates of D-53/D-171 orde
+           +red the queue and sized memory                               
+      5316 +reservations, but a person looking at a long job couldn't tel
+           +l whether it was nearly done.                                
+      5317 +- **Each running build: `1:02 of ~3:05`**, its elapsed time a
+           +nd its expected wall time: the                               
+      5318 +  job's own last run, else the median of its group's runs (th
+           +e same figure the queue's                                    
+      5319 +  priorities use). It is a guess, hence the `~`; a job past i
+           +t simply shows more than it.                                 
+      5320 +- **Jobs without an estimate** (fetches, a group's first memb
+           +ers) leave the column blank; when                            
+      5321 +  none has one the report is as before. The status line itsel
+           +f stays as it is: no room.                                   
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Tests and clippy pass. Checking whether the generated reference includes the
+  keys help, then committing.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Pressing Enter in xin build / xin watch now shows each running job's expected
+  runtime next to how long it has run:
+
+         1:02 of ~3:05  ▸ a/slow
+         0:00           ↓ f
+
+  - Where the estimate comes from: the job's own last run if it has one,
+    otherwise the median of its group's runs. This is the same number the queue
+    already uses for priorities.
+  - Jobs with no estimate (fetches, or the first jobs in a new group) leave the
+    column blank. If no running job has one, the report looks exactly as before.
+  - When a job runs over its estimate it just shows the bigger elapsed time;
+    there's no warning or colour.
+
+  The main change is in xin-cli/src/statusbar.rs, fed by a new expected field on
+  the running-job record in xin-graph/src/eval/mod.rs. I also updated the ? key
+  help, the Enter sentence in the data-driven tutorial and the existing report
+  test, and recorded the decision as D-175 in docs/design.md.
+
+  cargo fmt, cargo nextest run (394 passed, 2 skipped) and cargo clippy 
+  --all-targets are all clean, and it's committed with jj. I haven't tried it in
+  a real terminal build; the only check of the new output is the updated unit
+  test.
+
+✻ Cooked for 2m 4s · done 2:37 PM

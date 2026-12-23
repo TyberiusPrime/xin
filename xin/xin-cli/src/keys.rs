@@ -163,7 +163,7 @@ fn quit(status: &Status) -> Vec<String> {
 fn help(watching: bool) -> Vec<String> {
     let mut keys = vec![
         "--- keys",
-        "    Enter   the jobs running now, and how long each has run",
+        "    Enter   the jobs running now, how long each has run and is expected to",
         "    f       the jobs of this version that went wrong",
         "    x       finish the jobs running now, start no new ones (again: carry on)",
     ];

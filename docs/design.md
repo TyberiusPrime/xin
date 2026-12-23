@@ -5309,3 +5309,13 @@ wrong, while the build had already said it.
   and blocked jobs are still only counted, in the header.
 - **The header** (`build <snap> [HEAD]: …`) goes with the blocks on a terminal, on stderr when
   piped, as before. The tab-separated table is gone: `--json` is for scripts, unchanged.
+
+**D-175. Enter's report says how long each running job is expected to take** (implemented:
+`Task::expected` in `xin-graph/src/eval/mod.rs`, `running_report` in `xin-cli/src/statusbar.rs`;
+refines D-53, D-107, D-136). The estimates of D-53/D-171 ordered the queue and sized memory
+reservations, but a person looking at a long job couldn't tell whether it was nearly done.
+- **Each running build: `1:02 of ~3:05`**, its elapsed time and its expected wall time: the
+  job's own last run, else the median of its group's runs (the same figure the queue's
+  priorities use). It is a guess, hence the `~`; a job past it simply shows more than it.
+- **Jobs without an estimate** (fetches, a group's first members) leave the column blank; when
+  none has one the report is as before. The status line itself stays as it is: no room.

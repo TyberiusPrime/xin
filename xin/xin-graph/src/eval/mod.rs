@@ -427,6 +427,9 @@ pub struct Task {
     pub started: std::time::Instant,
     /// A fetch or a netbuild: it waits on the network.
     pub network: bool,
+    /// How long it is expected to run (D-175): its own last run's wall time, else the median
+    /// of its group's (D-53); `None` without either.
+    pub expected: Option<std::time::Duration>,
 }
 
 impl Load {

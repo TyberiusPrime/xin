@@ -225,8 +225,8 @@ impl Status {
     }
 
     /// What runs now, for a person who asked (Enter, D-107): a `---` line, then the status
-    /// line's groups in words (D-136), then each running task with how long it has run,
-    /// longest first.
+    /// line's groups in words (D-136), then each running task with how long it has run and
+    /// how long it is expected to (D-175), longest first.
     pub fn running_report(&self) -> Vec<String> {
         self.read(|st| {
             let phase = st
@@ -281,9 +281,21 @@ impl Status {
                     l.blocked()
                 ),
             ];
-            out.extend(l.jobs.iter().map(|t| {
+            // What each is expected to take, from earlier runs (D-175): a column only if any
+            // has an estimate.
+            let expected: Vec<String> = l
+                .jobs
+                .iter()
+                .map(|t| {
+                    t.expected
+                        .map(|e| format!(" of ~{}", clock(e)))
+                        .unwrap_or_default()
+                })
+                .collect();
+            let width = expected.iter().map(|e| e.chars().count()).max().unwrap_or(0);
+            out.extend(l.jobs.iter().zip(&expected).map(|(t, e)| {
                 format!(
-                    "    {:>7}  {} {}",
+                    "    {:>7}{e:<width$}  {} {}",
                     clock(t.started.elapsed()),
                     if t.network { '↓' } else { '▸' },
                     t.id
@@ -765,11 +777,13 @@ mod tests {
                 id: "a/slow".to_owned(),
                 started: now - Duration::from_secs(62),
                 network: false,
+                expected: Some(Duration::from_secs(185)),
             },
             Task {
                 id: "f".to_owned(),
                 started: now,
                 network: true,
+                expected: None,
             },
         ];
         let l = Load {
@@ -795,8 +809,8 @@ mod tests {
             [
                 "    ✔ 1 ok, ✘ 1 failed, 1 skipped, of ∑ 10",
                 "    ▸ 1 running · ↓ 3 network (2 looking up, 1 fetching) · ⋯ 1 waiting for CPU/memory · ∘ 2 waiting for inputs",
-                "       1:02  ▸ a/slow",
-                "       0:00  ↓ f",
+                "       1:02 of ~3:05  ▸ a/slow",
+                "       0:00           ↓ f",
                 "    and 1 cancelled job of an earlier version, stopping"
             ]
         );
