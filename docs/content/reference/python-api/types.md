@@ -8,9 +8,9 @@ weight: 100
 
 # Types
 
-For annotations in libraries; a program rarely names them.
+`xin.types`: for annotations in libraries; a program rarely names them.
 
-## `xin.Arg` {#Arg}
+## `xin.types.Arg` {#Arg}
 
 ```python
 type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secret | Sequence[Ref] | Mapping[str, Ref]
@@ -18,13 +18,13 @@ type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secre
 
 One item of a job's `args=`: one argument, or one per path for a list or dict of nodes.
 
-## `xin.Caller` {#Caller}
+## `xin.types.Caller` {#Caller}
 
 A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`.
 
 The base is that of the enclosing `xin.under(prefix, base=…)`, where the library is used.
 
-## `xin.Code` {#Code}
+## `xin.types.Code` {#Code}
 
 Python code made importable by `use`.
 
@@ -33,7 +33,7 @@ exactly the files the graph program loaded.
 
 - `name: str`: The module name to `import`.
 
-## `xin.Export` {#Export}
+## `xin.types.Export` {#Export}
 
 ```python
 type Export = bool | str | Mapping[str, bool]
@@ -43,7 +43,7 @@ Where a node goes: what `export=` and [`Node.export`](nodes.md#Node.export) take
 export; an export's name (`"tools"`): its `out` there; a dict of outputs (`{"pdf": True, "png":
 True}`): those to `default`; `False`: nowhere.
 
-## `xin.ExportMap` {#ExportMap}
+## `xin.types.ExportMap` {#ExportMap}
 
 ```python
 type ExportMap = Literal[False] | str | Mapping[str, bool | str]
@@ -52,14 +52,14 @@ type ExportMap = Literal[False] | str | Mapping[str, bool | str]
 What `xin.under(export=)` takes. `False` drops the exports made inside, a name sends them all
 there, a dict maps them by name (`"*"`: every name it doesn't mention; `True` keeps the name).
 
-## `xin.ExportRef` {#ExportRef}
+## `xin.types.ExportRef` {#ExportRef}
 
 An export, from `xin.exports[name]`.
 
 To take into another (`xin.export("default", xin.exports["qc"])`) or take out of one
 ([`xin.unexport`](graph.md#unexport)).
 
-## `xin.Exportable` {#Exportable}
+## `xin.types.Exportable` {#Exportable}
 
 ```python
 type Exportable = Node | Output | Selection | ExportRef | str
@@ -68,7 +68,7 @@ type Exportable = Node | Output | Selection | ExportRef | str
 What [`xin.export`](graph.md#export) and [`xin.unexport`](graph.md#unexport) take: a node, an output, `xin.tree[…]`, `xin.exports[…]` or
 a job id.
 
-## `xin.Exports` {#Exports}
+## `xin.types.Exports` {#Exports}
 
 All exports, by name, to take one into another: `xin.exports["qc"]`.
 
@@ -82,7 +82,7 @@ The export `name`, to take in whole: `xin.export("default", xin.exports["qc"])`.
 Export names are global: `under` neither prefixes nor maps them here. It must exist
 when the graph is written.
 
-## `xin.Here` {#Here}
+## `xin.types.Here` {#Here}
 
 A path next to the code that wrote it, from [`xin.here`](data.md#here).
 
@@ -93,7 +93,7 @@ and [`xin.reference`](data.md#reference) take it.
 - `at: Node | Output | None`: The node or output the code came from, or None for a project file.
 - `sub: str`: The path: relative to the project's root, or inside `at` ("" for all of it).
 
-## `xin.InputValue` {#InputValue}
+## `xin.types.InputValue` {#InputValue}
 
 ```python
 type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
@@ -101,7 +101,7 @@ type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
 
 One of a job's `inputs=`: a reference, or a list or dict of them.
 
-## `xin.NixValue` {#NixValue}
+## `xin.types.NixValue` {#NixValue}
 
 ```python
 type NixValue = None | bool | int | float | str | Template | Sequence[NixValue] | Mapping[str, NixValue]
@@ -109,14 +109,14 @@ type NixValue = None | bool | int | float | str | Template | Sequence[NixValue] 
 
 What a Nix expression's t-string takes as a value: data, or Nix code as a t-string.
 
-## `xin.Read` {#Read}
+## `xin.types.Read` {#Read}
 
 A question to xin about a node's output ([`xin.read_text`](reads.md#read_text), [`xin.ls`](reads.md#ls), `node.version`, …),
 asked when it is made, so reads made before any is awaited are sent together. Awaited for
 its answer; one never awaited is reported when the program ends, one put into a script or
 field is an error.
 
-## `xin.Ref` {#Ref}
+## `xin.types.Ref` {#Ref}
 
 ```python
 type Ref = Node | Output | Code | str
@@ -124,7 +124,7 @@ type Ref = Node | Output | Code | str
 
 What stands for a job's output: a node, one of its outputs, code from [`xin.use`](graph.md#use), or a job id.
 
-## `xin.Remote` {#Remote}
+## `xin.types.Remote` {#Remote}
 
 A xin server, from [`xin.project.remote`](project.md#remote).
 
@@ -136,7 +136,7 @@ Its signed results count as built and are downloaded where needed. Not a place f
 - `keys: tuple[str, ...]`: The public keys (`<name>:<base64>`, as `xin key public` prints them) the project trusts.
 - `ssh: str | None`: Where `xin push` copies to: `[user@]host:/absolute/path/of/the/store`.
 
-## `xin.Secret` {#Secret}
+## `xin.types.Secret` {#Secret}
 
 A secret, by name, from [`xin.secret`](jobs.md#secret).
 
@@ -151,7 +151,7 @@ secret.path: str
 
 Where the job finds it: `/run/secrets/<name>`.
 
-## `xin.Selection` {#Selection}
+## `xin.types.Selection` {#Selection}
 
 The nodes a `tree[...]` pattern matches.
 
@@ -172,7 +172,7 @@ The pattern is matched when the graph is written, so nodes declared later are in
 A pattern that matches nothing is an error. As for [`Node.set`](nodes.md#Node.set), changing a field that is
 already given needs `override=True`.
 
-## `xin.Store` {#Store}
+## `xin.types.Store` {#Store}
 
 One of the project's other stores, from [`xin.project.store`](project.md#store).
 
@@ -184,7 +184,17 @@ A lookup for builds, fetches and ingests, and a place for outputs (`build(store=
 - `default: bool`: Builds that name no store put their outputs here.
 - `local: bool`: The name stands for the project store: a library's store is this project's own.
 
-## `xin.Tree` {#Tree}
+## `xin.types.SubPath` {#SubPath}
+
+A path inside an output: `node / "bin/perl"`, or `node.path("bin/perl")`. Only for scripts.
+
+In a script it becomes `$in_<name>/bin/perl`; the job's input is the whole output, so its
+identity doesn't depend on which paths the script names (the script text does).
+
+- `of: Node | Output`: The node or output the path is in.
+- `sub: str`: The relative path, e.g. `"bin/perl"`.
+
+## `xin.types.Tree` {#Tree}
 
 All nodes, by job id, to change many at once: `xin.tree["align/*"].set(cpus=4)`.
 
@@ -203,3 +213,86 @@ zero or more segments; everything else is literal (no `[...]` or `{a,b}`).
 
 Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
 is written, so nodes declared later are included; matching nothing is an error.
+
+## `xin.types.Packages` {#Packages}
+
+A flake's package set, configured (nixpkgs' `config`, overlays): from [`Flake.with_`](nix.md#Flake.with_).
+
+```python
+unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+unfree.pkg("ipmiview")          # /unfree/ipmiview
+```
+
+Declares nix nodes with `pkg` and `expr`, as the flake does.
+
+Config and overlays are part of each node's expression, so changing them rebuilds what
+uses them. Which flakes take them:
+- `config` (and `allow_unfree`) needs a nixpkgs package set (nixpkgs, a fork, or a flake
+  that re-exports `import nixpkgs { … }`): it is imported again with the flake's config and
+  yours over it, and its overlays followed by yours;
+- `overlays` alone need an extensible set: nixpkgs' (`appendOverlays`), or one made with
+  `lib.makeExtensible` (`extend`) or `lib.makeScope` (`overrideScope`);
+- a plain attribute set takes neither (Nix reports it when it evaluates the node).
+
+- `flake: Flake`
+- `under: str`: The prefix of default ids, as [`xin.under`](graph.md#under)'s: absolute with a leading `/`.
+- `config: dict[str, Any]`
+- `overlays: tuple[str, ...]`: Each rendered to Nix code.
+- `inputs: dict[str, Node | Output]`
+
+### `Packages.with_` {#Packages.with_}
+
+```python
+def Packages.with_(
+    *,
+    under: str | None = None,
+    config: Mapping[str, Any] | None = None,
+    allow_unfree: bool | None = None,
+    overlays: Sequence[str | Template] = (),
+    inputs: Mapping[str, Node | Output] | None = None,
+) -> Packages
+```
+
+These packages, changed (this set stays as it is):
+- `under`: the prefix of default ids (`/unfree` → `/unfree/<attr>`), as [`xin.under`](graph.md#under)'s
+  (relative: under the [`xin.under`](graph.md#under) where a package is declared). Only ids change:
+  [`xin.project.follow`](project.md#follow) still matches the flake's name;
+- `config`: nixpkgs' config, over this set's (`{"cudaSupport": True}`);
+  `allow_unfree=True` is `config={"allowUnfree": True}`;
+- `overlays`: Nix code, `final: prev: { … }`, after this set's. A t-string's values become
+  Nix values; sources go in by name with `inputs`, as `inputs.<name>`:
+  `with_(overlays=[t"final: prev: {{ tool = prev.tool.overrideAttrs {{ src = inputs.src; }}; }}"],
+  inputs={"src": xin.fetch(…)})`.
+
+### `Packages.pkg` {#Packages.pkg}
+
+```python
+def Packages.pkg(
+    attr: str | None = None,
+    *,
+    id: str | None = None,
+    export: Export = False,
+) -> Node
+```
+
+One package: `pkgs.pkg("python3")` is `<under>/python3`, or `id=`. `attr` may be a
+path, `"python3Packages.numpy"`, and pick outputs as Nix does: `"perl^out"`,
+`"openssl^out,dev"`, `"openssl^*"` (the id leaves them out: `<under>/perl`).
+Without `attr`, the flake's default package, at `<under>` itself (not configured
+sets: their config and overlays apply to the package set, not to the flake's packages).
+`export`: where it goes ([`Export`](#Export)), as `node.export()`.
+
+### `Packages.expr` {#Packages.expr}
+
+```python
+def Packages.expr(
+    id: str,
+    expr: str | Template,
+    *,
+    inputs: Mapping[str, Node | Output] | None = None,
+    export: Export = False,
+) -> Node
+```
+
+A node from `expr`, a Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
+[`xin.nix`](nix.md#nix)): `pkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")`.

@@ -127,7 +127,7 @@ When you write a library:
 
   ```python
   @functools.cache
-  def genome_size(genome: xin.Node) -> xin.Read[str]:
+  def genome_size(genome: xin.Node) -> xin.types.Read[str]:
       return xin.read(genome, "size.txt")
 
   size = int(await genome_size(g))

@@ -56,7 +56,6 @@ Packages and Nix expressions, pinned.
 | [`xin.nix`](nix.md#nix) | Tools from Nix: one store path, pinned in `xin.lock` on first use. |
 | [`xin.flake`](nix.md#flake) | A named, pinned flake, to take packages from. |
 | [`xin.Flake`](nix.md#Flake) | A named flake, from [`xin.flake`](nix.md#flake): its packages with [`Flake.pkg`](nix.md#Flake.pkg), [`Flake.expr`](nix.md#Flake.expr) and [`Flake.with_`](nix.md#Flake.with_). |
-| [`xin.Packages`](nix.md#Packages) | A flake's package set, configured (nixpkgs' `config`, overlays): from [`Flake.with_`](nix.md#Flake.with_). |
 
 ## [Reading outputs](reads.md)
 
@@ -96,7 +95,6 @@ What the declaring functions return.
 |---|---|
 | [`xin.Node`](nodes.md#Node) | A node of the graph, referred to by its job id. |
 | [`xin.Output`](nodes.md#Output) | One named output of a node: `node.out("stats")`. |
-| [`xin.SubPath`](nodes.md#SubPath) | A path inside an output: `node / "bin/perl"`, or `node.path("bin/perl")`. |
 | [`xin.XinError`](nodes.md#XinError) | A mistake in the graph program. |
 
 ## [Project settings](project.md)
@@ -114,28 +112,30 @@ What the declaring functions return.
 
 ## [Types](types.md)
 
-For annotations in libraries; a program rarely names them.
+`xin.types`: for annotations in libraries; a program rarely names them.
 
 | | |
 |---|---|
-| [`xin.Arg`](types.md#Arg) | One item of a job's `args=`: one argument, or one per path for a list or dict of nodes. |
-| [`xin.Caller`](types.md#Caller) | A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`. |
-| [`xin.Code`](types.md#Code) | Python code made importable by `use`. |
-| [`xin.Export`](types.md#Export) | Where a node goes: what `export=` and [`Node.export`](nodes.md#Node.export) take. |
-| [`xin.ExportMap`](types.md#ExportMap) | What `xin.under(export=)` takes. |
-| [`xin.ExportRef`](types.md#ExportRef) | An export, from `xin.exports[name]`. |
-| [`xin.Exportable`](types.md#Exportable) | What [`xin.export`](graph.md#export) and [`xin.unexport`](graph.md#unexport) take: a node, an output, `xin.tree[…]`, `xin.exports[…]` or a job id. |
-| [`xin.Exports`](types.md#Exports) | All exports, by name, to take one into another: `xin.exports["qc"]`. |
-| [`xin.Here`](types.md#Here) | A path next to the code that wrote it, from [`xin.here`](data.md#here). |
-| [`xin.InputValue`](types.md#InputValue) | One of a job's `inputs=`: a reference, or a list or dict of them. |
-| [`xin.NixValue`](types.md#NixValue) | What a Nix expression's t-string takes as a value: data, or Nix code as a t-string. |
-| [`xin.Read`](types.md#Read) | A question to xin about a node's output ([`xin.read_text`](reads.md#read_text), [`xin.ls`](reads.md#ls), `node.version`, …), asked when it is made, so reads made before any is awaited are sent together. |
-| [`xin.Ref`](types.md#Ref) | What stands for a job's output: a node, one of its outputs, code from [`xin.use`](graph.md#use), or a job id. |
-| [`xin.Remote`](types.md#Remote) | A xin server, from [`xin.project.remote`](project.md#remote). |
-| [`xin.Secret`](types.md#Secret) | A secret, by name, from [`xin.secret`](jobs.md#secret). |
-| [`xin.Selection`](types.md#Selection) | The nodes a `tree[...]` pattern matches. |
-| [`xin.Store`](types.md#Store) | One of the project's other stores, from [`xin.project.store`](project.md#store). |
-| [`xin.Tree`](types.md#Tree) | All nodes, by job id, to change many at once: `xin.tree["align/*"].set(cpus=4)`. |
+| [`xin.types.Arg`](types.md#Arg) | One item of a job's `args=`: one argument, or one per path for a list or dict of nodes. |
+| [`xin.types.Caller`](types.md#Caller) | A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`. |
+| [`xin.types.Code`](types.md#Code) | Python code made importable by `use`. |
+| [`xin.types.Export`](types.md#Export) | Where a node goes: what `export=` and [`Node.export`](nodes.md#Node.export) take. |
+| [`xin.types.ExportMap`](types.md#ExportMap) | What `xin.under(export=)` takes. |
+| [`xin.types.ExportRef`](types.md#ExportRef) | An export, from `xin.exports[name]`. |
+| [`xin.types.Exportable`](types.md#Exportable) | What [`xin.export`](graph.md#export) and [`xin.unexport`](graph.md#unexport) take: a node, an output, `xin.tree[…]`, `xin.exports[…]` or a job id. |
+| [`xin.types.Exports`](types.md#Exports) | All exports, by name, to take one into another: `xin.exports["qc"]`. |
+| [`xin.types.Here`](types.md#Here) | A path next to the code that wrote it, from [`xin.here`](data.md#here). |
+| [`xin.types.InputValue`](types.md#InputValue) | One of a job's `inputs=`: a reference, or a list or dict of them. |
+| [`xin.types.NixValue`](types.md#NixValue) | What a Nix expression's t-string takes as a value: data, or Nix code as a t-string. |
+| [`xin.types.Read`](types.md#Read) | A question to xin about a node's output ([`xin.read_text`](reads.md#read_text), [`xin.ls`](reads.md#ls), `node.version`, …), asked when it is made, so reads made before any is awaited are sent together. |
+| [`xin.types.Ref`](types.md#Ref) | What stands for a job's output: a node, one of its outputs, code from [`xin.use`](graph.md#use), or a job id. |
+| [`xin.types.Remote`](types.md#Remote) | A xin server, from [`xin.project.remote`](project.md#remote). |
+| [`xin.types.Secret`](types.md#Secret) | A secret, by name, from [`xin.secret`](jobs.md#secret). |
+| [`xin.types.Selection`](types.md#Selection) | The nodes a `tree[...]` pattern matches. |
+| [`xin.types.Store`](types.md#Store) | One of the project's other stores, from [`xin.project.store`](project.md#store). |
+| [`xin.types.SubPath`](types.md#SubPath) | A path inside an output: `node / "bin/perl"`, or `node.path("bin/perl")`. |
+| [`xin.types.Tree`](types.md#Tree) | All nodes, by job id, to change many at once: `xin.tree["align/*"].set(cpus=4)`. |
+| [`xin.types.Packages`](types.md#Packages) | A flake's package set, configured (nixpkgs' `config`, overlays): from [`Flake.with_`](nix.md#Flake.with_). |
 
 ## Common parameters {#common}
 
@@ -188,4 +188,4 @@ def samtools() -> xin.Node:
 **Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
 
-**Project settings**, such as other stores and one nixpkgs for all, are in `xin.project`.
+**Project settings**, such as other stores and one nixpkgs for all, are in `xin.project`; types for annotations in `xin.types`.

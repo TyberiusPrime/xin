@@ -5355,5 +5355,14 @@ say so.
   use the builder alone; `sh.retention` was there only because everything was.
 - **No aliases** (as in D-70): `xin.store` is an error that says where it is. Decisions before this
   one use the old names.
-- **A stub per public module.** Their names come from the child, which runs the program, so the
-  parent takes only `<identifier>.pyi`.
+- **A stub per public module,** each a package (`.xin/py/xin/project/__init__.pyi`: pyright finds
+  no source for an imported `project.pyi` and says so). Their names come from the child, which runs
+  the program, so the parent takes only identifiers.
+
+**D-179. `xin.types` holds the types for annotations** (implemented: `py/xin/types.py`; the test
+`project_settings_are_in_a_module_of_their_own`). 26 of the 61 names were types and constants, seven
+of them about exports (`export`, `exports`, `Export`, `Exports`, `ExportRef`, …).
+- **`xin` keeps** what a program makes and names: `Node`, `Output`, `Builder`, `Flake`, `XinError`,
+  `CALLER`. The other 20 are in `xin.types` and only there: `xin.Selection` is an error that says so.
+- `py/xin/__init__.py` imports them for its annotations only under `TYPE_CHECKING`, else they
+  would be names of `xin` at run time.

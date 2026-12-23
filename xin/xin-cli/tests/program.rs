@@ -3308,8 +3308,11 @@ fn use_and_py_tree() {
     // One file per public module; what is in `xin.project` isn't in `xin` itself.
     assert!(stubs.contains("from . import project as project\n"));
     assert!(!stubs.contains("def configure_fetch("), "{stubs}");
-    let project = fs::read_to_string(dir.join(".xin/py/xin/project.pyi")).unwrap();
+    let project = fs::read_to_string(dir.join(".xin/py/xin/project/__init__.pyi")).unwrap();
     assert!(project.contains("def configure_fetch("), "{project}");
+    let types = fs::read_to_string(dir.join(".xin/py/xin/types/__init__.pyi")).unwrap();
+    assert!(types.contains("class Selection:"), "{types}");
+    assert!(!stubs.contains("class Selection:"), "{stubs}");
     // Unchanged: not rewritten (`xin watch` would wake itself up).
     let before = fs::metadata(dir.join("xin.json"))
         .unwrap()

@@ -39,7 +39,7 @@ def samtools() -> xin.Node:
 **Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
 
-**Project settings**, such as other stores and one nixpkgs for all, are in `xin.project`.
+**Project settings**, such as other stores and one nixpkgs for all, are in `xin.project`; types for annotations in `xin.types`.
 """
 
 from __future__ import annotations
@@ -55,36 +55,22 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn, Unpack, overload
 if TYPE_CHECKING:
     import asyncio
 
+    # Not at run time: a name here would be one of `xin` (D-179).
+    from .types import Caller, Code, Export, Here, Read, Ref, Secret, Store, SubPath
+
 import _xin
 
 from . import _code, _core, _nix
 from . import project as project
+from . import types as types
 from ._core import (
     CALLER,
     STATE,
-    Arg,
     Builder,
     BuildFields,
-    Caller,
-    Code,
-    Export,
-    Here,
-    Exportable,
-    ExportMap,
-    ExportRef,
-    Exports,
-    InputValue,
     NetbuildFields,
     Node,
     Output,
-    Read,
-    Ref,
-    Remote,
-    Secret,
-    Selection,
-    Store,
-    SubPath,
-    Tree,
     XinError,
     export,
     exports,
@@ -96,35 +82,15 @@ from ._core import (
     where,
 )
 from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
-from ._nix import Flake, NixValue, Packages
+from ._nix import Flake
 from ._write import build_text, pick_file, symlink_join
 
 __all__ = [
     "CALLER",
-    "Arg",
     "Builder",
-    "Caller",
-    "Code",
-    "ExportMap",
-    "ExportRef",
-    "Export",
-    "Here",
-    "Exportable",
-    "Exports",
     "Flake",
-    "InputValue",
-    "NixValue",
     "Node",
     "Output",
-    "Packages",
-    "Read",
-    "Ref",
-    "Remote",
-    "Secret",
-    "Selection",
-    "Store",
-    "SubPath",
-    "Tree",
     "XinError",
     "build",
     "build_text",
@@ -248,7 +214,7 @@ def nix(
     It is evaluated in Nix's pure mode, so everything it reads comes from its inputs (or from a
     `builtins.fetchTree` with a `narHash`); each input is a source path in the Nix store.
     """
-    if isinstance(flake, Packages):
+    if isinstance(flake, _nix.Packages):
         raise XinError(f"xin.nix({id!r}, flake=…): that's a package set; use its own .pkg(attr) or .expr(id, expr)")
     if isinstance(expr, Template):
         expr = _nix.render_nix(expr)
@@ -355,7 +321,7 @@ def _data(
         not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\0" in name  # pyright: ignore[reportUnnecessaryIsInstance]
     ):
         raise XinError(f"xin.{kind}: name={name!r} is not a file name (one path segment)\n{where(user_stack(), 'declared')}")
-    if isinstance(h := id if path is None else path, Here) and h.at is not None:
+    if isinstance(h := id if path is None else path, _core.Here) and h.at is not None:
         # D-162: the data is in the output the code came from, which pins it: no node of its own.
         if path is not None and not isinstance(id, str):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(f"xin.{kind}: the job id is a str, not {type(id).__name__}\n{where(user_stack(), 'declared')}")
@@ -369,7 +335,7 @@ def _data(
                 f"xin.{kind}({h!r}): the path is in {h.at!r}, which the code came from: "
                 f"export that node, not a path in it\n{where(user_stack(), 'declared')}"
             )
-        return SubPath(h.at, h.sub) if h.sub else h.at
+        return _core.SubPath(h.at, h.sub) if h.sub else h.at
     return _core.export_as(_project_data(kind, id, path, name), export)
 
 
@@ -631,7 +597,7 @@ def secret(name: str) -> Secret:
 
     The job's logs show it as `[secret globus]`; an output that holds it fails the job.
     """
-    return Secret(name)
+    return _core.Secret(name)
 
 
 def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields]) -> Node:
@@ -658,7 +624,7 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
 def _build(
     id: str, fields: dict[str, object], export: Export, builder: Builder | None, kind: str = "build"
 ) -> Node:
-    caller = isinstance(fields.get("base"), Caller)
+    caller = isinstance(fields.get("base"), _core.Caller)
     if caller:  # D-65: the base of the innermost `under(base=)`, if any
         given = _core._under_base.get()  # pyright: ignore[reportPrivateUsage]
         if given is None:
@@ -687,7 +653,7 @@ def with_base(base: Ref | Caller) -> Builder:
 
     `xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
     `with xin.under(prefix, base=…)` where the library is used."""
-    if not isinstance(base, Caller):
+    if not isinstance(base, _core.Caller):
         _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
     return Builder(None, None, base)
 
@@ -774,7 +740,7 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
     these modules through `.xin/py/`.
     """
     stack = user_stack()
-    if isinstance(source, Here) and source.at is not None:
+    if isinstance(source, _core.Here) and source.at is not None:
         return _use_here(source, name, stack)
     if isinstance(source, os.PathLike):
         source = os.fspath(source)  # a project file (`xin.here("qc.py")`, D-162) or a `Path`
@@ -797,7 +763,7 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
         if kind is None:
             raise XinError(f"xin.use: {source!r} doesn't exist\n{where(stack, 'used')}")
         nm = name or os.path.basename(loc).removesuffix(".py")
-        code = Code(nm, source)
+        code = _core.Code(nm, source)
     else:
         job, out = _core.job_output(source)
         ids = STATE.freeze(job, stack)
@@ -826,7 +792,7 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
                     f"xin.use: nothing to import from {job}:{out}: it is a directory ({loc}) with "
                     f"neither __init__.py nor {nm}.py; {has}\n{where(stack, 'used')}"
                 )
-        code = Code(nm, Output(job, out))
+        code = _core.Code(nm, Output(job, out))
     return _module(nm, loc, code, stack)
 
 
@@ -838,7 +804,7 @@ def _use_here(source: Here, name: str | None, stack: _core.Stack) -> Code:
     if loc not in _code.SOURCES and (loc not in _code.DIRS or os.path.join(loc, "__init__.py") not in _code.SOURCES):
         raise XinError(f"xin.use: {source!r}: no .py file or package there\n{where(stack, 'used')}")
     nm = name or os.path.basename(loc).removesuffix(".py")
-    return _module(nm, loc, Code(nm, source), stack)
+    return _module(nm, loc, _core.Code(nm, source), stack)
 
 
 def _module(nm: str, loc: str, code: Code, stack: _core.Stack) -> Code:
@@ -853,7 +819,8 @@ def _module(nm: str, loc: str, code: Code, stack: _core.Stack) -> Code:
 
 def __getattr__(name: str) -> NoReturn:
     """Only for names that aren't here: say where they are."""
-    hint = f": it is xin.project.{name}" if name in project.__all__ else ""
+    there = next((m.__name__ for m in (project, types) if name in m.__all__), None)
+    hint = f": it is {there}.{name}" if there else ""
     raise AttributeError(f"module 'xin' has no attribute {name!r}{hint}", name=name, obj=sys.modules[__name__])
 
 

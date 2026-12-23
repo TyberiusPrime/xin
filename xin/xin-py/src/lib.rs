@@ -1302,18 +1302,19 @@ fn stubs_stale(root: &Path) -> bool {
     }
 }
 
-/// The stubs by file name: `__init__.pyi`, and one per public submodule (`project.pyi`).
+/// The stubs by module: `__init__` for `xin`, and one per public submodule (`project`).
 type Stubs = BTreeMap<String, String>;
 
 /// Whether the child may have this stub written: it runs the program, so a name it sends must
 /// not lead out of `.xin/py/xin/`.
 fn is_stub_name(name: &str) -> bool {
-    name.strip_suffix(".pyi")
-        .is_some_and(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    !name.is_empty() && name.bytes().all(ok)
 }
 
-/// Write the stubs into `.xin/py/xin/`, with `py.typed`. `__init__.pyi` last: its mark says
-/// that all are there.
+/// Write the stubs into `.xin/py/xin/`, with `py.typed`: `__init__.pyi` last, as its mark says
+/// that all are there. A submodule is a package, `project/__init__.pyi`: pyright reports an
+/// `import xin.project` that finds only a `project.pyi` (it has no source).
 fn write_stubs(root: &Path, stubs: &Stubs) -> io::Result<()> {
     let init = stubs_path(root);
     let dir = init.parent().expect("has a parent");
@@ -1322,21 +1323,18 @@ fn write_stubs(root: &Path, stubs: &Stubs) -> io::Result<()> {
     let write = |path: &Path, text: &str| {
         place_atomically_overwrite(&sibling_tmp(path), path, text, Opts::default())
     };
-    let mut first = None;
-    for (name, text) in stubs {
+    for (name, text) in stubs.iter().filter(|(name, _)| *name != "__init__") {
         if !is_stub_name(name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("the graph program sent a stub named {name:?}"),
             ));
         }
-        if name == "__init__.pyi" {
-            first = Some(text);
-        } else {
-            write(&dir.join(name), text)?;
-        }
+        let package = dir.join(name);
+        fs::create_dir_all(&package)?;
+        write(&package.join("__init__.pyi"), text)?;
     }
-    if let Some(text) = first {
+    if let Some(text) = stubs.get("__init__") {
         write(&init, &format!("{}{text}", stubs_mark()))?;
     }
     Ok(())
@@ -1676,5 +1674,21 @@ mod _xin {
     #[pyfunction]
     fn lib_source(name: &str) -> Option<&'static str> {
         module(name).map(|m| m.3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The child's names for stubs can't lead out of `.xin/py/xin/`.
+    #[test]
+    fn a_stub_stays_in_its_folder() {
+        for good in ["__init__", "project", "types"] {
+            assert!(is_stub_name(good), "{good}");
+        }
+        for bad in ["", ".", "..", "../x", "a/b", "/x", "a.b", "a\0"] {
+            assert!(!is_stub_name(bad), "{bad:?}");
+        }
     }
 }

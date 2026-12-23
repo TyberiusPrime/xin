@@ -116,14 +116,15 @@ PAGES = [
     Page("jobs", "Jobs", "Scripts run in the sandbox, and the builders that run them.", ("build", "netbuild", "with_base", "Builder", "secret")),
     Page("data", "Data and downloads", "What comes into the graph from outside: the project's files and downloads.", ("ingest", "reference", "here", "fetch")),
     Page("files", "Files and links", "Small files written from the program, and nodes put together or taken apart.", ("literal", "build_text", "symlink_join", "pick_file")),
-    Page("nix", "Tools from Nix", "Packages and Nix expressions, pinned.", ("nix", "flake", "Flake", "Packages")),
+    Page("nix", "Tools from Nix", "Packages and Nix expressions, pinned.", ("nix", "flake", "Flake")),
     Page("reads", "Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ("read", "read_text", "read_tsv", "read_csv", "read_json", "read_toml", "ls", "lines")),
     Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "node", "CALLER")),
-    Page("nodes", "Nodes and outputs", "What the declaring functions return.", ("Node", "Output", "SubPath", "XinError")),
+    Page("nodes", "Nodes and outputs", "What the declaring functions return.", ("Node", "Output", "XinError")),
     Page("project", "Project settings", "`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.", ("store", "remote", "follow", "configure_fetch", "retention", "editor"), "project"),
     Page(
-        "types", "Types", "For annotations in libraries; a program rarely names them.",
-        ("Arg", "Caller", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "NixValue", "Read", "Ref", "Remote", "Secret", "Selection", "Store", "Tree"),
+        "types", "Types", "`xin.types`: for annotations in libraries; a program rarely names them.",
+        ("Arg", "Caller", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "NixValue", "Read", "Ref", "Remote", "Secret", "Selection", "Store", "SubPath", "Tree", "Packages"),
+        "types",
     ),
 ]
 

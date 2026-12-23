@@ -138,16 +138,6 @@ def Output.export(export: Export = True) -> Output
 Add this output to an export: `True` to `default`, `"figures"` to `figures`, `False`
 nothing; see [`Node.export`](#Node.export).
 
-## `xin.SubPath` {#SubPath}
-
-A path inside an output: `node / "bin/perl"`, or `node.path("bin/perl")`. Only for scripts.
-
-In a script it becomes `$in_<name>/bin/perl`; the job's input is the whole output, so its
-identity doesn't depend on which paths the script names (the script text does).
-
-- `of: Node | Output`: The node or output the path is in.
-- `sub: str`: The relative path, e.g. `"bin/perl"`.
-
 ## `xin.XinError` {#XinError}
 
 A mistake in the graph program. The message names the line(s) it comes from.

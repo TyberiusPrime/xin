@@ -1296,8 +1296,8 @@ class State:
     def top_level(self) -> dict[str, Any]:
         """`stores`, `remotes` and `defaults` for the graph (D-69)."""
         out: dict[str, Any] = {}
-        stores = [s._emit() for s in self.stores.values() if isinstance(s, Store) and not s.local]
-        remotes = [r._emit() for r in self.stores.values() if isinstance(r, Remote)]
+        stores = [s._emit() for s in self.stores.values() if isinstance(s, Store) and not s.local]  # pyright: ignore[reportPrivateUsage]
+        remotes = [r._emit() for r in self.stores.values() if isinstance(r, Remote)]  # pyright: ignore[reportPrivateUsage]
         if stores:
             out["stores"] = stores
         if remotes:
