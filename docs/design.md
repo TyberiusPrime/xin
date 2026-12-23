@@ -5319,3 +5319,16 @@ reservations, but a person looking at a long job couldn't tell whether it was ne
   priorities use). It is a guess, hence the `~`; a job past it simply shows more than it.
 - **Jobs without an estimate** (fetches, a group's first members) leave the column blank; when
   none has one the report is as before. The status line itself stays as it is: no room.
+
+**D-176. The Python API reference is a page per topic, made from the package** (implemented:
+`PAGES` in `docs/gen_reference.py`; `RecipeFields`, `LimitFields`, `RunFields` in
+`xin-py/py/xin/_core.py`; `job_options` in `_stubs.py`). It was one page of 10,000 words, where the
+job parameters' signature stood eight times and their meaning in one bullet list.
+- **An index** with every name and its docstring's first sentence, then one page per topic. So a
+  docstring starts with one short sentence, then an example, then the details.
+- **Job options are documented once,** on the TypedDicts' fields, grouped by what changing one
+  does (rebuilds; a limit; scheduling and storage). The site makes a page with tables of them and
+  `build`, `netbuild` and `set` link there; the stubs write them into those docstrings, as a hover
+  can't follow a link.
+- **Names in backticks are links.** The generator fails on a public name without a page and on a
+  parameter or option without documentation.

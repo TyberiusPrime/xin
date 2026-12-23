@@ -199,13 +199,7 @@ def build_text(
     base: Ref | Caller | None = None,
     export: Export = False,
 ) -> Node:
-    """Files whose text names other nodes: a config that points at a tool or a reference, a
-    sample sheet with the paths of the data. A job writes them (in the sandbox, with `base`'s
-    shell), so unlike `xin.literal` the text may hold nodes.
-
-    It takes what `xin.literal` takes: one file, named after the job id's last segment or
-    `filename=`, or a dict from path to text for several. Its output is a directory holding
-    them.
+    """Files whose text names other nodes: a config that points at a tool, a sample sheet of paths.
 
     ```python
     cfg = sh.build_text("qc/cfg.yaml", t'''
@@ -215,6 +209,10 @@ def build_text(
         ''')
     ```
 
+    A job writes them (in the sandbox, with `base`'s shell), so unlike in `xin.literal` the text may
+    hold nodes. Otherwise it takes what that takes: one file, named after the job id's last segment
+    or `filename=`, or a dict from path to text for several. Its output is a directory holding them.
+
     **A node in the text is its path relative to the file it is written into**: here
     `../../<sh>/<oh>/hg38.fa`. That path holds wherever the file is, in any store or sandbox,
     and the node goes with the file: whoever uses `cfg` gets `genome` and `bwa` too. A Nix node
@@ -222,7 +220,7 @@ def build_text(
     config against the file's directory gets them right; one that resolves them against its
     working directory doesn't.
 
-    Other values are inserted as text (format spec and conversion as in an f-string), and
+    Other values in `text` are inserted as text (format spec and conversion as in an f-string), and
     indentation is stripped, as in a literal. A node, an output, a `.path()` or a one-file
     literal (its file) are paths; a list of nodes is an error (it has no single path).
 
@@ -309,16 +307,15 @@ def symlink_join(
     base: Ref | Caller | None = None,
     export: Export = False,
 ) -> Node:
-    """One tree of symlinks into several nodes, as Nix's `symlinkJoin` and `linkFarm`: several
-    tools as one `path=` entry, or a config next to the data for a tool that wants one
-    directory.
+    """One tree of symlinks into several nodes, as Nix's `symlinkJoin` and `linkFarm`.
 
     ```python
     tools = sh.symlink_join("tools", [samtools, bwa, qc])
     run = sh.symlink_join("run/a", {"": reads, "config.yaml": cfg, "ref": genome})
     ```
 
-    A list links every file of each node at its own path in the tree. A dict puts each node's
+    For several tools as one `path=` entry, or a config next to the data for a tool that wants one
+    directory. In `nodes`, a list links every file of each node at its own path in the tree. A dict puts each node's
     files under its place (`""`: the root); a node that is one file (a one-file literal, a
     `.path()` to a file) is linked at its place. Directories are made as needed; when two nodes
     have the same file, the first one wins, as on `PATH`.
@@ -354,8 +351,7 @@ def pick_file(
     base: Ref | Caller | None = None,
     export: Export = False,
 ) -> SubPath:
-    """One file of a node, on its own: the jobs that use it rerun only when that file changes,
-    not whenever anything else in the node does.
+    """One file of a node, on its own: jobs that use it rerun only when that file changes.
 
     ```python
     ref = sh.pick_file("ref/hg38", genome / "hg38.fa")

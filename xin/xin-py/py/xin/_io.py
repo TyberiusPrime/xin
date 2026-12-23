@@ -22,37 +22,56 @@ def _node(target: Node | Output) -> None:
 
 
 def read_text(target: Node | Output, path: str = "") -> Read[str]:
-    """The text of a file in a node's output (`path` inside it; `""`: the output itself, or
-    the one file in it):
-    `await xin.read_text(xin.ingest("notes.txt"))`. Any node, always awaited."""
+    """The text of a file: `await xin.read_text(xin.ingest("notes.txt"))`.
+
+    `target` is any node or output, `path` a file inside it (`""`: the output itself, or the one
+    file in it). The same as `xin.read`, which says when reads are asked and answered."""
     return _parsed(target, path, "read_text", str)
 
 
 def read_tsv(target: Node | Output, path: str = "") -> Read[list[dict[str, str]]]:
-    """The rows of a tab-separated file, as dicts keyed by its header line:
-    `await xin.read_tsv(xin.ingest("samples.tsv"))`."""
+    """The rows of a tab-separated file, as dicts keyed by its header line.
+
+    ```python
+    for row in await xin.read_tsv(xin.ingest("samples.tsv")):
+        align(row["sample"], row["fastq"])
+    ```
+
+    `target` and `path` as for `xin.read_text`."""
     return _parsed(target, path, "read_tsv", lambda t: list(csv.DictReader(io.StringIO(t, newline=""), delimiter="\t")))
 
 
 def read_csv(target: Node | Output, path: str = "") -> Read[list[dict[str, str]]]:
-    """The rows of a comma-separated file, as dicts keyed by its header line."""
+    """The rows of a comma-separated file, as dicts keyed by its header line.
+
+    `target` and `path` as for `xin.read_text`."""
     return _parsed(target, path, "read_csv", lambda t: list(csv.DictReader(io.StringIO(t, newline=""))))
 
 
 def read_json(target: Node | Output, path: str = "") -> Read[Any]:
-    """A JSON file."""
+    """A JSON file, as Python data.
+
+    `target` and `path` as for `xin.read_text`."""
     return _parsed(target, path, "read_json", json.loads)
 
 
 def read_toml(target: Node | Output, path: str = "") -> Read[dict[str, Any]]:
-    """A TOML file."""
+    """A TOML file, as a dict.
+
+    `target` and `path` as for `xin.read_text`."""
     return _parsed(target, path, "read_toml", tomllib.loads)
 
 
 def ls(target: Node | Output, path: str = "", suffix: str = "") -> Read[list[str]]:
-    """The names in a directory of a node's output, sorted, without hidden ones; only those
-    ending in `suffix` if given: `await xin.ls(xin.reference("data/run7"), suffix=".fq.gz")`.
-    A changed directory is a changed input: repin (reference) or re-ingest."""
+    """The names in a directory of a node's output, sorted, without hidden ones.
+
+    ```python
+    names = await xin.ls(xin.reference("data/run7"), suffix=".fq.gz")
+    ```
+
+    `target` is any node or output, `path` a directory inside it (`""`: the output itself). With
+    `suffix`, only the names ending in it. A changed directory is a changed input: repin
+    (reference) or re-ingest."""
 
     def names(ns: list[str]) -> list[str]:
         return [n for n in ns if n.endswith(suffix) and not n.startswith(".")]
@@ -71,5 +90,5 @@ def _request[T](target: Node | Output, path: str, mode: str, fn: str, post: Call
 
 
 def lines(text: str) -> list[str]:
-    """The non-empty lines of a text, e.g. of `await read(...)`."""
+    """The non-empty lines of `text`, e.g. of `await xin.read(...)`."""
     return [ln for ln in text.split("\n") if ln.strip()]

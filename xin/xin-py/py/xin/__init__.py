@@ -6,31 +6,37 @@ graph is written to `xin.json`. A node is a job: `ingest` (local data, copied), 
 the sandbox). Nodes are referred to by their job id.
 What a build is for is an export: a named list of jobs, shown by job id.
 
-    import xin
+```python
+import xin
 
-    reads = xin.ingest("data/reads.fq")  # the job id is the path
-    count = xin.build("count", script=t"wc -l < {reads} > n.txt", export=True)
+sh = xin.with_base(xin.nix("/tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
+reads = xin.ingest("data/reads.fq")  # the job id is the path
+count = sh.build("count", script=t"wc -l < {reads} > n.txt", export=True)
+```
 
-Every node can be exported where it is declared (`export=True`, or `export="qc"`) or later:
+**Exports.** Every node can be exported where it is declared (`export=True`, or `export="qc"`) or later:
 `samtools.export()`, `plot.out("pdf").export("figures")`, `xin.export("qc", xin.tree["qc/*"])`.
 An export can take in another (`xin.export("default", xin.exports["qc"])`), and
 `xin.unexport` takes out what was added, a library's exports too. A library's exports can be
 sent elsewhere or dropped where it is used: `with xin.under("qc", export="qc"): …`.
 
-`xin build` builds the `default` export and what it needs, nothing else, and links its jobs into
+**Building.** `xin build` builds the `default` export and what it needs, nothing else, and links its jobs into
 `results/` (`results/count`); `xin build qc` builds the export `qc`, into
 `results-qc/`. Without a `default` export it builds every job, and `results/` shows
 those nothing else uses (but not ingested or referenced data: that is in the project already).
-Declaring a job id again with the same arguments returns the same node
+
+**Declaring twice.** Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so a library
 offers nodes through functions that can be called from anywhere. A node meant to be shared,
 such as a tool, gets an absolute id, starting with `/`, so that it stays one node inside
 `under`:
 
-    def samtools() -> xin.Node:
-        return xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
+```python
+def samtools() -> xin.Node:
+    return xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
+```
 
-If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
+**Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
 """
 
@@ -159,57 +165,74 @@ _ID_SEGMENT = re.compile(r"[A-Za-z0-9._+-]+")
 
 
 def flake(name: str, url: str, *, override_inputs: Mapping[str, str | Flake] | None = None) -> Flake:
-    """A named flake with this pin: `nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`.
-    Its packages: `nixpkgs.pkg("python3")` (job `/nixpkgs/python3`), `nixpkgs.expr(id, "pkgs: …")`,
-    configured with `nixpkgs.with_(under="/unfree", allow_unfree=True, overlays=[…])`
-    (`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. Its source, as a job: `nixpkgs.source_node()`.
-    `name` isn't a job id but the key `xin.follow` matches: one word. A library pins its own this way and
-    works on its own; the project can make every flake of a name one with `xin.follow`.
-    One name with several pins (and no `follow`) is a warning.
+    """A named, pinned flake, to take packages from.
+
+    ```python
+    nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")
+    python = nixpkgs.pkg("python3")                    # the job /nixpkgs/python3
+    base = nixpkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")
+    unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+    ```
+
+    `name` isn't a job id but the key `xin.follow` matches: one word. A library pins its own flake
+    and works on its own; the project can make every flake of a name one with `xin.follow`. One name
+    with several pins (and no `follow`) is a warning. `url` is any flake reference; a branch is
+    resolved on first use and kept in `xin.lock`.
 
     `override_inputs` replaces the flake's own inputs, those its `flake.lock` pins, as Nix's
     `--override-input` does: input path → a flake url, or a flake declared here (its url, after
     `xin.follow`):
 
     ```python
-    nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")
     labtools = xin.flake("labtools", "github:ourlab/tools/<rev>",
                          override_inputs={"nixpkgs": nixpkgs})
     ```
 
     `labtools`' packages are then built from this nixpkgs, and so is every input of it that
     `follows` its nixpkgs. An input path is the input's name in the flake's `flake.nix`, or a
-    path into an input's own inputs (`"utils/nixpkgs"`). A url is pinned as the flake is: a
-    branch is resolved on first use and kept in `xin.lock`. The overrides are part of the pin:
-    the same flake with other overrides is another pin, with its own packages.
-
-    In an `expr`, `f` is the flake with its inputs replaced (`f.inputs.nixpkgs` too)."""
+    path into an input's own inputs (`"utils/nixpkgs"`). The overrides are part of the pin:
+    the same flake with other overrides is another pin, with its own packages. In an `expr`, `f` is
+    the flake with its inputs replaced (`f.inputs.nixpkgs` too)."""
     return STATE.flake(name, url, user_stack(), override_inputs)
 
 
 def follow(name: str, url: str) -> None:
-    """Every flake named `name`, the libraries' too, uses `url`, like Nix flakes'
-    `inputs.nixpkgs.follows`: one nixpkgs revision for all, so their packages are shared. A
-    library may break on a revision it wasn't tested with: that's the project's choice.
-    Applies to nodes declared before it too, but a node the program already read can't change: follow before the first read."""
+    """Make every flake named `name`, the libraries' too, use `url`.
+
+    ```python
+    xin.follow("nixpkgs", "github:NixOS/nixpkgs/<rev>")
+    ```
+
+    Like Nix flakes' `inputs.nixpkgs.follows`: one nixpkgs revision for all, so their packages are
+    shared. A library may break on a revision it wasn't tested with: that's the project's choice.
+    Applies to nodes declared before it too, but a node the program already read can't change:
+    follow before the first read."""
     STATE.follow(name, url, user_stack())
 
 
 def store(
     name: str, path: str | None = None, *, id: str | None = None, default: bool = False, local: bool = False
 ) -> Store:
-    """Another store of the project: `lab = xin.store("lab", "/data/shared/xin/lab",
-    id="<store_id>")`. Builds, pinned fetches and ingests look there for what the project store
-    doesn't have and use it instead of building, downloading or copying; `build(store=lab)`
-    puts outputs there. `path` is absolute or relative to the project root; `id` (recommended,
-    as `xin store init` prints it) makes another store at `path` an error. `default=True`:
-    builds that name no store put their outputs here. The lookup order is the order of
-    declaration. Declaring it again with the same values (e.g. in a library) is fine. Another
-    name with the same path is that store too: two libraries' names for one lab store.
+    """Another store of the project: for its results, and to put outputs in.
 
-    `local=True` (no path): the name stands for the project store. A library's jobs that put
-    their outputs into `store="shared"` put them into this project's own store after
-    `xin.store("shared", local=True)`."""
+    ```python
+    lab = xin.store("lab", "/data/shared/xin/lab", id="<store_id>")
+    sh.build("align", script=t"…", store=lab)
+    ```
+
+    Builds, pinned fetches and ingests look there for what the project store doesn't have and use
+    it instead of building, downloading or copying. The lookup order is the order of declaration.
+
+    - `path`: absolute, or relative to the project root;
+    - `id`: the store's id, as `xin store init` prints it (recommended): another store at `path` is
+      then an error;
+    - `default=True`: builds that name no store put their outputs here;
+    - `local=True` (no `path`): the name stands for the project store. A library's jobs that put
+      their outputs into `store="shared"` put them into this project's own store after
+      `xin.store("shared", local=True)`.
+
+    Declaring it again with the same values (e.g. in a library) is fine. Another `name` with the same
+    path is that store too: two libraries' names for one lab store."""
     stack = user_stack()
     if local:
         if path is not None or id is not None or default:
@@ -232,14 +255,21 @@ def store(
 def retention(
     *, days: int | None = 30, last: int | None = None, last_per_target: int | None = None, prune_pins: bool = True
 ) -> None:
-    """Which builds `xin store gc --trim` keeps the results of, and `--prune` keeps at all:
-    HEAD and bookmarks always, and every snapshot one of these rules keeps:
+    """Which builds the garbage collector keeps the results of.
+
+    ```python
+    xin.retention(days=None, last=10)  # the last ten builds
+    ```
+
+    `xin store gc --trim` keeps the results, and `--prune` the snapshots at all, of HEAD and
+    bookmarks always, and of every snapshot one of these rules keeps:
     - `days`: today's builds, those of the last earlier day with changes, and the first and the
       median build of this many earlier days with changes; `None`: none of these;
     - `last`: the latest builds;
     - `last_per_target`: the latest builds of each set of targets (`xin build qc`, `xin build`).
+
     `prune_pins=False`: `xin store gc --prune` leaves `xin.lock` alone. Once per program; without
-    it, `days=30` alone. `xin.retention(days=None, last=10)` keeps the last ten builds."""
+    it, `days=30` alone."""
     for name, v, least in (("days", days, 0), ("last", last, 1), ("last_per_target", last_per_target, 1)):
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < least):
             raise XinError(f"xin.retention({name}={v!r}): expected a whole number of at least {least}, or None")
@@ -254,9 +284,13 @@ def retention(
 
 
 def configure_fetch(host: str, *, concurrent: int = 1, delay: int | str | None = None) -> None:
-    """How fetches download from `host` (`"example.org"`, as in its URLs), and netbuilds that
-    name it (`hosts=`): `xin.configure_fetch("example.org", concurrent=2)`.
+    """How downloads from one server are spaced: how many at once, how long between them.
 
+    ```python
+    xin.configure_fetch("example.org", concurrent=2)
+    ```
+
+    For fetches from `host` (`"example.org"`, as in their URLs), and netbuilds that name it (`hosts=`).
     - `concurrent`: how many at once. Without it, one: servers that limit requests per client
       refuse a burst of them. All fetches together are limited to four at once, whatever the
       hosts allow.
@@ -283,10 +317,15 @@ def configure_fetch(host: str, *, concurrent: int = 1, delay: int | str | None =
 
 
 def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) -> Remote:
-    """A xin server (`xin serve`), asked after the stores: results signed by one of
-    `keys` (`<name>:<base64>`, as `xin key public` prints them) count as built, and are
-    downloaded only where needed. `ssh` (`[user@]host:/absolute/store/path`) is where
-    `xin push <name>` copies results to."""
+    """A xin server (`xin serve`) to take signed results from, asked after the stores.
+
+    ```python
+    cache = xin.remote("cache", "https://xin.example.org", keys=["lab-server-1:Zl4o/57P…"])
+    ```
+
+    Results signed by one of `keys` (`<name>:<base64>`, as `xin key public` prints them) count as
+    built, and are downloaded from `url` only where needed. `ssh` (`[user@]host:/absolute/store/path`)
+    is where `xin push <name>` copies results to; `name` is the remote's name there."""
     if isinstance(keys, str):
         raise XinError(f"xin.remote({name!r}, …): keys= is a list of keys")
     s = STATE.declare_store(Remote(name, url, tuple(keys), ssh, user_stack()))
@@ -305,30 +344,49 @@ def nix(
 ) -> Node:
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
-    `flake` is a named flake (`xin.flake`, which the project can `follow`), or any flake
-    reference (`github:NixOS/nixpkgs/<rev>`, `./tools/x`). `attr` picks a
-    package (`"samtools"`), `expr` applies a function to the package set instead
-    (`"pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])"`); without either, the flake's default
-    package. The package set is the flake's own `legacyPackages.<system>` (or `packages.<system>`),
-    so it is nixpkgs only when the flake is nixpkgs. In `expr`, `f` is the whole flake, for
-    its other outputs: `"_: f.lib.mkTool { … }"`.
+    ```python
+    samtools = xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
+    py = xin.nix("/tools/py", flake=nixpkgs,
+                 expr="pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])")
+    ```
 
-    `expr` may be a t-string: each `{value}` becomes a Nix value (None, bools, numbers,
-    strings, and lists and dicts of them), so Python data goes in as is:
-    `t"_: f.R_by_date {{ date = {date}; r_pkg_names = {names}; }}"` (Nix's own braces doubled).
+    Use the node as a job's `base`, in its `path=[...]`, or in a script (`{samtools}/bin/samtools`).
+    `nixpkgs.pkg("samtools")` (`Flake.pkg`) is shorter for a package.
+
+    **From a flake**: `flake` is a named flake (`xin.flake`, which the project can `xin.follow`), or
+    any flake reference (`github:NixOS/nixpkgs/<rev>`, `./tools/x`). `attr` picks a package, `expr`
+    applies a function to the package set instead; without either, the flake's default package. The
+    package set is the flake's own `legacyPackages.<system>` (or `packages.<system>`), so it is
+    nixpkgs only when the flake is nixpkgs. In `expr`, `f` is the whole flake, for its other
+    outputs: `"_: f.lib.mkTool { … }"`.
+
+    **Python values in `expr`**: in a t-string, each `{value}` becomes a Nix value (None, bools,
+    numbers, strings, and lists and dicts of them); Nix's own braces are doubled:
+
+    ```python
+    xin.nix("r", flake=nixr, expr=t"_: f.R_by_date {{ date = {date}; r_pkg_names = {names}; }}")
+    ```
+
     A t-string among the values is Nix code, put in as written (in parentheses), its own values
     again Nix values: `{"src": t"builtins.fetchurl {{ url = {url}; sha256 = {sha}; }}"}`.
-    Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).
 
-    Without `flake`, `expr` is a plain Nix function of an attribute set: `inputs` (nodes: a lock
-    file a netbuild made, nixpkgs as a `fetch`, another nix node) by name, and `system`:
-    `xin.nix("tools/env", expr="{ nixpkgs, ws, system }: …", inputs={"nixpkgs": np, "ws": lock})`.
+    **Sources xin fetched**: `inputs` are in scope in `expr` as `inputs.<name>`, next to `f` and the
+    package set:
+
+    ```python
+    xin.nix("tool", flake=f, expr="pkgs: f.buildTool { src = inputs.src; }",
+            inputs={"src": xin.fetch("src/tool", git="…", rev="…")})
+    ```
+
+    **Without `flake`**, `expr` is a plain Nix function of an attribute set: `inputs` by name (a lock
+    file a netbuild made, nixpkgs as a `fetch`, another nix node), and `system`:
+
+    ```python
+    xin.nix("tools/env", expr="{ nixpkgs, ws, system }: …", inputs={"nixpkgs": np, "ws": lock})
+    ```
+
     It is evaluated in Nix's pure mode, so everything it reads comes from its inputs (or from a
     `builtins.fetchTree` with a `narHash`); each input is a source path in the Nix store.
-
-    With `flake` and `expr`, `inputs` are in scope as `inputs.<name>`, next to `f` and the
-    package set: sources xin fetched (and pinned) for the flake's functions, e.g.
-    `expr="pkgs: f.buildTool { src = inputs.src; }", inputs={"src": xin.fetch(…)}`.
     """
     if isinstance(flake, Packages):
         raise XinError(f"xin.nix({id!r}, flake=…): that's a package set; use its own .pkg(attr) or .expr(id, expr)")
@@ -348,14 +406,14 @@ def literal(
     executable: bool | Sequence[str] = False,
     export: Export = False,
 ) -> Node:
-    """Small files written from text in the program: a `pyproject.toml` made from a package
-    list, a config, a sample sheet. Nothing runs; the text is stored in the graph definition
-    intermediary, so this is for small files.
+    """Small files written from text in the program: a config, a sample sheet, a `pyproject.toml`.
+
+    Nothing runs; the text is stored in the graph itself, so this is for small files.
 
     The output is always a directory, with one file or several in it. A store object is named
     by its hash, so a file on its own would lose its name.
 
-    **One file**: pass the text. The file is named after the job id's last segment:
+    **One file**: pass its `text`. The file is named after the job id's last segment:
 
     ```python
     pyproject = xin.literal("pyproject.toml", text)  # pyproject.toml
@@ -514,20 +572,26 @@ def ingest(
     export: Export = False,
     name: str | None = None,
 ) -> Node | Output | SubPath:
-    """A file or directory of the project (relative to its root, or absolute), copied into the
-    store. Its identity is its content: editing the data rebuilds what uses it.
+    """A file or directory of the project, copied into the store.
 
-    With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
-    `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
-    "/data/hg38.fa")`. The path may be a `pathlib.Path` (any `os.PathLike`).
+    ```python
+    reads = xin.ingest("data/a.fq")                       # the path is also the job id
+    hg38 = xin.ingest("ref/hg38", "/data/hg38.fa")        # an absolute path needs an id
+    adapters = xin.ingest(xin.here("adapters.fa"))        # next to this .py file
+    ```
 
-    A file keeps its name in jobs: they see it as `…/tool.py`, alone in its directory
+    Its identity is its content: editing the data rebuilds what uses it. `path` is relative to the
+    project's root, or absolute, and may be a `pathlib.Path` (any `os.PathLike`). With one argument
+    the path is also the job id, even inside `under`; an absolute path, or one leaving the project,
+    needs an id of its own.
+
+    **A file keeps its name in jobs**: they see it as `…/tool.py`, alone in its directory
     (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
     `tool`. The object is the file; a Nix expression gets just that. `name="tool.py"` gives it
     another name (only for a file: one path segment); the object, and so the build, is the same.
 
-    A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
-    file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output
+    **In a library**, `xin.ingest(xin.here("adapters.fa"))` is this node in a project file, but in
+    code from a node (`xin.use(<node>)`) it is the path in that node's output
     (`node / "adapters.fa"`), which needs no node of its own; any id given is then not used.
 
     The path must exist when the node is declared (`xin watch` runs the program again once it
@@ -550,26 +614,34 @@ def reference(
     export: Export = False,
     name: str | None = None,
 ) -> Node | Output | SubPath:
-    """A file or directory of the project (relative to its root, or absolute) used where it is,
-    not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
-    the data changes, the node fails until `xin lock update <id>` accepts the new content.
+    """A file or directory used where it is, not copied: for data too big to copy.
 
-    The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
-    when the node is declared, as for `ingest`; a file keeps its name in jobs (or takes `name=`),
-    and `xin.here` works, as for `ingest`."""
+    ```python
+    run7 = xin.reference("data/run7")
+    ```
+
+    Its content is pinned in `xin.lock` on first use; when the data changes, the node fails until
+    `xin lock update <id>` accepts the new content.
+
+    `path`, the id that may be left out, `name=` and `xin.here` are as for `xin.ingest`, and the path
+    must exist when the node is declared."""
     return _data("reference", id, path, export, name)
 
 
 def here(sub: str = "") -> Here:
-    """A path relative to the file this is written in, not to the project's root, for a
-    library to find its own files wherever it is: `xin.ingest(xin.here("adapters.fa"))`.
+    """A path next to the file this is written in, for a library to find its own files.
 
-    In a project file (`lib/qc.py`) it is the project's path, `lib/adapters.fa`, which every
-    path argument takes (`xin.ingest`, `xin.reference`, `xin.use`; `os.fspath` gives it). In
-    code from a node (`xin.use(xin.fetch(...))`), it is a path in that node's output, which only
-    `xin.ingest` and `xin.reference` take: they give `node / "adapters.fa"`, for scripts. So
-    the library reads the same in both places. `xin.here()` is the file's directory;
-    `xin.here("data") / "a.fq"` goes further down.
+    ```python
+    adapters = xin.ingest(xin.here("adapters.fa"))
+    ```
+
+    `sub` is relative to the file's directory, not to the project's root. In a project file
+    (`lib/qc.py`) the result is the project's path, `lib/adapters.fa`, which every path argument takes
+    (`xin.ingest`, `xin.reference`, `xin.use`; `os.fspath` gives it). In code from a node
+    (`xin.use(xin.fetch(...))`), it is a path in that node's output, which only `xin.ingest` and
+    `xin.reference` take: they give `node / "adapters.fa"`, for scripts. So the library reads the same
+    in both places. `xin.here()` is the file's directory; `xin.here("data") / "a.fq"` goes further
+    down.
 
     It is a path, not a node: in a script, `args`, `env` or a literal's text it is an error
     (the job wouldn't see the file); hand the job `xin.ingest(xin.here(...))`."""
@@ -594,10 +666,18 @@ def fetch(
 ) -> Node:
     """A download, done by xin outside the sandbox (jobs have no network).
 
-    Either `url` or `git` (e.g. "https://github.com/TyberiusPrime/xin", with `rev`: a branch, tag or commit). Without `sha256` or a commit,
-    the first download is pinned in `xin.lock`, and later downloads must match it.
+    ```python
+    genome = xin.fetch("genome", url="https://example.org/hg38.fa.gz", unpack="decompress")
+    tool = xin.fetch("tool", url="https://example.org/tool-1.2.tar.gz", unpack="tar", strip=1)
+    lib = xin.fetch("lib", git="https://github.com/TyberiusPrime/xin", rev="<commit>")
+    ```
 
-    `unpack` says what becomes the output of a `url`:
+    Give either `url` or `git`. Without `sha256` or a commit, the first download is pinned in
+    `xin.lock`, and later downloads must match it.
+
+    **From git**: `rev` is a branch, tag or commit; `submodules=True` fetches the submodules too.
+
+    **From a url**, `unpack` says what becomes the output:
     - `"none"` (the default): the downloaded file itself.
     - `"tar"`: a directory, the file unpacked as a tar archive, compressed or not (gzip, bzip2,
       xz, zstd: whatever the host's `tar` reads).
@@ -610,24 +690,23 @@ def fetch(
 
     `strip` (only with `"tar"` or `"zip"`) drops that many leading path components, as
     `tar --strip-components` does: `strip=1` for the usual `tool-1.2/` top directory of a
-    release archive. The sha256 is that of the downloaded file, not of what it unpacks to.
+    release archive. `sha256` is that of the downloaded file, not of what it unpacks to.
 
-    `url` may be a list of mirrors of the same file, tried in order until one downloads:
+    **Mirrors**: `url` may be a list of places of the same file, tried in order until one downloads:
     `[".../contrib/x_1.0.tar.gz", ".../contrib/Archive/x/x_1.0.tar.gz"]`. The pin holds for
     all of them.
 
-    For servers that turn xin away, `user_agent` replaces `xin/<version>` and `headers` adds
+    **Servers that turn xin away**: `user_agent` replaces `xin/<version>` and `headers` adds
     request headers: `headers={"Referer": "https://example.org/"}`. They don't change the pin.
-    They are in the graph and the job log: no secrets.
+    They are in the graph and the job log: no secrets. `xin.configure_fetch` spaces the downloads.
 
-    `ephemeral`: a download too big to keep (a large archive only unpacked by a job): the
-    build removes it once every job that uses it has succeeded (`xin store gc` collects it
-    otherwise), unless a result view links it, and it is downloaded again (and checked against its pin) only when a job that uses it has to run.
-    Changing it never downloads again; `node.set(ephemeral=True)` sets it later.
-
-    `store`: which of the project's stores the download goes to (`xin.store`), as for `build`;
-    default: the project store, or the one declared with `default=True`. Content found
-    elsewhere stays where it is; `xin store locations` moves it.
+    **Where it is kept**: `store` is which of the project's stores the download goes to
+    (`xin.store`; default: the project store, or the one declared with `default=True`). Content found
+    elsewhere stays where it is; `xin store locations` moves it. `ephemeral=True` is for a download
+    too big to keep (a large archive only unpacked by a job): the build removes it once every job that
+    uses it has succeeded (`xin store gc` collects it otherwise), unless a result view links it, and
+    downloads it again (checked against its pin) only when a job that uses it has to run. Changing it
+    never downloads again; `node.set(ephemeral=True)` sets it later.
     """
     f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules, "user_agent": user_agent, "headers": None if headers is None else dict(headers), "ephemeral": ephemeral, "store": store}
     return _core.export_as(STATE.declare(id, "fetch", f, user_stack()), export)
@@ -668,23 +747,27 @@ def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> 
 
 
 def secret(name: str) -> Secret:
-    """A secret a netbuild reads, by name: a token or a password that must not be in the
-    program, the graph, the store or the logs.
+    """A secret a netbuild reads, by name: a token or a password.
 
-        token = xin.secret("globus")
-        xin.netbuild("raw/run42", script=t"fetch --token-file {token} …")
+    ```python
+    token = xin.secret("globus")
+    xin.netbuild("raw/run42", script=t"fetch --token-file {token} …")
+    ```
 
-    In a netbuild's script, `{token}` is the path of a read-only file holding the value,
-    `/run/secrets/globus`, and the job gets the secret; a netbuild that doesn't write it into its
-    script names it in `secrets=`. Only netbuilds take secrets: they are identified by their
-    output, so a token that gives other data fails against the pin instead of passing unnoticed.
+    For what must not be in the program, the graph, the store or the logs. In a netbuild's script,
+    `{token}` is the path of a read-only file holding the value, `/run/secrets/globus` (after the
+    secret's `name`), and the job gets the secret; a netbuild that doesn't write it into its script
+    names it in `secrets=`. Only netbuilds take secrets: they are identified by their output, so a
+    token that gives other data fails against the pin instead of passing unnoticed.
 
     The value comes from your configuration when the job runs, never before (a result found in
     a store needs none). `~/.config/xin/secrets.toml`, or the file `$XIN_SECRETS_FILE` names,
     says where from (mode 0600, yours):
 
-        [globus]
-        command = ["pass", "show", "globus/token"]   # or value = "…", env = "GLOBUS_TOKEN", file = "~/.globus-token"
+    ```toml
+    [globus]
+    command = ["pass", "show", "globus/token"]   # or value = "…", env = "GLOBUS_TOKEN", file = "~/.globus-token"
+    ```
 
     The job's logs show it as `[secret globus]`; an output that holds it fails the job.
     """
@@ -731,12 +814,16 @@ def _build(
 
 
 def with_base(base: Ref | Caller) -> Builder:
-    """A builder for shell scripts with `base` bound: `sh = xin.with_base(base)`,
-    then `sh.build("count", script=t"…")` is `xin.build("count", base=base, script=t"…")`.
+    """A builder for shell scripts with `base` bound.
+
+    ```python
+    sh = xin.with_base(base)
+    sh.build("count", script=t"…")  # xin.build("count", base=base, script=t"…")
+    py = sh.builder(python, "bin/python3")  # an interpreter, with the same base
+    ```
 
     Every build names its base; there is no project-wide default, so a library's jobs always
     get the base the library chose. Bind it once per library (or project) this way.
-    `sh.builder(python, "bin/python3")` makes an interpreter builder with the same base.
 
     `xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
     `with xin.under(prefix, base=…)` where the library is used."""
@@ -757,15 +844,21 @@ def _target(target: Node | Output) -> tuple[str, str]:
 
 
 def read(target: Node | Output, path: str = "") -> Read[str]:
-    """The text of the file `path` in a node's output (`""`: the output itself, if it is a file,
-    or the one file in it, if it is a directory holding just that).
+    """The text of the file `path` in a node's output.
 
-    Any node: an ingested sample sheet as well as a build's output. Awaited: `await
-    xin.read(data)`. The read is asked when it is made; all reads made before the program waits
-    are sent together, and each is answered when its job is done: `a, b = xin.read(x),
-    xin.read(y)` then `await a, await b`, or `asyncio.gather`. One that needs no build waits for
-    nothing. A read never awaited is reported. After a read, the node and what it depends on
-    can't have their recipe changed: the graph would no longer match what was read.
+    ```python
+    async def main():
+        a, b = xin.read(x, "n.txt"), xin.read(y, "n.txt")  # asked together
+        total = int(await a) + int(await b)
+    ```
+
+    `target` is any node or output: an ingested sample sheet as well as a build's. `path=""` is the output itself,
+    if it is a file, or the one file in it, if it is a directory holding just that.
+
+    The read is asked when it is made; all reads made before the program waits are sent together, and
+    each is answered when its job is done. One that needs no build waits for nothing. A read never
+    awaited is reported. After a read, the node and what it depends on can't have their recipe
+    changed: the graph would no longer match what was read.
     """
     return _read(target, path, "read", "xin.read", str)
 
@@ -813,16 +906,20 @@ def _check(loop: asyncio.AbstractEventLoop) -> None:
 
 
 def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = None) -> Code:
-    """Make Python code importable, then `import` it as usual:
+    """Make Python code importable, then `import` it as usual.
 
-        xin.use("lib/qc.py")
-        import qc
+    ```python
+    xin.use("lib/qc.py")
+    import qc
+    ```
 
     `source` is a `.py` file or a package directory of the project, or a node (or output) whose
     output is one; a node is built first. Code from outside the project comes in through a
     symlink in the project (snapshots keep it, and `xin snapshot clone` restores it), or as a
-    pinned node: `xin.use(xin.fetch("kit", git=..., rev=...))`. The module's name is the file's (or the job's last
-    segment), unless `name` is given. Editors find these modules through `.xin/py/`.
+    pinned node: `xin.use(xin.fetch("kit", git=..., rev=...))`.
+
+    The module's name is the file's (or the job's last segment), unless `name` is given. Editors find
+    these modules through `.xin/py/`.
     """
     stack = user_stack()
     if isinstance(source, Here) and source.at is not None:
@@ -906,13 +1003,16 @@ def _module(nm: str, loc: str, code: Code, stack: _core.Stack) -> Code:
 
 
 def editor(node: Node | Output | Builder, *, root: str, language: Literal["python"] = "python") -> None:
-    """Let editors see `node`'s Python in the files under `root`, a directory of the project:
+    """Let editors see a node's Python packages in the files of a directory.
 
-        env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas"])
-        xin.editor(env, root="scripts")
+    ```python
+    env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas"])
+    xin.editor(env, root="scripts")  # `import pandas` completes in scripts/
+    ```
 
-    A builder stands for the node its interpreter is in: `xin.editor(python, root="scripts")`
-    for `python = sh.builder(env, "bin/python3")`.
+    `root` is a directory of the project. `node` is the node with the Python; a builder stands for the
+    node its interpreter is in: `xin.editor(python, root="scripts")` for
+    `python = sh.builder(env, "bin/python3")`.
 
     After the program, the node is built (in a build of its own, into
     `.xin/views/xin-editor/`), and `pyproject.toml` gets a pyright `executionEnvironments`

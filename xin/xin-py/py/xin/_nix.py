@@ -27,13 +27,15 @@ from ._core import (
     where,
 )
 
-# What a nix node's `expr` t-string takes: data, or Nix code as a t-string (`nix_value`).
 type NixValue = None | bool | int | float | str | Template | Sequence[NixValue] | Mapping[str, NixValue]
+"""What a Nix expression's t-string takes as a value: data, or Nix code as a t-string."""
 
 
 class Flake:
-    """A named flake, from `xin.flake(name, url)`: use it as `xin.nix(…, flake=)`. The
-    project's `xin.follow(name, url)` replaces `url` for every flake of that name."""
+    """A named flake, from `xin.flake`: its packages with `Flake.pkg`, `Flake.expr` and `Flake.with_`.
+
+    Or as `xin.nix(…, flake=)`. The project's `xin.follow` replaces `url` for every flake of that
+    name."""
 
     __slots__ = ("name", "override_inputs", "stack", "url")
     name: str
@@ -110,11 +112,14 @@ class Flake:
 
 # D-89: lowered to `nix` nodes; Python only.
 class Packages:
-    """A flake's package set, perhaps configured (nixpkgs' `config`, overlays): from
-    `flake.with_(…)`. Declares nix nodes with `pkg` and `expr`, as the flake does.
+    """A flake's package set, configured (nixpkgs' `config`, overlays): from `Flake.with_`.
 
-        unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
-        unfree.pkg("ipmiview")          # /unfree/ipmiview
+    ```python
+    unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+    unfree.pkg("ipmiview")          # /unfree/ipmiview
+    ```
+
+    Declares nix nodes with `pkg` and `expr`, as the flake does.
 
     Config and overlays are part of each node's expression, so changing them rebuilds what
     uses them. Which flakes take them:
@@ -239,7 +244,7 @@ class Packages:
     def expr(
         self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None, export: Export = False
     ) -> Node:
-        """A Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
+        """A node from `expr`, a Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
         `xin.nix`): `pkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")`."""
         if isinstance(expr, Template):
             expr = render_nix(expr)

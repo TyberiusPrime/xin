@@ -228,10 +228,14 @@ def where(stack: Stack, title: str) -> str:
 class Node:
     """A node of the graph, referred to by its job id.
 
-    The reference is resolved when the graph is written, so it sees every later `set`.
+    ```python
+    sh.build("sort", script=t"{samtools}/bin/samtools sort {bam / 'a.bam'} > b.bam")
+    ```
+
     As an input (or in a script, `{node}`) it means the node's output `out`; `node.out("x")`
-    picks another one. A node can't be turned into text: `f"{node}"` and `str(node)` are errors,
-    use a t-string.
+    picks another one, `node / "a.bam"` a path inside it (`Node.path`). The reference is resolved
+    when the graph is written, so it sees every later `set`. A node can't be turned into text:
+    `f"{node}"` and `str(node)` are errors, use a t-string.
 
     A library may subclass it to return a node with more to it (xinkit's environments keep
     their date and packages): a subclass is a node everywhere one is taken. Give it `__slots__`
@@ -257,9 +261,10 @@ class Node:
         return nix_version(self, user_stack())
 
     def path(self, sub: str) -> SubPath:
-        """A path inside the output `out`, for scripts: `perl = tools.path("bin/perl")` (or
-        `tools / "bin/perl"`), then `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still
-        gets the whole output."""
+        """The path `sub` inside the output `out`, for scripts; shorter: `tools / "bin/perl"`.
+
+        `perl = tools.path("bin/perl")`, then `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job
+        still gets the whole output."""
         return SubPath(self, sub)
 
     def __truediv__(self, sub: str) -> SubPath:
@@ -342,9 +347,10 @@ class Output:
 
 
 class SubPath:
-    """A path inside an output: `node.path("bin/perl")`, or `node / "bin/perl"`. In a script it
-    becomes `$in_<name>/bin/perl`; the job's input is the whole output, so its IH doesn't depend on
-    which paths the script names (the script text does). Only usable in scripts."""
+    """A path inside an output: `node / "bin/perl"`, or `node.path("bin/perl")`. Only for scripts.
+
+    In a script it becomes `$in_<name>/bin/perl`; the job's input is the whole output, so its
+    identity doesn't depend on which paths the script names (the script text does)."""
 
     __slots__ = ("of", "sub")
     of: Node | Output
@@ -379,10 +385,11 @@ class SubPath:
 
 
 class Here(os.PathLike[str]):
-    """A path next to the code that wrote it: `xin.here("adapters.fa")`. In a project
-    file it is the project's path (relative to its root, what `os.fspath` gives); in code from
-    a node (`xin.use(<node>)`) it is a path in that node's output (`at`), as `xin.ingest` and
-    `xin.reference` take it."""
+    """A path next to the code that wrote it, from `xin.here`.
+
+    In a project file it is the project's path (relative to its root, what `os.fspath` gives); in
+    code from a node (`xin.use(<node>)`) it is a path in that node's output (`at`), as `xin.ingest`
+    and `xin.reference` take it."""
 
     __slots__ = ("at", "sub")
     at: Node | Output | None
@@ -432,8 +439,9 @@ def no_here(v: object, at: str) -> None:
 
 
 class Caller:
-    """The type of `xin.CALLER`: `xin.with_base(xin.CALLER)` is a builder whose jobs take
-    the base of the enclosing `xin.under(prefix, base=…)`, the caller's."""
+    """A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`.
+
+    The base is that of the enclosing `xin.under(prefix, base=…)`, where the library is used."""
 
     __slots__ = ()
 
@@ -445,8 +453,9 @@ CALLER = Caller()
 
 
 class Store:
-    """One of the project's other stores, from `xin.store(name, path)`: lookup for
-    builds, fetches and ingests, and a place for outputs (`build(store=lab)`)."""
+    """One of the project's other stores, from `xin.store`.
+
+    A lookup for builds, fetches and ingests, and a place for outputs (`build(store=lab)`)."""
 
     __slots__ = ("default", "id", "local", "name", "path", "stack")
     name: str
@@ -469,13 +478,15 @@ class Store:
     def __repr__(self) -> str:
         return f"store({self.name!r}, local=True)" if self.local else f"store({self.name!r}, {self.path!r})"
 
-    def emit(self) -> dict[str, Any]:
+    def _emit(self) -> dict[str, Any]:
         return {"name": self.name, "path": self.path} | ({"id": self.id} if self.id else {})
 
 
 class Remote:
-    """A xin server, from `xin.remote(name, url, keys=)`: its signed results
-    count as built and are downloaded where needed. Not a place for outputs: `xin push`."""
+    """A xin server, from `xin.remote`.
+
+    Its signed results count as built and are downloaded where needed. Not a place for outputs:
+    `xin push`."""
 
     __slots__ = ("keys", "name", "ssh", "stack", "url")
     name: str
@@ -494,14 +505,15 @@ class Remote:
     def __repr__(self) -> str:
         return f"remote({self.name!r}, {self.url!r})"
 
-    def emit(self) -> dict[str, Any]:
+    def _emit(self) -> dict[str, Any]:
         return {"name": self.name, "url": self.url, "keys": list(self.keys)} | ({"ssh": self.ssh} if self.ssh else {})
 
 
 class Secret:
-    """A secret, by name: a token or password a netbuild reads from the file
-    `/run/secrets/<name>`. Only the name is in the graph; the value comes from your
-    configuration when the job runs. Made by `xin.secret`."""
+    """A secret, by name, from `xin.secret`.
+
+    A token or password a netbuild reads from the file `/run/secrets/<name>`. Only the name is in the
+    graph; the value comes from your configuration when the job runs."""
 
     __slots__ = ("name",)
 
@@ -591,9 +603,11 @@ class Code:
 
 
 type Ref = Node | Output | Code | str
+"""What stands for a job's output: a node, one of its outputs, code from `xin.use`, or a job id."""
 type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
+"""One of a job's `inputs=`: a reference, or a list or dict of them."""
 type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secret | Sequence[Ref] | Mapping[str, Ref]
-"""One item of `args=` (D-133): one argument, or one per path for a list or dict of nodes."""
+"""One item of a job's `args=`: one argument, or one per path for a list or dict of nodes."""  # D-133
 
 
 class Lang(NamedTuple):
@@ -651,13 +665,17 @@ _LANG_OF = [
 
 
 class Builder:
-    """Runs scripts with a bound interpreter and base. `py = python.builder("bin/python3",
-    base=b)`, then `py.build("stats", script=t"…")` runs Python; `sh = xin.with_base(b)`, then
-    `sh.build(…)` runs shell scripts with `/bin/sh` of `b`. A library binds its base this way
-    once, and its calls are checked like `xin.build`'s.
+    """Runs scripts with a bound interpreter and base.
 
-    It has the rest of the module too (`sh.ingest`, `sh.nix`, `sh.tree`, `sh.under`, …), so a
-    library can use the builder alone."""
+    ```python
+    sh = xin.with_base(b)                          # shell scripts, with /bin/sh of `b`
+    py = python.builder("bin/python3", base=b)     # Python scripts
+    py.build("stats", script=t"print(open({table}).read())")
+    ```
+
+    A library binds its base this way once, and its calls are checked like `xin.build`'s. It has the
+    rest of the module too (`sh.ingest`, `sh.nix`, `sh.tree`, `sh.under`, …), so a library can use
+    the builder alone."""
 
     __slots__ = ("base", "host", "lang", "preludes", "program")
     program: SubPath | None
@@ -811,7 +829,10 @@ class Builder:
         return pick_file(id, file, name=name, base=base if base is not None else self.base, export=export)
 
     def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
-        """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
+        """Another builder with this one's base: `sh.builder(python, "bin/python3")`.
+
+        `of` is the node with the interpreter, `sub` the path in it, `lang` its language if the
+        program's name doesn't tell; see `Node.builder`."""
         return Builder(SubPath(of, sub), lang, self.base)
 
     def prelude(self, id: str, script: Template | str | Node | Output) -> Builder:
@@ -1275,8 +1296,8 @@ class State:
     def top_level(self) -> dict[str, Any]:
         """`stores`, `remotes` and `defaults` for the graph (D-69)."""
         out: dict[str, Any] = {}
-        stores = [s.emit() for s in self.stores.values() if isinstance(s, Store) and not s.local]
-        remotes = [r.emit() for r in self.stores.values() if isinstance(r, Remote)]
+        stores = [s._emit() for s in self.stores.values() if isinstance(s, Store) and not s.local]
+        remotes = [r._emit() for r in self.stores.values() if isinstance(r, Remote)]
         if stores:
             out["stores"] = stores
         if remotes:
@@ -1653,8 +1674,8 @@ _under_base: contextvars.ContextVar[Ref | None] = contextvars.ContextVar("xin_un
 _under_store: contextvars.ContextVar[str | Store | None] = contextvars.ContextVar("xin_under_store", default=None)
 
 type ExportMap = Literal[False] | str | Mapping[str, bool | str]
-"""`under(export=)` (D-98): `False` drops the exports made inside, a name sends them all there,
-a dict maps them by name (`"*"`: every name it doesn't mention; `True` keeps the name)."""
+"""What `xin.under(export=)` takes. `False` drops the exports made inside, a name sends them all
+there, a dict maps them by name (`"*"`: every name it doesn't mention; `True` keeps the name)."""  # D-98
 
 
 class _Mapping(NamedTuple):
@@ -1721,27 +1742,28 @@ def absolute_id(id: str) -> str:
 def under(
     prefix: str | None = None, *, base: Ref | None = None, store: str | Store | None = None, export: ExportMap | None = None
 ) -> Iterator[None]:
-    """Defaults for what is declared inside:
-    - `prefix`: put it under `prefix/`;
+    """Defaults for what is declared inside: a prefix, a base, a store, where exports go.
+
+    ```python
+    with xin.under("qc/a"):
+        qc.qc(reads_a)      # a library: declares qc/a/count, qc/a/summary
+    xin.tree["qc/*/count"].set(cpus=2)
+    ```
+
+    This is how a library's jobs are used more than once. Each argument is optional:
+    - `prefix`: put job ids under `prefix/`. Ids given to `build`, `node` and `tree[...]` inside are
+      relative to it, unless they start with `/`;
     - `base`: the base of the jobs of libraries that take the caller's
       (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain `xin.build` without a
       base stays an error;
-    - `store`: where builds that don't name a store put their outputs (`xin.store`);
+    - `store`: where builds that don't name a store put their outputs (`xin.store`), ids unchanged:
+      `with xin.under(store=lab): …`;
     - `export`: where the exports made inside go, a library's included: `False` nowhere,
       `"qc"` all into the export `qc`, or by name, `{"default": "qc", "plots": False}`. A
       name the dict doesn't mention is an error, unless it has `"*"` (`"*": True` keeps the
       rest as they are); a key nothing inside exported to is an error too.
 
-    This is how a library's jobs are used more than once:
-
-        with xin.under("qc/a"):
-            qc.qc(reads_a)      # declares qc/a/count, qc/a/summary
-        xin.tree["qc/*/count"].set(cpus=2)
-
-    and how its outputs go elsewhere, ids unchanged: `with xin.under(store=lab): …`.
-
-    Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix, unless
-    they start with `/`. `under` nests; the innermost value of each wins.
+    `under` nests; the innermost value of each wins.
     """
     if prefix is None and base is None and store is None and export is None:
         raise XinError(f"xin.under(): give a prefix, base=, store= or export=\n{where(user_stack(), 'called')}")
@@ -1794,11 +1816,12 @@ class Selection:
 
 
 class Tree:
-    """All nodes, by job id: `tree["align/*"]`. Use the instance `xin.tree`."""
+    """All nodes, by job id, to change many at once: `xin.tree["align/*"].set(cpus=4)`."""
 
     def __getitem__(self, pattern: str) -> Selection:
-        """Select nodes by job id, matched against the whole id, as gitignore matches paths: `*`
-        any characters within one segment, `?` one character (not `/`), `**` as a whole segment
+        """Select the nodes whose job id matches `pattern`.
+
+        The whole id is matched, as gitignore matches paths: `*` any characters within one segment, `?` one character (not `/`), `**` as a whole segment
         zero or more segments; everything else is literal (no `[...]` or `{a,b}`).
         `tree["align/*"]` matches `align/s1`, not `align/s1/bam`; `qc/**` everything below `qc`
         (not `qc` itself); `a/**/b` matches `a/b` and `a/x/y/b`; `**/report` every `report`.
@@ -1819,6 +1842,8 @@ tree = Tree()
 
 
 type Exportable = Node | Output | Selection | ExportRef | str
+"""What `xin.export` and `xin.unexport` take: a node, an output, `xin.tree[…]`, `xin.exports[…]` or
+a job id."""
 
 
 class ExportOp:
@@ -1892,8 +1917,10 @@ class ExportOp:
 
 
 class ExportRef:
-    """An export, to take into another (`xin.export("default", xin.exports["qc"])`) or take out
-    of one (`xin.unexport`). Use `xin.exports[name]`."""
+    """An export, from `xin.exports[name]`.
+
+    To take into another (`xin.export("default", xin.exports["qc"])`) or take out of one
+    (`xin.unexport`)."""
 
     __slots__ = ("name",)
 
@@ -1905,7 +1932,7 @@ class ExportRef:
 
 
 class Exports:
-    """All exports, by name: `xin.exports["qc"]`. Use the instance `xin.exports`."""
+    """All exports, by name, to take one into another: `xin.exports["qc"]`."""
 
     def __getitem__(self, name: str) -> ExportRef:
         """The export `name`, to take in whole: `xin.export("default", xin.exports["qc"])`.
@@ -1924,33 +1951,37 @@ def known_exports(state: State) -> str:
 
 
 def export(name: str, *what: Exportable) -> None:
-    """Add to the export `name`: what `xin build <name>` builds, and shows in
-    `results-<name>/` (`default`: what `xin build` builds, in `results/`).
+    """Add jobs to the export `name`: what `xin build <name>` builds.
+
+    ```python
+    xin.export("qc", xin.tree["qc/*"])
+    xin.export("default", plot.out("pdf"), report)
+    ```
+
+    Its results are shown in `results-<name>/`; `default` is what `xin build` builds, in `results/`.
 
     Each of `what` is a node (its output `out`), an output (`node.out("pdf")`), a job id, or
     `xin.tree["qc/*"]` (each match's `out`); ids and globs are resolved when the graph is
     written. A job that exports only `out` appears at its job id, otherwise each output at
     `<job id>/<output>`. Exporting a job twice adds up its outputs; a job id inside another
     exported one (`a` and `a/b`) is an error.
-
-        xin.export("qc", xin.tree["qc/*"])
-        xin.export("default", plot.out("pdf"), report)
     """
     stack = user_stack()
     _export_ops(STATE.exports, "export", name, what, stack)
 
 
 def unexport(name: str, *what: Exportable) -> None:
-    """Take out of the export `name` what was added to it, here or by a library: the escape
-    hatch for a library's exports you don't want.
+    """Take out of the export `name` what was added to it, here or by a library.
 
-    Each of `what` is a node or job id (the whole job), an output (that output), a glob
-    `xin.tree["qc/*"]` (every job of the export it matches) or `xin.exports["other"]` (what
-    that export has). Removals apply after all additions, when the graph is written, so it
-    doesn't matter whether the library is called before or after. Taking out what isn't in
-    the export is an error.
+    ```python
+    xin.unexport("default", xin.tree["qc/*/plot"])
+    ```
 
-        xin.unexport("default", xin.tree["qc/*/plot"])
+    The escape hatch for a library's exports you don't want. Each of `what` is a node or job id (the
+    whole job), an output (that output), a glob `xin.tree["qc/*"]` (every job of the export it
+    matches) or `xin.exports["other"]` (what that export has). Removals apply after all additions,
+    when the graph is written, so it doesn't matter whether the library is called before or after.
+    Taking out what isn't in the export is an error.
     """
     _export_ops(STATE.unexports, "unexport", name, what, user_stack())
 
@@ -1973,9 +2004,9 @@ def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Seq
 
 
 type Export = bool | str | Mapping[str, bool]
-"""Where a node goes, for every declarer's `export=` and `node.export()` (D-90): `True` its
-`out` to the `default` export, an export's name (`"tools"`) its `out` there, a dict of outputs
-(`{"pdf": True, "png": True}`) those to `default`, `False` nowhere."""
+"""Where a node goes: what `export=` and `Node.export` take. `True`: its `out` to the `default`
+export; an export's name (`"tools"`): its `out` there; a dict of outputs (`{"pdf": True, "png":
+True}`): those to `default`; `False`: nowhere."""  # D-90
 
 
 def export_as[N: (Node, Output)](n: N, export_: Export) -> N:
@@ -1997,7 +2028,11 @@ def export_as[N: (Node, Output)](n: N, export_: Export) -> N:
 
 
 def node(path: str) -> Node:
-    """A reference to the node with this job id, which may be declared later.
+    """The node with the job id `path`, which may be declared later.
+
+    ```python
+    sh.build("report", script=t"cat {xin.node('qc/summary')} > r.txt")
+    ```
 
     Relative to the current `under`. Referring to a node that is never declared is an error
     when the graph is written.

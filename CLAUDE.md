@@ -12,8 +12,9 @@ and its client, D-48), `xin-py` (the graph program `xinfile.py`: embedded Python
 Building `xin-py` needs `PYO3_PYTHON` pointing at a Python 3.14 (the dev shell sets it).
 Overviews: `docs/content/reference/store-layout.md`, `docs/content/reference/graph-format.md`.
 User docs: `docs/content/` (a Hugo site, `hugo` in `docs/`), organised by Diátaxis: tutorials,
-how-to, reference, explanation. After changing the CLI or the `xin` package, regenerate the two
-generated reference pages: `python3 docs/gen_reference.py` (it builds `xin` first).
+how-to, reference, explanation. After changing the CLI or the `xin` package, regenerate the
+generated reference (`cli.md`, `python-api/`): `python3 docs/gen_reference.py` (it builds `xin` first; a new public
+name needs a place in its `PAGES`, and it fails on undocumented parameters).
 `examples/` has small projects for manual testing (each with a README).
 Text for users never cites the design doc (no D-n, Q-n or `§`): `docs/content/`, `examples/`
 (comments too), and what the generated pages are made from, public docstrings and CLI help

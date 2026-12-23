@@ -159,6 +159,6 @@ the same; only the chains wait for each other there.
 
 - [The graph program](../../explanation/graph-program/): why reads build first, and what a
   read freezes.
-- [Python API: reading outputs](../../reference/python-api/#read).
+- [Python API: reading outputs](../../reference/python-api/reads/).
 - [Profiling the program](../../explanation/graph-program/#a-graph-that-depends-on-data):
   `xin eval --profile` shows where the rest of its time goes.
