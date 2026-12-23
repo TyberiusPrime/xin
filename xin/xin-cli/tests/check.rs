@@ -257,6 +257,14 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
         "{out}"
     );
 
+    // Named on its own, what uses a job that differs still isn't checked.
+    let o = xin(dir, &["check", "after"]);
+    let out = text(&o);
+    assert!(
+        out.contains("unchecked after: its input rand differs") && !out.contains("rand  known"),
+        "{out}"
+    );
+
     // More runs on request; --per-group limits them.
     let o = xin(dir, &["check", "--times", "2", "--per-group", "1", "det/*"]);
     let out = text(&o);
@@ -408,12 +416,21 @@ fn a_later_round_leaves_the_inputs_it_needs_as_checked() {
     );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    let o = xin(dir, &["check", "a"]);
-    assert!(o.status.success(), "{}", text(&o));
+    // A target is checked without what it needs.
+    let o = xin(dir, &["check", "b"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("1 same, 0 differ;"), "{out}");
+    let o = xin(dir, &["check", "report", "b"]);
+    let out = text(&o);
+    assert!(out.contains(": 1 job"), "{out}");
+    let o = xin(dir, &["check", "report", "--deps", "b"]);
+    let out = text(&o);
+    assert!(out.contains(": 2 jobs"), "{out}");
 
-    // `a` needs one more run, `b` two: in round 2, `a` is only `b`'s input (a cache hit),
-    // and stays checked.
-    let o = xin(dir, &["check", "--times", "2", "b"]);
+    // With --deps, `a` needs one more run, `b` two: in round 2, `a` is only `b`'s input (a
+    // cache hit), and stays checked.
+    let o = xin(dir, &["check", "--deps", "--times", "2", "b"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("--- round 2: 1 job again"), "{out}");

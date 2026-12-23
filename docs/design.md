@@ -2939,8 +2939,8 @@ exists, skipping the lookup, and claims their outputs as any rebuild does (§3.5
 a conflict (D-22). `xin verify` stays the name for rehashing objects (§6.2): "are the bytes
 intact?", not "does it reproduce?".
 - **What is checked:** the jobs of a snapshot (HEAD, or `--snap`): the targets as `xin build`
-  takes them (exports, job ids, globs) with the jobs they need, or without targets every job
-  that build evaluated. Which kinds: `--include`/`--exclude` with `builds`, `placed`,
+  takes them (exports, job ids, globs), but not the jobs they need unless `--deps` (D-165), or
+  without targets every job that build evaluated. Which kinds: `--include`/`--exclude` with `builds`, `placed`,
   `netbuilds`, `fetches` (repeatable or comma-separated). The default is builds and placed
   builds; netbuilds and fetches only on request, as their result is what the network gave, and
   so a difference there says more about a source than about the project. `ingests` and
@@ -4572,6 +4572,21 @@ can't read it, and it differed from the same file in code from a node (`node / "
 - **Costs:** a job that gets an ingested or referenced file runs once more (its recipe has the
   name now).
 - **Not (yet):** a one-file literal in `inputs=` stays the directory (D-85).
+
+**D-165. `xin check <targets>` checks the targets, not what they need** (refines D-93;
+implemented: `scope` in `xin-cli/src/check.rs`; the test
+`a_later_round_leaves_the_inputs_it_needs_as_checked`). D-93 took the targets as `xin build`
+does, with their closure. A build needs its inputs; a check doesn't, as the inputs' results
+are there (a cache hit, or rebuilt when forgotten). With the closure, `xin check align/s1` spent
+its time and `--budget` on the fetches and references upstream first, since the least checked
+go first, and when one of those differed, it never got to the job asked about.
+- **Targets are their jobs:** the jobs named, matched by a glob, or listed by an export.
+  `--deps` adds what they need, as before. Without targets nothing changes: every job of the
+  build. `xin check report` takes `--deps` too, so it reports what a check with the same
+  arguments would run.
+- **An input that differs still stops a check** of what uses it (D-93's "downstream of a
+  difference"): the jobs the targets need, of the kinds checked, are looked at for that,
+  though not run.
 
 **D-164. An output's file that is a file of an input is a hard link of it; `xin.pick_file`
 takes one file out of a node** (implemented: `seal_sharing` and `link_over` in

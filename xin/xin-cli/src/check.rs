@@ -30,10 +30,13 @@ use crate::{Res, complete, interrupt, keys, statusbar, style};
 pub(crate) struct CheckArgs {
     #[command(subcommand)]
     cmd: Option<CheckCmd>,
-    /// Exports, job ids or globs (quoted: `'align/*'`), with the jobs they need, as for `build`
-    /// (default: every job of the build checked).
+    /// Exports, job ids or globs (quoted: `'align/*'`): their jobs, not what they need (that
+    /// too with `--deps`). Default: every job of the build.
     #[arg(add = ArgValueCompleter::new(complete::jobs))]
     targets: Vec<String>,
+    /// Check the jobs the targets need too, as `build` would build them.
+    #[arg(long)]
+    deps: bool,
     /// Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
     /// latest].
     #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
@@ -95,6 +98,9 @@ pub(crate) enum CheckCmd {
         /// Exports, job ids or globs, as for `xin check` (default: every job of the build).
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         targets: Vec<String>,
+        /// The jobs the targets need too, as for `xin check --deps`.
+        #[arg(long)]
+        deps: bool,
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest].
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
@@ -120,6 +126,7 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs, show_status: bool) -> Res<ExitCode> {
     match &a.cmd {
         Some(CheckCmd::Report {
             targets,
+            deps,
             snap,
             json,
             kinds,
@@ -131,6 +138,7 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs, show_status: bool) -> Res<ExitCode> {
                 &cx.store_path,
                 snap.as_ref(),
                 targets,
+                *deps,
                 &kinds.kinds(),
                 *json,
             )
@@ -388,6 +396,9 @@ struct Scope {
     entries: BTreeMap<String, BTreeMap<String, Value>>,
     /// The jobs of the kinds asked for, sorted.
     ids: Vec<String>,
+    /// The jobs of those kinds that `ids` need but that aren't checked (without `--deps`):
+    /// one that differs still stops a check of what uses it.
+    above: Vec<String>,
     /// The jobs of other kinds, by the kind that leaves them out.
     left: BTreeMap<Kind, usize>,
     /// The graph's attached stores (D-42), where placed jobs are claimed.
@@ -463,13 +474,15 @@ fn snapshot_graph(store: &Store, snap: &Snap, m: &BTreeMap<String, Value>) -> Re
     }
 }
 
-/// `targets` (as `xin build` takes them, with what they need) in snapshot `given` (default: the
-/// latest build); without targets, every job that build evaluated. Only jobs of `kinds`.
+/// `targets` (as `xin build` takes them; what they need only with `deps`) in snapshot `given`
+/// (default: the latest build); without targets, every job that build evaluated. Only jobs of
+/// `kinds`.
 fn scope(
     store: &Store,
     store_path: &Path,
     given: Option<&Snap>,
     targets: &[String],
+    deps: bool,
     kinds: &Kinds,
 ) -> Res<Scope> {
     let snap = match given {
@@ -493,18 +506,26 @@ fn scope(
         Some(Value::Int(t)) => Some(*t),
         _ => None,
     };
-    let all: Vec<String> = if targets.is_empty() {
-        entries
+    let (all, mut above): (Vec<String>, Vec<String>) = if targets.is_empty() {
+        let all = entries
             .keys()
             .filter(|id| graph.nodes.contains_key(*id))
             .cloned()
-            .collect()
+            .collect();
+        (all, vec![])
     } else {
         let t = graph
             .target(targets)
             .wrap(|e| format!("in snapshot {}: {e}", snap8(&snap)))?;
-        xin_graph::topo_order(&graph, Some(&t.jobs)).pass()?
+        let closure = xin_graph::topo_order(&graph, Some(&t.jobs)).pass()?;
+        if deps {
+            (closure, vec![])
+        } else {
+            let above = closure.into_iter().filter(|id| !t.jobs.contains(id));
+            (t.jobs.clone(), above.collect())
+        }
     };
+    above.retain(|id| matches!(kinds.admit(&graph.nodes[id]), Some(Ok(()))));
     let mut ids = vec![];
     let mut left: BTreeMap<Kind, usize> = BTreeMap::new();
     for id in all {
@@ -544,15 +565,21 @@ fn scope(
         lock,
         entries,
         ids,
+        above,
         left,
         attached,
     })
 }
 
-/// The evidence for each job in scope that has a result (`Err`: why there's none to look at).
-fn evidences(store: &Store, sc: &Scope) -> Res<BTreeMap<String, Result<Evidence, String>>> {
+/// The evidence for each of `ids` (jobs of `sc`'s snapshot) that has a result (`Err`: why
+/// there's none to look at).
+fn evidences<'a>(
+    store: &Store,
+    sc: &Scope,
+    ids: impl IntoIterator<Item = &'a String>,
+) -> Res<BTreeMap<String, Result<Evidence, String>>> {
     let mut out = BTreeMap::new();
-    for id in &sc.ids {
+    for id in ids {
         let state = sc.entries.get(id).map_or("", |e| str_of(e, "state"));
         if let Some((kind, oh)) = sc.source(id) {
             let ev = source_evidence(store, &source_ih(kind, &oh), &oh)?;
@@ -657,7 +684,7 @@ fn run(
     let root = project_of(store_path)
         .context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
     let kinds = a.kinds.kinds();
-    let sc = scope(store, store_path, snap, &a.targets, &kinds)?;
+    let sc = scope(store, store_path, snap, &a.targets, a.deps, &kinds)?;
     let skip: Vec<_> = a
         .skip
         .iter()
@@ -672,9 +699,11 @@ fn run(
     let mut done = 0usize;
     let mut known: Vec<String> = vec![];
     let mut todo: Vec<Todo> = vec![];
-    let evs = evidences(store, &sc)?;
+    let evs = evidences(store, &sc, &sc.ids)?;
     // A source that differed is read again: its data may have been put right.
     let mut conflicted = known_set(&evs);
+    // What the targets need but this check doesn't run: one that differs still counts.
+    conflicted.extend(known_set(&evidences(store, &sc, &sc.above)?));
     conflicted.retain(|id| sc.source(id).is_none());
     let needs = sc.graph.needs(sc.graph.nodes.keys().map(String::as_str));
     for id in &sc.ids {
@@ -1360,12 +1389,13 @@ pub fn report(
     store_path: &Path,
     given: Option<&Snap>,
     targets: &[String],
+    deps: bool,
     kinds: &Kinds,
     json: bool,
 ) -> Res<ExitCode> {
-    let sc = scope(store, store_path, given, targets, kinds)?;
+    let sc = scope(store, store_path, given, targets, deps, kinds)?;
     let mut rows: Vec<(String, String, Option<Evidence>)> = vec![];
-    for (id, ev) in evidences(store, &sc)? {
+    for (id, ev) in evidences(store, &sc, &sc.ids)? {
         let group = sc.graph.group_of(&id);
         rows.push((id, group, ev.ok()));
     }

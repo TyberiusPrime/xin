@@ -540,8 +540,8 @@ Commands:
 
 Arguments:
   [TARGETS]...
-          Exports, job ids or globs (quoted: `'align/*'`), with the jobs they need, as for `build`
-          (default: every job of the build checked)
+          Exports, job ids or globs (quoted: `'align/*'`): their jobs, not what they need (that too
+          with `--deps`). Default: every job of the build
 
 Options:
       --store <STORE>
@@ -553,6 +553,9 @@ Options:
           
           [default: auto]
           [possible values: auto, always, never]
+
+      --deps
+          Check the jobs the targets need too, as `build` would build them
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
@@ -632,10 +635,8 @@ Arguments:
           Exports, job ids or globs, as for `xin check` (default: every job of the build)
 
 Options:
-      --snap <SNAP>
-          `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest]
-          
-          [alias: --snapshot]
+      --deps
+          The jobs the targets need too, as for `xin check --deps`
 
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
@@ -647,8 +648,16 @@ Options:
           [default: auto]
           [possible values: auto, always, never]
 
+      --snap <SNAP>
+          `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest]
+          
+          [alias: --snapshot]
+
       --json
           As JSON
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
       --include <KIND>
           Check these kinds of job too: `netbuilds`, `fetches` (their result is what the network
@@ -662,9 +671,6 @@ Options:
           - ingests:    Ingests: their data read again, compared with what the build read
           - references: References: their data read again, compared with what the build read
           - placed:     Jobs whose outputs are placed in another store, of any kind
-
-      --no-status
-          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
       --exclude <KIND>
           Leave these kinds of job out (as for --include)

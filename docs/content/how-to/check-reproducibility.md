@@ -10,7 +10,8 @@ jobs again and compares:
 
 ```console
 $ xin check                     # every job of the latest build
-$ xin check figures 'align/*'   # these, and what they need
+$ xin check figures 'align/*'   # only these jobs
+$ xin check --deps figures      # these, and what they need
 $ xin check --times 3           # until each result was reproduced three times
 ```
 
