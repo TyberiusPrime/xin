@@ -91,4 +91,4 @@ The one exception: `docs/content/explanation/_index.md` points to `docs/design.m
   need `curl`, `git` and `tar` on the host!
 - Store objects are read-only by design (D-26): remove stores with `xin store rm`, or
   `chmod -R u+w` first.
-- just commit using jj, ignore missing author warnings
+- just commit using jj, ignore missing author warnings, do not warn me about that.
