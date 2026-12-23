@@ -580,9 +580,10 @@ class Code:
             return _ref(self.source)
         id = f"code/{self.name}"
         if id not in STATE.nodes:
-            n = STATE.declare(id, "ingest", {"path": self.source}, user_stack(), absolute=True)
+            stack = user_stack()
+            n = STATE.declare(id, "ingest", {"path": self.source}, stack, absolute=True)
             if source_is_file(self.source):
-                name_file(n, self.source)  # D-163: `import` finds it by its name
+                name_file(n, os.path.basename(self.source), stack)  # D-163: `import` finds it by its name
         return id
 
     def __repr__(self) -> str:
@@ -866,10 +867,16 @@ def ingested_file(job: str) -> str | None:
     return None if n is None else n.file
 
 
-def name_file(node: Node, path: str) -> None:
-    """An ingest or reference of the file at `path` is seen by jobs under its name, as written
-    (a link `tool.py -> v3.py` is `tool.py`), alone in its directory (D-163)."""
-    STATE.nodes[node.id].file = os.path.basename(path.rstrip("/"))
+def name_file(node: Node, name: str, stack: Stack) -> None:
+    """An ingest or reference of a file is seen by jobs as `name`, alone in its directory (D-163):
+    the path's last segment as written (a link `tool.py -> v3.py` is `tool.py`) or `name=`. One
+    node has one name: declaring it again under another is an error."""
+    n = STATE.nodes[node.id]
+    if n.file is not None and n.file != name:
+        if n.also and n.also[-1] is stack:
+            n.also.pop()  # `declare` took this declaration as the same; it is shown as "again"
+        raise XinError(f"{node.id} is declared twice, differently:\n    name: {n.file!r} vs {name!r}\n{n.declared()}\n{where(stack, 'again')}")
+    n.file = name
 
 
 def _in_ref(v: object, at: str = "") -> str:

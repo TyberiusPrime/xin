@@ -57,6 +57,7 @@ def ingest(
     path: str | os.PathLike[str] | None = None,
     *,
     export: Export = False,
+    name: str | None = None,
 ) -> Node | Output | SubPath
 ```
 
@@ -69,7 +70,8 @@ With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even
 
 A file keeps its name in jobs (D-163): they see it as `…/tool.py`, alone in its directory
 (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
-`tool`. The object is the file; a Nix expression gets just that.
+`tool`. The object is the file; a Nix expression gets just that. `name="tool.py"` gives it
+another name (only for a file: one path segment); the object, and so the build, is the same.
 
 A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
 file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output
@@ -86,6 +88,7 @@ def reference(
     path: str | os.PathLike[str] | None = None,
     *,
     export: Export = False,
+    name: str | None = None,
 ) -> Node | Output | SubPath
 ```
 
@@ -94,8 +97,8 @@ not copied: for data too big to copy. Its content is pinned in `xin.lock` on fir
 the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
 The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
-when the node is declared, as for `ingest`; a file keeps its name in jobs, and `xin.here`
-works, as for `ingest`.
+when the node is declared, as for `ingest`; a file keeps its name in jobs (or takes `name=`),
+and `xin.here` works, as for `ingest`.
 
 ### `xin.here` {#here}
 

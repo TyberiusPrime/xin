@@ -1507,6 +1507,7 @@ sh = xin.with_base(xin.ingest("base"))
 tool = xin.ingest(xin.here("tool.sh"))
 a = xin.ingest("raw/a", "data/a.txt")
 r = xin.reference("raw/r", "data/r.txt")
+r2 = xin.reference("raw/r2", "data/r.txt", name="ref.txt")
 sh.build("run", script=tool, export=True)
 sh.build("seen", script=t"""
     basename {tool} > out.txt
@@ -1516,6 +1517,7 @@ sh.build("seen", script=t"""
     cat {a} >> out.txt
     ls $(dirname {r}) >> out.txt
     cat {r} >> out.txt
+    ls $(dirname {r2}) >> out.txt
     """, inputs={"c": a}, args=[a], export=True)
 "##,
     );
@@ -1530,6 +1532,7 @@ sh.build("seen", script=t"""
     assert!(graph.contains(r#""tool.sh:out@tool.sh""#), "{graph}");
     assert!(graph.contains(r#""raw/a:out@a.txt""#), "{graph}");
     assert!(graph.contains(r#""raw/r:out@r.txt""#), "{graph}");
+    assert!(graph.contains(r#""raw/r2:out@ref.txt""#), "{graph}");
     assert!(
         !graph.contains(r#""name""#),
         "nodes stay as they were: {graph}"
@@ -1540,7 +1543,7 @@ sh.build("seen", script=t"""
     );
     assert_eq!(
         fs::read_to_string(dir.join("results/seen/out.txt")).unwrap(),
-        "tool.sh\ntool.sh\na.txt\na.txt\nA\nr.txt\nR\n"
+        "tool.sh\ntool.sh\na.txt\na.txt\nA\nr.txt\nR\nref.txt\n"
     );
 
     let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
@@ -1566,6 +1569,34 @@ sh.build("seen", script=t"""
         "{}",
         text(&o)
     );
+
+    // `name=` is for a file, one path segment, and one node has one name.
+    for (program, error) in [
+        (
+            r#"xin.ingest("data", name="d")"#,
+            "data is a directory: only a file takes a name",
+        ),
+        (
+            r#"xin.ingest("data/a.txt", name="x/y")"#,
+            "name='x/y' is not a file name",
+        ),
+        (
+            r#"xin.ingest("data/a.txt", name="..")"#,
+            "name='..' is not a file name",
+        ),
+        (
+            "xin.ingest(\"data/a.txt\")\nxin.ingest(\"data/a.txt\", name=\"b.txt\")",
+            "data/a.txt is declared twice, differently:\n    name: 'a.txt' vs 'b.txt'",
+        ),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();
+        let o = xin(&dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(error),
+            "{program}: {}",
+            text(&o)
+        );
+    }
 }
 
 /// D-140: `build_text` writes a node as its path relative to the file it is in, so the path

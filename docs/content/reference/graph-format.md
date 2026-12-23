@@ -124,7 +124,7 @@ A reference is a string:
 | `"oh_<64 hex>"` | a literal xin object |
 | `"/nix/store/<hash>-<name>"` | a literal Nix store path (must already be imported) |
 | `"align/s1:out/a/b.txt"` | the path `a/b.txt` inside output `out` of `align/s1`: only as an input of a build or a Nix expression, and not of a Nix node (D-163). The job binds the whole object and sees that path (`$in_<name>`), Nix gets `"${tree}/a/b.txt"` |
-| `"raw/a:out@a.txt"` | output `out` of `raw/a`, a file, seen under the name `a.txt`, alone in its directory (`…/<hex>.d/a.txt`; D-163). The same places as a path inside an output; Nix gets the file. `xin.ingest` and `xin.reference` of a file make their inputs this |
+| `"raw/a:out@a.txt"` | output `out` of `raw/a`, a file, seen under the name `a.txt`, alone in its directory (`…/<hex>@a.txt/a.txt`; D-163). The same places as a path inside an output; Nix gets the file. `xin.ingest` and `xin.reference` of a file make their inputs this |
 
 ## Node kinds
 

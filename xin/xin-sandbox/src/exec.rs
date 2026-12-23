@@ -153,15 +153,16 @@ pub enum Ref {
     /// `..` segments ([`inside_ok`]).
     Inside(Oh, String),
     /// An object that is a file, seen under a name, alone in its directory (an ingested or
-    /// referenced file, D-163): the job sees `<sh>/<hex>.d/<name>`. The name is a file name
+    /// referenced file, D-163): the job sees `<sh>/<hex>@<name>/<name>`. The name is a file name
     /// (no `/`).
     Named(Oh, String),
 }
 
-/// Where a [`Ref::Named`] is, below `/xin-<nonce>/o/`: `<sh>/<hex>.d/<name>`, beside the object
-/// (a `.d` is never an object's name).
+/// Where a [`Ref::Named`] is, below `/xin-<nonce>/o/`: `<sh>/<hex>@<name>/<name>`, beside the
+/// object (an object's name has no `@`), a directory per name: the same file named twice in one
+/// job is still alone in each.
 fn named_path(oh: &Oh, name: &str) -> String {
-    format!("{}.d/{name}", oh.digest.sharded_path())
+    format!("{}@{name}/{name}", oh.digest.sharded_path())
 }
 
 /// Whether `sub` can be the path of a [`Ref::Inside`]: relative, `/`-separated, without empty,
@@ -1929,10 +1930,10 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
     }
     let locate = |p: &'_ [u8]| -> Option<String> {
         if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
-            // <sh>/<hex>[/…], or a named file <sh>/<hex>.d/<name> (D-163); `_out/…` (the
+            // <sh>/<hex>[/…], or a named file <sh>/<hex>@<name>/<name> (D-163); `_out/…` (the
             // outputs) is no input and doesn't parse.
             let hex = rest.split(|&b| b == b'/').nth(1)?;
-            let hex = hex.strip_suffix(b".d").unwrap_or(hex);
+            let hex = hex.split(|&b| b == b'@').next()?;
             let oh = Oh::new(Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?);
             prep.closure.contains(&oh).then(|| oh.to_string())
         } else if let (Some(rest), Ref::Object(base)) = (p.strip_prefix(b"/xin-base"), &job.base) {

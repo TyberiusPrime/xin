@@ -425,22 +425,31 @@ def literal(
 
 
 def _data(
-    kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None, export: Export
+    kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None, export: Export, name: str | None
 ) -> Node | Output | SubPath:
+    if name is not None and (
+        not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\0" in name  # pyright: ignore[reportUnnecessaryIsInstance]
+    ):
+        raise XinError(f"xin.{kind}: name={name!r} is not a file name (one path segment)\n{where(user_stack(), 'declared')}")
     if isinstance(h := id if path is None else path, Here) and h.at is not None:
         # D-162: the data is in the output the code came from, which pins it: no node of its own.
         if path is not None and not isinstance(id, str):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(f"xin.{kind}: the job id is a str, not {type(id).__name__}\n{where(user_stack(), 'declared')}")
+        if name is not None:
+            raise XinError(
+                f"xin.{kind}({h!r}, name={name!r}): the path is in {h.at!r}, which the code came from, "
+                f"and keeps its name there\n{where(user_stack(), 'declared')}"
+            )
         if export is not False:
             raise XinError(
                 f"xin.{kind}({h!r}): the path is in {h.at!r}, which the code came from: "
                 f"export that node, not a path in it\n{where(user_stack(), 'declared')}"
             )
         return SubPath(h.at, h.sub) if h.sub else h.at
-    return _core.export_as(_project_data(kind, id, path), export)
+    return _core.export_as(_project_data(kind, id, path, name), export)
 
 
-def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None) -> Node:
+def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike[str] | None, name: str | None) -> Node:
     if path is not None:
         if not isinstance(id, str):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(
@@ -450,7 +459,7 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
         path = os.fspath(path)
         stack = user_stack()
         file = _there(kind, f"{id!r}, {path!r}", path, stack)
-        return _named(STATE.declare(id, kind, {"path": path}, stack), path, file)
+        return _named(kind, STATE.declare(id, kind, {"path": path}, stack), path, file, name, stack)
     # One argument: the path, which is also the job id. Not under the current prefix: the data
     # is the same wherever it is used, so it is one node.
     path = os.fspath(id)
@@ -463,13 +472,15 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
     path = "/".join(parts)
     stack = user_stack()
     file = _there(kind, repr(os.fspath(id)), path, stack)
-    return _named(STATE.declare("/" + path, kind, {"path": path}, stack), path, file)
+    return _named(kind, STATE.declare("/" + path, kind, {"path": path}, stack), path, file, name, stack)
 
 
-def _named(node: Node, path: str, file: bool) -> Node:
-    """A file is seen by jobs under its name (D-163)."""
+def _named(kind: str, node: Node, path: str, file: bool, name: str | None, stack: _core.Stack) -> Node:
+    """A file is seen by jobs under its name, or `name` (D-163)."""
     if file:
-        _core.name_file(node, path)
+        _core.name_file(node, name or os.path.basename(path.rstrip("/")), stack)
+    elif name is not None:
+        raise XinError(f"xin.{kind}({path!r}, name={name!r}): {path} is a directory: only a file takes a name\n{where(stack, 'declared')}")
     return node
 
 
@@ -483,13 +494,19 @@ def _there(kind: str, args: str, path: str, stack: _core.Stack) -> bool:
 
 
 @overload
-def ingest(id: Here, path: None = None, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+def ingest(id: Here, path: None = None, *, export: Export = False, name: str | None = None) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
 @overload
-def ingest(id: str, path: Here, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+def ingest(id: str, path: Here, *, export: Export = False, name: str | None = None) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
 @overload
-def ingest(id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False) -> Node: ...
 def ingest(
-    id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False
+    id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False, name: str | None = None
+) -> Node: ...
+def ingest(
+    id: str | os.PathLike[str],
+    path: str | os.PathLike[str] | None = None,
+    *,
+    export: Export = False,
+    name: str | None = None,
 ) -> Node | Output | SubPath:
     """A file or directory of the project (relative to its root, or absolute), copied into the
     store. Its identity is its content: editing the data rebuilds what uses it.
@@ -500,7 +517,8 @@ def ingest(
 
     A file keeps its name in jobs (D-163): they see it as `…/tool.py`, alone in its directory
     (`{tool}`, `inputs=`, `args=`, `script=`), so `PYTHONPATH=$(dirname {tool})` imports it as
-    `tool`. The object is the file; a Nix expression gets just that.
+    `tool`. The object is the file; a Nix expression gets just that. `name="tool.py"` gives it
+    another name (only for a file: one path segment); the object, and so the build, is the same.
 
     A path next to the code, `xin.ingest(xin.here("adapters.fa"))`, is this node in a project
     file, but in code from a node (`xin.use(<node>)`) it is the path in that node's output
@@ -508,26 +526,32 @@ def ingest(
 
     The path must exist when the node is declared (`xin watch` runs the program again once it
     does); the build looks again."""
-    return _data("ingest", id, path, export)
+    return _data("ingest", id, path, export, name)
 
 
 @overload
-def reference(id: Here, path: None = None, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+def reference(id: Here, path: None = None, *, export: Export = False, name: str | None = None) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
 @overload
-def reference(id: str, path: Here, *, export: Export = False) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
+def reference(id: str, path: Here, *, export: Export = False, name: str | None = None) -> Node | Output | SubPath: ...  # pyright: ignore[reportOverlappingOverload]
 @overload
-def reference(id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False) -> Node: ...
 def reference(
-    id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False
+    id: str | os.PathLike[str], path: str | os.PathLike[str] | None = None, *, export: Export = False, name: str | None = None
+) -> Node: ...
+def reference(
+    id: str | os.PathLike[str],
+    path: str | os.PathLike[str] | None = None,
+    *,
+    export: Export = False,
+    name: str | None = None,
 ) -> Node | Output | SubPath:
     """A file or directory of the project (relative to its root, or absolute) used where it is,
     not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
     the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
     The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
-    when the node is declared, as for `ingest`; a file keeps its name in jobs, and `xin.here`
-    works, as for `ingest`."""
-    return _data("reference", id, path, export)
+    when the node is declared, as for `ingest`; a file keeps its name in jobs (or takes `name=`),
+    and `xin.here` works, as for `ingest`."""
+    return _data("reference", id, path, export, name)
 
 
 def here(sub: str = "") -> Here:

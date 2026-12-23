@@ -4542,7 +4542,7 @@ ingested file as `…/o/<sh>/<hex>`: Python can't import that, a tool that looks
 can't read it, and it differed from the same file in code from a node (`node / "x.py"`, D-162).
 - **The name is the job's, not the object's:** an input `"<job>:<output>@<name>"` (in the recipe
   `"oh_…@<name>"`, `Ref::Named`) is the object, a file, which the sandbox binds once more at
-  `o/<sh>/<hex>.d/<name>` (beside the objects: a `.d` is never one): `$in_x`, `$XIN_INPUTS` and
+  `o/<sh>/<hex>@<name>/<name>` (beside the objects, which have no `@`; a directory per name, so a file named twice in one job is alone in each): `$in_x`, `$XIN_INPUTS` and
   `args` give that path, alone in its directory. The name is in the recipe, so the IH covers
   everything the job sees.
 - **Not a directory object** (what this decision first did, for ingests): a reference is a stub
@@ -4556,6 +4556,11 @@ can't read it, and it differed from the same file in code from a node (`node / "
   to `source` (D-137), and names it as the path is written: a link `tool.py -> v3.py` is
   `tool.py`. Nothing of it is in the node, so hand-written graphs keep their meaning. A `.path()`
   into such a node is an error (it is a file). Reads and `xin.use` are served from the project.
+- **`name=` on `xin.ingest` and `xin.reference`** names the file otherwise (one path segment;
+  a directory is an error). The object is the same, so only the jobs' recipes change. One node
+  has one name: the same id declared again under another name is an error, as other fields are
+  (`_diff`). Code from a node keeps its name there (`name=` with a `xin.here` into it is an
+  error).
 - **A path inside an object:** `"<job>:<output>/<path>"` (`"oh_…/<path>"`, `Ref::Inside`): the
   job binds the object and sees that path; Nix gets `(fetchTree {…}).outPath + "/<path>"`. The
   path must be in the object, or the job is refused before it runs. Python doesn't make it yet
