@@ -1187,3 +1187,14 @@ Format per entry:
 - **Refs:** `xin-cli/src/store/gc.rs` (`GcArgs::before`), `xin-cli/src/store/prune.rs`
   (`utc_time_ms`), `xin-store/src/keep.rs` (`utc_day`), `xin-cli/src/complete.rs`
   (`snapshots`).
+
+## Does a job's runtime include hashing its outputs? Is hashing counted as CPU use?
+
+- **Q:** When xin reports how long a job ran, does that include hashing (committing) its
+  outputs? And is that hashing counted in the job's CPU usage?
+- **A:** No, for now. A job's times cover only its own processes. `wall_ms` stops when they
+  exit, and `cpu_user_us`/`cpu_system_us` come from the job's cgroup. Scanning, hashing and
+  committing the outputs happens after that, in xin's own process, so it is in neither number
+  (`xin job show`, `xin log`). Only the live status line includes it, because it times the
+  whole task and reads the CPU of the whole scope.
+- **Refs:** `xin-sandbox/src/exec.rs` (`run_build_into`: `wall`, `cg.usage()`, `commit_from`).

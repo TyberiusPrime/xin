@@ -1,0 +1,276 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ - when xin reports a jobs runtime, does that include the final hashing? and   
+  are we counting the hashing in our cpu usage?                                 
+
+  Listed 2 directories, ran 4 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● I'm checking where the status bar gets its CPU number and when a task's clock
+  starts and stops.
+
+  Searched for 3 patterns, ran 1 shell command (ctrl+o to expand)
+
+● xin itself runs in a supervisor/ leaf of the same scope. Checking what xin log
+  / xin job show next:
+
+  Searched for 3 patterns, ran 3 shell commands (ctrl+o to expand)
+
+● Found the answer. I'm logging it in docs/api_questions.md, as the project does
+  for questions like this.
+
+● Bash(cat >> docs/api_questions.md <<'EOF'…)
+  ⎿  Updated docs/api_questions.md +18
+      1187  - **Refs:** `xin-cli/src/store/gc.rs` (`GcArgs::before`), `xi
+            n-cli/src/store/prune.rs`
+      1188    (`utc_time_ms`), `xin-store/src/keep.rs` (`utc_day`), `xin-
+            cli/src/complete.rs`
+      1189    (`snapshots`).
+      1190 +                                                             
+      1191 +## Does a job's runtime include hashing its outputs? Is hashi
+           +ng counted as CPU use?                                       
+      1192 +                                                             
+      1193 +- **Q:** When xin reports how long a job ran, does that inclu
+           +de hashing (committing) its                                  
+      1194 +  outputs? And is that hashing counted in the job's CPU usage
+           +?                                                            
+      1195 +- **A:** Not in the job's own numbers. In a `build` job's exe
+           +cution record, `wall_ms` stops                               
+      1196 +  when the job's processes have exited. `resources.used` (`cp
+           +u_user_us`, `cpu_system_us`,                                 
+      1197 +  memory, I/O) is read from the job's own cgroup right after 
+           +that, before the outputs are                                 
+      1198 +  scanned, hashed and committed. The commit runs in the xin p
+           +rocess itself, in the scope's                                
+      1199 +  `supervisor/` cgroup, and comes after both numbers have bee
+           +n taken. So `xin job show` and                               
+      1200 +  `xin log` (seconds, `cpu …`, `peak …`) leave the hashing ou
+           +t. Two things do include it.                                 
+      1201 +  The live status line's per-task clock runs from when a task
+           + is handed to a worker until                                 
+      1202 +  the worker returns, which is after the commit. The status l
+           +ine's `cpu x/N` and memory are                               
+      1203 +  read from the whole scope, xin's own process included. Fetc
+           +h and place records also time                                
+      1204 +  their whole call.                                          
+      1205 +- **Refs:** `xin-sandbox/src/exec.rs` (`run_build_into`: `wal
+           +l`, `cg.usage()`,                                            
+      1206 +  `commit_from`), `xin-sandbox/src/cgroup.rs` (`supervisor/` 
+           +leaf, `cpu_and_memory`),                                     
+      1207 +  `xin-cli/src/statusbar.rs` (`draw_loop`), `xin-graph/src/ev
+           +al/engine.rs` (`task_started`).                              
+
+● Bash(python3 - <<'EOF'
+      p='docs/api_questions.md'…)
+  ⎿    the worker returns, which is after the commit. The status line's `cp
+     u x/N` and memory are
+       read from the whole scope, xin's own process included.
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md +1 -2
+      1200    `xin log` (seconds, `cpu …`, `peak …`) leave the hashing ou
+            t. Two things do include it.
+      1201    The live status line's per-task clock runs from when a task
+             is handed to a worker until
+      1202    the worker returns, which is after the commit. The status l
+            ine's `cpu x/N` and memory are
+      1203 -  read from the whole scope, xin's own process included. Fetc
+           -h and place records also time                                
+      1204 -  their whole call.                                          
+      1203 +  read from the whole scope, xin's own process included.     
+      1204  - **Refs:** `xin-sandbox/src/exec.rs` (`run_build_into`: `wal
+            l`, `cg.usage()`,
+      1205    `commit_from`), `xin-sandbox/src/cgroup.rs` (`supervisor/`
+            leaf, `cpu_and_memory`),
+      1206    `xin-cli/src/statusbar.rs` (`draw_loop`), `xin-graph/src/ev
+            al/engine.rs` (`task_started`).
+
+● No to both, if you mean the job's own numbers. Two live views on screen do
+  include the hashing.
+
+  The job's own numbers leave hashing out. This is in run_build_into
+  (xin-sandbox/src/exec.rs):
+  1. let wall = start.elapsed(); runs as soon as the job's processes exit
+     (exec.rs:1156).
+  2. The job's cgroup is killed, then cg.usage() reads its CPU, memory and I/O.
+  3. Only after that are the outputs scanned, hashed and committed
+     (target.commit_from(...), around exec.rs:1235).
+
+  So wall_ms and cpu_user_us/cpu_system_us in the execution record cover only
+  the job's processes. What xin job show and xin log print comes from those
+  fields. The CPU figure couldn't include hashing anyway: the hashing runs in
+  xin's own process, which isn't in the job's cgroup.
+
+  Two live views do include it:
+  - The per-task clock in the status line. It starts when the engine hands a
+    task to a worker and stops when the worker returns (task_started in
+    xin-graph/src/eval/engine.rs). That's after the commit.
+  - The status line's cpu x/N and memory. These are read from the whole scope
+    (sup.scope()). xin itself runs in that scope's supervisor/ leaf, so its
+    hashing counts there.
+
+  So a job with large outputs can look quick in xin log while the status line
+  showed it running for longer. The difference is the hashing and commit time,
+  which no record stores right now. If you want it measured, a small change
+  would be to add a commit_ms field to the record, or to stop wall after the
+  commit instead. Either one changes the record format.
+
+  I logged this question and answer at the end of docs/api_questions.md. I
+  haven't committed it.
+
+✻ Sautéed for 44s · done 9:48 AM
+
+❯ for now, just put it down in the faq that the job times don't include it.     
+
+  Listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+
+● The xin docs have no separate FAQ, so I'm taking "the faq" to mean the Q&A
+  log, docs/api_questions.md. I'll cut the entry down to the main point.
+
+● Bash(python3 - <<'EOF'
+      p='docs/api_questions.md'…)
+  ⎿    (`snapshots`).
+
+     ## Does a job's runtime include hashing its outputs? Is hashing counte
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md +6 -12
+      1192 
+      1193  - **Q:** When xin reports how long a job ran, does that inclu
+            de hashing (committing) its
+      1194    outputs? And is that hashing counted in the job's CPU usage
+            ?
+      1195 -- **A:** Not in the job's own numbers. In a `build` job's exe
+           -cution record, `wall_ms` stops                               
+      1196 -  when the job's processes have exited. `resources.used` (`cp
+           -u_user_us`, `cpu_system_us`,                                 
+      1197 -  memory, I/O) is read from the job's own cgroup right after 
+           -that, before the outputs are                                 
+      1198 -  scanned, hashed and committed. The commit runs in the xin p
+           -rocess itself, in the scope's                                
+      1199 -  `supervisor/` cgroup, and comes after both numbers have bee
+           -n taken. So `xin job show` and                               
+      1200 -  `xin log` (seconds, `cpu …`, `peak …`) leave the hashing ou
+           -t. Two things do include it.                                 
+      1201 -  The live status line's per-task clock runs from when a task
+           - is handed to a worker until                                 
+      1202 -  the worker returns, which is after the commit. The status l
+           -ine's `cpu x/N` and memory are                               
+      1203 -  read from the whole scope, xin's own process included.     
+      1204 -- **Refs:** `xin-sandbox/src/exec.rs` (`run_build_into`: `wal
+           -l`, `cg.usage()`,                                            
+      1205 -  `commit_from`), `xin-sandbox/src/cgroup.rs` (`supervisor/` 
+           -leaf, `cpu_and_memory`),                                     
+      1206 -  `xin-cli/src/statusbar.rs` (`draw_loop`), `xin-graph/src/ev
+           -al/engine.rs` (`task_started`).                              
+      1195 +- **A:** No, for now. A job's times cover only its own proces
+           +ses. `wall_ms` stops when they                               
+      1196 +  exit, and `cpu_user_us`/`cpu_system_us` come from the job's
+           + cgroup. Scanning, hashing and                               
+      1197 +  committing the outputs happens after that, in xin's own pro
+           +cess, so it is in neither number                             
+      1198 +  (`xin job show`, `xin log`). Only the live status line incl
+           +udes it, because it times the                                
+      1199 +  whole task and reads the CPU of the whole scope.           
+      1200 +- **Refs:** `xin-sandbox/src/exec.rs` (`run_build_into`: `wal
+           +l`, `cg.usage()`, `commit_from`).                            
+
+● I've written it down in docs/api_questions.md, the questions-and-answers log.
+  It's the closest thing xin has to a FAQ; there's no FAQ page in the user docs.
+
+  The entry says that a job's runtime (wall_ms) and its CPU time
+  (cpu_user_us/cpu_system_us) don't include hashing its outputs. That applies to
+  what xin job show and xin log show. It also has one line saying the live
+  status line is the only place the hashing shows up. I cut the longer version
+  I'd added earlier, so it's short now.
+
+  I haven't committed it.
+
+✻ Cogitated for 16s · done 9:52 AM
+
+※ recap: You asked whether xin's job times include output hashing; they don't, and docs/api_questions.md now says so. The next step is committing that change with jj, if you want it committed. (turn off recaps in /config)
+
+❯ Well, we should add such a faq page then.                                     
+
+● I'm checking how the doc pages are set up so the FAQ page matches.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat > content/faq.md <<'EOF'
+      ---…)
+  ⎿  index.html
+  ⎿  Created docs/content/faq.md +20
+       1 +---                                                            
+       2 +title: FAQ                                                     
+       3 +weight: 50                                                     
+       4 +---                                                            
+       5 +                                                               
+       6 +# Frequently asked questions                                   
+       7 +                                                               
+       8 +Short answers to questions that come up, with links to where mo
+         +re is explained.                                               
+       9 +                                                               
+      10 +## Do a job's run time and CPU time include hashing its outputs
+         +?                                                              
+      11 +                                                               
+      12 +No. The times xin records for a job, which `xin job show` and `
+         +xin log` show, cover only the                                  
+      13 +job's own processes. The run time stops when they exit, and the
+         + CPU time counts only what they                                
+      14 +used. After that, xin scans, hashes and stores the outputs in i
+         +ts own process, and that time is                               
+      15 +in neither number. So a job that writes large outputs can take 
+         +longer than its recorded time                                  
+      16 +says.                                                          
+      17 +                                                               
+      18 +The live status line during `xin build` includes the hashing. I
+         +ts clock for a running job                                     
+      19 +keeps going until the outputs are stored, and its CPU figure co
+         +unts xin itself as well as the                                 
+      20 +jobs.                                                          
+  ⎿  Updated docs/content/_index.md +1
+      94  | [**How-to guides**](how-to/) | Recipes for a task: use a tool
+           from Nix, download data, share a store, debug a failed job. |
+      95  | [**Reference**](reference/) | The facts: every command, the P
+          ython API, the graph format, the job's environment, the store's
+           layout. |
+      96  | [**Explanation**](explanation/) | Why xin works the way it do
+          es: identity by content, the sandbox, stores, locks, history. |
+      97 +| [**FAQ**](faq/) | Short answers to questions that come up. | 
+      98 
+      99  The source is at [github.com/TyberiusPrime/xin](https://github.
+          com/TyberiusPrime/xin).
+
+● I added a FAQ page at docs/content/faq.md, and the docs site builds cleanly
+  with it.
+
+  - Where it sits: it's a top-level page at the end of the side menu, after the
+    four doc sections. It fits none of those four kinds of page, so it stands on
+    its own. The intro page's "How these docs are organised" table now has an
+    FAQ row that links to it.
+  - First question: whether a job's run time and CPU time include hashing its
+    outputs. The answer is no: the times that xin job show and xin log show
+    cover only the job's own processes. Hashing and storing the outputs happens
+    afterwards, in xin's own process. So a job that writes large outputs can
+    take longer than its recorded time says. Only the live status line during
+    xin build includes the hashing.
+
+  The questions log (docs/api_questions.md) still has the longer entry with code
+  references, for developers. I haven't committed either change.
+
+✻ Brewed for 12s · done 10:04 AM
+
+❯ commit                                                                        
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Committed as uxyxspwu, with the message "docs: FAQ page; job run and CPU times
+  exclude output hashing". It has the three changed files: the new
+  docs/content/faq.md, the FAQ row on the intro page, and the entry in
+  docs/api_questions.md.
+
+✻ Brewed for 3s · done 10:04 AM
+
+❯ /export                                                                       
+  ⎿  Export cancelled

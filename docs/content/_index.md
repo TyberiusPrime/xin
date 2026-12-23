@@ -94,5 +94,6 @@ The docs follow [Diátaxis](https://diataxis.fr/): four kinds of page for four n
 | [**How-to guides**](how-to/) | Recipes for a task: use a tool from Nix, download data, share a store, debug a failed job. |
 | [**Reference**](reference/) | The facts: every command, the Python API, the graph format, the job's environment, the store's layout. |
 | [**Explanation**](explanation/) | Why xin works the way it does: identity by content, the sandbox, stores, locks, history. |
+| [**FAQ**](faq/) | Short answers to questions that come up. |
 
 The source is at [github.com/TyberiusPrime/xin](https://github.com/TyberiusPrime/xin).
