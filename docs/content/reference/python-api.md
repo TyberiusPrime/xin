@@ -962,6 +962,19 @@ def Builder.symlink_join(
 `xin.symlink_join` with this builder's base.
 
 ```python
+def Builder.pick_file(
+    id: str,
+    file: Node | Output | SubPath,
+    *,
+    name: str | None = None,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> SubPath
+```
+
+`xin.pick_file` with this builder's base.
+
+```python
 def Builder.builder(of: Node | Output, sub: str, *, lang: str | None = None) -> Builder
 ```
 
@@ -1514,6 +1527,37 @@ entry for `root`: the output's `lib/python3.X/site-packages` (or the output itse
 has none) as `extraPaths`, and `pythonVersion`. pyright and basedpyright then complete
 `import pandas` in `scripts/`. Entries xin wrote for roots no longer declared are removed;
 the user's own stay. `language` is "python", the only one so far.
+
+### `xin.pick_file` {#pick_file}
+
+```python
+def pick_file(
+    id: str,
+    file: Node | Output | SubPath,
+    *,
+    name: str | None = None,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> SubPath
+```
+
+One file of a node, on its own: the jobs that use it rerun only when that file changes,
+not whenever anything else in the node does.
+
+```python
+ref = sh.pick_file("ref/hg38", genome / "hg38.fa")
+sh.build("align", script=t"bwa index {ref}")  # reruns only when hg38.fa changes
+```
+
+A job that names `genome / "hg38.fa"` depends on all of `genome`; one that names `ref`
+depends on the file's content alone. A symlink wouldn't do: a link's identity is the path
+it points to, which names `genome`. So this copies, but the copy costs no space: the store
+keeps a file that a job passes on from its input as a hard link of the input's file
+(files of 64 KiB or more, on any local file system).
+
+`file`: a path inside a node (`node / "a.fq"`), or a node or output that is a file.
+Returns the copy's path in the job's output, `name` (default: the file's own name).
+`base`: as `xin.build`'s (`sh.pick_file` binds it); it needs `sh`, `cp` and `chmod`.
 
 ### `xin.retention` {#retention}
 

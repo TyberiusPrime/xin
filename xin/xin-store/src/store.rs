@@ -576,7 +576,7 @@ impl Store {
     /// moved into the store; on failure it is still in the stage (sealed, read-only),
     /// so the caller can keep it with [`Store::keep_failed`].
     pub fn commit(&self, stage: &Stage, scan: &ScanSpec) -> Result<Committed> {
-        self.commit_inner(stage, scan, None, &HashMap::new())
+        self.commit_inner(stage, scan, None, &HashMap::new(), &[])
     }
 
     /// [`Store::commit`] an unscanned stage some of whose files are hard links of files of
@@ -587,14 +587,55 @@ impl Store {
         stage: &Stage,
         known: &HashMap<PathBuf, Digest>,
     ) -> Result<Committed> {
-        self.commit_inner(stage, &ScanSpec::default(), None, known)
+        self.commit_inner(stage, &ScanSpec::default(), None, known, &[])
     }
 
-    /// [`Store::commit`] a stage of this store whose references may live in `from` (the
-    /// project store of a build placed here, D-43): missing ones are copied in with their
-    /// closure ([`Store::copy_closure_from`]) before the closure check.
-    pub fn commit_from(&self, stage: &Stage, scan: &ScanSpec, from: &Store) -> Result<Committed> {
-        self.commit_inner(stage, scan, Some(from), &HashMap::new())
+    /// [`Store::commit`] a job's output: a stage of this store whose references may live in
+    /// `from` (the project store of a build placed here, D-43): missing ones are copied in
+    /// with their closure ([`Store::copy_closure_from`]) before the closure check. A big file
+    /// that is a file of one of `inputs` (the job's direct input objects) becomes a hard link
+    /// of it (D-164).
+    pub fn commit_from(
+        &self,
+        stage: &Stage,
+        scan: &ScanSpec,
+        from: &Store,
+        inputs: &[Oh],
+    ) -> Result<Committed> {
+        self.commit_inner(stage, scan, Some(from), &HashMap::new(), inputs)
+    }
+
+    /// The files of at least [`seal::SHARE_MIN`] bytes of `objects` that a new object of
+    /// this store may share (D-164): only real objects here, not glue stubs (another store)
+    /// nor references (the user's data, D-18). An object whose tree can't be read is left out.
+    fn shareable(&self, objects: &[Oh]) -> seal::Shared {
+        fn add(node: &Node, path: PathBuf, out: &mut seal::Shared) {
+            match node {
+                Node::File {
+                    exec, size, blob, ..
+                } if *size >= seal::SHARE_MIN => {
+                    out.entry((*blob, *exec)).or_insert(path);
+                }
+                Node::Dir { entries, .. } => {
+                    for (name, child) in entries {
+                        add(child, path.join(std::ffi::OsStr::from_bytes(name)), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = seal::Shared::new();
+        for oh in objects {
+            let path = self.object_path(oh);
+            let real = fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink());
+            if !real || !self.manifest_path(oh).exists() {
+                continue;
+            }
+            if let Ok(tree) = self.tree(oh) {
+                add(&tree, path, &mut out);
+            }
+        }
+        out
     }
 
     fn commit_inner(
@@ -603,9 +644,16 @@ impl Store {
         scan: &ScanSpec,
         from: Option<&Store>,
         known: &HashMap<PathBuf, Digest>,
+        inputs: &[Oh],
     ) -> Result<Committed> {
         let payload = stage.payload();
         let policy = self.header.read;
+        // D-164: read the inputs' trees only if there is something to share.
+        let share = if inputs.is_empty() || !seal::has_shareable(&payload) {
+            seal::Shared::new()
+        } else {
+            self.shareable(inputs)
+        };
 
         // 2. Seal.
         let (
@@ -616,7 +664,7 @@ impl Store {
                 captures,
                 captures_total,
             },
-        ) = seal::seal_reusing(&payload, policy, scan, known).pass()?;
+        ) = seal::seal_sharing(&payload, policy, scan, known, &share).pass()?;
         if !captures.is_empty() {
             return Err(Report::new(StoreError::Capture {
                 captures,

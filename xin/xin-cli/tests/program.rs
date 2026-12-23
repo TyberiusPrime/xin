@@ -1780,6 +1780,50 @@ sh.build("use", script=t"cat {both}/bin/x {both}/bin/y {both}/share/a {farm}/cfg
     assert_eq!(fs::read_to_string(farm.join("d/a.txt")).unwrap(), "A\n");
 }
 
+/// D-164: `pick_file` passes one file of a node on, so the jobs that use it rerun only when
+/// that file changes; the copies are hard links of the input's file.
+#[test]
+fn pick_file_cuts_off_reruns_and_costs_no_space() {
+    use std::os::unix::fs::MetadataExt;
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+data = xin.ingest("data")
+pick = sh.pick_file("pick", data / "big.bin", export=True)
+sh.build("use", script=t"cat {pick} > again.bin", export=True)
+"##,
+    );
+    let big: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(dir.join("data/big.bin"), &big).unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let ino = |p: &str| fs::metadata(dir.join(p)).unwrap().ino();
+    assert_eq!(fs::read(dir.join("results/pick/big.bin")).unwrap(), big);
+    assert_eq!(ino("results/pick/big.bin"), ino("results/use/again.bin"));
+    assert_eq!(
+        fs::metadata(dir.join("results/pick/big.bin"))
+            .unwrap()
+            .nlink(),
+        3
+    );
+
+    // Another file of `data` changes: `pick` runs again, `use` doesn't.
+    fs::write(dir.join("data/a.txt"), "changed\n").unwrap();
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("built     pick") && !out.contains("built     use"),
+        "{out}"
+    );
+}
+
 /// D-141: `xin.flake(…, override_inputs=)` goes into each of its nodes as `override_inputs`;
 /// a flake given as an override is its url after `follow`, also a `follow` declared later.
 #[test]

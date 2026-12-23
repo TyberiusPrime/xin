@@ -13,3 +13,4 @@ docs/.hugo_build.lock
 # insta leftovers from a failed snapshot (accept with `cargo insta review`, never commit)
 *.pending-snap
 *.snap.new
+xinkit

@@ -122,6 +122,10 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
     `m/<sh>/<oh>.tree` holds `{"v":1,"oh":"oh_…","tree":{…}}` in the compact encoding. The
     whole manifest above is what remotes send. Format 1 stores (tree inside) are converted by
     `xin store upgrade`.
+- **Objects share files** (D-164): a file of 64 KiB or more of a job's output that is a file of
+  one of the job's input objects in the same store (content and exec bit) is committed as a
+  hard link of it. Objects are read-only, so neither can change the other; removing one
+  removes one name.
 - **References between objects are relative**: `../../<sh>/<oh>/…` from an object's top level.
   Every object sits at the same depth, so these paths work in any store and in the sandbox.
 - **Closure invariant** (D-10): every `ref` resolves to a sibling in the same `o/`, either a real

@@ -88,7 +88,7 @@ from ._core import (
 )
 from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
 from ._nix import Flake, NixValue, Packages
-from ._write import build_text, symlink_join
+from ._write import build_text, pick_file, symlink_join
 
 __all__ = [
     "CALLER",
@@ -134,6 +134,7 @@ __all__ = [
     "netbuild",
     "nix",
     "node",
+    "pick_file",
     "read",
     "read_csv",
     "read_json",

@@ -216,9 +216,87 @@ pub fn seal_reusing(
     spec: &ScanSpec,
     known: &HashMap<PathBuf, Digest>,
 ) -> Result<(Node, ScanResult), Report<SealError>> {
+    seal_sharing(root, policy, spec, known, &Shared::new())
+}
+
+/// The smallest file [`seal_sharing`] replaces by a hard link (D-164): small files cost
+/// little, and the most common ones would reach a file system's link limit.
+pub const SHARE_MIN: u64 = 64 * 1024;
+
+/// Sealed files of committed objects of the same store, by content and exec bit (D-164).
+pub type Shared = HashMap<(Digest, bool), PathBuf>;
+
+/// [`seal_reusing`], and a file of at least [`SHARE_MIN`] bytes whose content and exec bit
+/// are those of a file in `share` becomes a hard link of that file, once hashed and scanned
+/// (D-164). A link that can't be made leaves the file as it is.
+pub fn seal_sharing(
+    root: &Path,
+    policy: ReadPolicy,
+    spec: &ScanSpec,
+    known: &HashMap<PathBuf, Digest>,
+    share: &Shared,
+) -> Result<(Node, ScanResult), Report<SealError>> {
+    let ctx = Ctx {
+        policy,
+        spec,
+        known,
+        share,
+        // Beside the payload, in the stage: a link made there and renamed over a file never
+        // shows up in a directory being read.
+        tmp: root.with_file_name(".share"),
+    };
     let mut res = ScanResult::default();
-    let node = walk(root, Path::new(""), true, policy, spec, known, &mut res)?;
+    let node = walk(root, Path::new(""), true, &ctx, &mut res)?;
     Ok((node, res))
+}
+
+/// Does the tree at `root` hold a file of at least [`SHARE_MIN`] bytes (D-164)? Reads only
+/// metadata; errors count as no (sealing reports them).
+pub fn has_shareable(root: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return false;
+    };
+    if meta.is_file() {
+        return meta.len() >= SHARE_MIN;
+    }
+    if !meta.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    entries.flatten().any(|e| has_shareable(&e.path()))
+}
+
+struct Ctx<'a> {
+    policy: ReadPolicy,
+    spec: &'a ScanSpec,
+    known: &'a HashMap<PathBuf, Digest>,
+    share: &'a Shared,
+    tmp: PathBuf,
+}
+
+/// Replace the sealed-to-be file `dst` by a hard link of `src`, a sealed file of a committed
+/// object, if `src` is sealed as `dst` will be (mode, mtime, size). False if anything is
+/// otherwise or fails: then `dst` is untouched.
+fn link_over(src: &Path, dst: &Path, tmp: &Path, mode: u32, size: u64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = fs::symlink_metadata(src) else {
+        return false;
+    };
+    if !m.is_file() || m.len() != size || m.mode() & 0o7777 != mode || m.mtime() != NORMALIZED_MTIME
+    {
+        return false;
+    }
+    let _ = fs::remove_file(tmp);
+    if fs::hard_link(src, tmp).is_err() {
+        return false;
+    }
+    if fs::rename(tmp, dst).is_err() {
+        let _ = fs::remove_file(tmp);
+        return false;
+    }
+    true
 }
 
 /// Final mode and mtime of an object's root directory, after it has been placed.
@@ -235,11 +313,16 @@ fn walk(
     path: &Path,
     rel: &Path,
     is_root: bool,
-    policy: ReadPolicy,
-    spec: &ScanSpec,
-    known: &HashMap<PathBuf, Digest>,
+    ctx: &Ctx,
     res: &mut ScanResult,
 ) -> Result<Node, Report<SealError>> {
+    let Ctx {
+        policy,
+        spec,
+        known,
+        share,
+        ..
+    } = *ctx;
     let meta = fs::symlink_metadata(path).pass()?;
     let ft = meta.file_type();
     if ft.is_symlink() {
@@ -270,25 +353,28 @@ fn walk(
             size += n as u64;
         }
         drop(f);
+        let blob = Digest(*h.finalize().as_bytes());
         let mode = if exec {
             policy.exec_mode()
         } else {
             policy.file_mode()
         };
-        fs::set_permissions(path, Permissions::from_mode(mode)).pass()?;
-        set_mtime(path)?;
-        Ok(Node::file_from_parts(
-            exec,
-            size,
-            Digest(*h.finalize().as_bytes()),
-        ))
+        let linked = size >= SHARE_MIN
+            && share
+                .get(&(blob, exec))
+                .is_some_and(|src| link_over(src, path, &ctx.tmp, mode, size));
+        if !linked {
+            fs::set_permissions(path, Permissions::from_mode(mode)).pass()?;
+            set_mtime(path)?;
+        }
+        Ok(Node::file_from_parts(exec, size, blob))
     } else if ft.is_dir() {
         let mut entries = BTreeMap::new();
         for e in fs::read_dir(path).pass()? {
             let e = e.pass()?;
             let name = e.file_name();
             check_name(name.as_bytes()).pass()?;
-            let child = walk(&e.path(), &rel.join(&name), false, policy, spec, known, res)?;
+            let child = walk(&e.path(), &rel.join(&name), false, ctx, res)?;
             entries.insert(name.as_bytes().to_vec(), child);
         }
         let mode = if is_root {

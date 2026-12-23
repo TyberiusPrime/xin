@@ -4572,7 +4572,11 @@ can't read it, and it differed from the same file in code from a node (`node / "
 - **Not (yet):** a one-file literal in `inputs=` stays the directory (D-85).
 
 **D-164. An output's file that is a file of an input is a hard link of it; `xin.pick_file`
-takes one file out of a node** (proposed; refines D-7, D-18, D-26, D-28, D-140, D-163). A job
+takes one file out of a node** (implemented: `seal_sharing` and `link_over` in
+`xin-store/src/seal.rs`, `Store::shareable` and `commit_from` in `store.rs`, the call in
+`xin-sandbox/src/exec.rs`; `pick_file` in `xin-py/py/xin/_write.py`; the tests
+`a_job_output_shares_big_files_of_its_inputs`, `pick_file_cuts_off_reruns_and_costs_no_space`;
+refines D-7, D-18, D-26, D-28, D-140, D-163). A job
 that needs one file of a big output reruns whenever anything else in that output changes: its
 recipe names the whole object (`"node:out/a.fq"` too, D-163). A job between them that passes the
 file on should cut that off, but only a copy does: a symlink's hash is its target (D-7), which

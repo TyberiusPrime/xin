@@ -1235,8 +1235,10 @@ pub fn run_build_into(
                 target.root().display()
             )));
         }
+        // D-164: a file passed on from an input is shared with it, not kept twice.
+        let inputs: Vec<Oh> = job.all_refs().iter().filter_map(Ref::object).collect();
         for (name, st) in out_stages.iter().filter(|_| failure.is_none()) {
-            match target.commit_from(st, &scan, store) {
+            match target.commit_from(st, &scan, store, &inputs) {
                 Ok(c) => {
                     outputs.insert(name.clone(), c.oh);
                 }

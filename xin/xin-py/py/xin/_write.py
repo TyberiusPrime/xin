@@ -1,5 +1,5 @@
 """Files written by a job, so nodes can go into their text (D-140): `build_text`,
-`Builder.script`, `symlink_join`. Each is a shell job whose script writes the files; a node's
+`Builder.script`, `symlink_join`, `pick_file` (D-164). Each is a shell job whose script writes the files; a node's
 path is written relative to the file it is in (D-9.2), a Nix path as it is (D-9.3)."""
 
 import re
@@ -22,6 +22,7 @@ from ._core import (
     _holds_xin,  # pyright: ignore[reportPrivateUsage]
     _is_ref,  # pyright: ignore[reportPrivateUsage]
     dedent,
+    ingested_file,
     no_here,
     unawaited,
     user_stack,
@@ -343,3 +344,48 @@ def symlink_join(
     except XinError as e:
         raise XinError(f"{e}\n{where(stack, 'declared')}") from None
     return _job(id, sh, base, export)
+
+
+def pick_file(
+    id: str,
+    file: Node | Output | SubPath,
+    *,
+    name: str | None = None,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> SubPath:
+    """One file of a node, on its own: the jobs that use it rerun only when that file changes,
+    not whenever anything else in the node does.
+
+    ```python
+    ref = sh.pick_file("ref/hg38", genome / "hg38.fa")
+    sh.build("align", script=t"bwa index {ref}")  # reruns only when hg38.fa changes
+    ```
+
+    A job that names `genome / "hg38.fa"` depends on all of `genome`; one that names `ref`
+    depends on the file's content alone. A symlink wouldn't do: a link's identity is the path
+    it points to, which names `genome`. So this copies, but the copy costs no space: the store
+    keeps a file that a job passes on from its input as a hard link of the input's file
+    (files of 64 KiB or more, on any local file system).
+
+    `file`: a path inside a node (`node / "a.fq"`), or a node or output that is a file.
+    Returns the copy's path in the job's output, `name` (default: the file's own name).
+    `base`: as `xin.build`'s (`sh.pick_file` binds it); it needs `sh`, `cp` and `chmod`.
+    """
+    stack = user_stack()
+    try:
+        if not isinstance(file, (Node, Output, SubPath)):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"xin.pick_file({id!r}, …): the file is a node, an output or a path inside one, not {type(file).__name__}")
+        if name is None:
+            if isinstance(file, SubPath):
+                name = file.sub.removesuffix("/").rsplit("/", 1)[-1]
+            elif isinstance(file, Node) or file.name == "out":
+                name = ingested_file(file.id)
+            if name is None:
+                name = id.rstrip("/").rsplit("/", 1)[-1]
+        if not isinstance(name, str) or name in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._+@%=,:-]+", name):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"xin.pick_file({id!r}, …): name={name!r}: a file name (letters, digits and ._+@%=,:-)")
+        sh = _write(name, Interpolation(file, "file"), _PLAIN)
+    except XinError as e:
+        raise XinError(f"{e}\n{where(stack, 'declared')}") from None
+    return _job(id, sh, base, export) / name

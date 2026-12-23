@@ -796,6 +796,20 @@ class Builder:
 
         return symlink_join(id, nodes, base=base if base is not None else self.base, export=export)
 
+    def pick_file(
+        self,
+        id: str,
+        file: Node | Output | SubPath,
+        *,
+        name: str | None = None,
+        base: Ref | Caller | None = None,
+        export: Export = False,
+    ) -> SubPath:
+        """`xin.pick_file` with this builder's base."""
+        from ._write import pick_file
+
+        return pick_file(id, file, name=name, base=base if base is not None else self.base, export=export)
+
     def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
         """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
         return Builder(SubPath(of, sub), lang, self.base)

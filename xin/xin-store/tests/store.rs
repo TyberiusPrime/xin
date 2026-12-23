@@ -1875,3 +1875,73 @@ fn logs_are_stored_compressed_with_the_read_mode() {
         assert_ne!(s.put_log_file(&src).unwrap(), log);
     }
 }
+
+#[test]
+fn a_job_output_shares_big_files_of_its_inputs() {
+    // D-164: a file of an output that is a file of an input object becomes a hard link of it.
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let big: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let tool: Vec<u8> = (0..70_000u32).map(|i| (i % 241) as u8).collect();
+    let small = b"tiny but shared";
+    let ino = |p: &Path| fs::symlink_metadata(p).unwrap().ino();
+
+    let st = s.stage().unwrap();
+    let p = st.payload();
+    fs::create_dir(&p).unwrap();
+    fs::write(p.join("a.bin"), &big).unwrap();
+    fs::write(p.join("tool"), &tool).unwrap();
+    fs::set_permissions(p.join("tool"), Permissions::from_mode(0o755)).unwrap();
+    fs::write(p.join("small.txt"), small).unwrap();
+    let up = s.commit(&st, &ScanSpec::default()).unwrap().oh;
+    let up_dir = s.object_path(&up);
+
+    // Referenced data is the user's: never linked (D-18).
+    let data = tmp.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let mut user = big.clone();
+    user[0] ^= 1;
+    fs::write(data.join("u.bin"), &user).unwrap();
+    let Ok((reference, _)) = s.reference(&data, None).unwrap() else {
+        panic!()
+    };
+
+    let st = s.stage().unwrap();
+    let p = st.payload();
+    fs::create_dir_all(p.join("sub")).unwrap();
+    fs::write(p.join("sub/copy.bin"), &big).unwrap();
+    fs::write(p.join("tool"), &tool).unwrap(); // not executable here: another file
+    fs::write(p.join("small.txt"), small).unwrap();
+    fs::write(p.join("u.bin"), &user).unwrap();
+    let c = s
+        .commit_from(&st, &ScanSpec::default(), &s, &[up, reference])
+        .unwrap();
+    let out = s.object_path(&c.oh);
+    assert_eq!(ino(&out.join("sub/copy.bin")), ino(&up_dir.join("a.bin")));
+    assert_eq!(fs::metadata(up_dir.join("a.bin")).unwrap().nlink(), 2);
+    assert_ne!(ino(&out.join("tool")), ino(&up_dir.join("tool")));
+    assert_ne!(ino(&out.join("small.txt")), ino(&up_dir.join("small.txt")));
+    assert_eq!(fs::metadata(data.join("u.bin")).unwrap().nlink(), 1);
+    // Nothing about the object changed.
+    assert_eq!(xin_store::hash_path(&out).unwrap().oh(), c.oh);
+    assert_eq!(mode(&out.join("sub/copy.bin")), mode(&out.join("u.bin")));
+    assert_eq!(mtime(&out.join("sub/copy.bin")), NORMALIZED_MTIME);
+
+    // An output that is the file itself.
+    let st = s.stage().unwrap();
+    fs::write(st.payload(), &big).unwrap();
+    let c = s.commit_from(&st, &ScanSpec::default(), &s, &[up]).unwrap();
+    assert_eq!(ino(&s.object_path(&c.oh)), ino(&up_dir.join("a.bin")));
+
+    // Without inputs, nothing is shared.
+    let st = s.stage().unwrap();
+    fs::create_dir(st.payload()).unwrap();
+    fs::write(st.payload().join("x.bin"), &big).unwrap();
+    let c = s.commit(&st, &ScanSpec::default()).unwrap();
+    assert_eq!(
+        fs::metadata(s.object_path(&c.oh).join("x.bin"))
+            .unwrap()
+            .nlink(),
+        1
+    );
+}
