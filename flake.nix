@@ -45,10 +45,11 @@
           case "''${1-}" in
             "" | -* | +*) exec "$real" "$@" ;;
             testmap)
-              # It has no --manifest-path. The flag is for the %c in cargo-testmap below.
-              export RUSTFLAGS="''${RUSTFLAGS-} -Cllvm-args=-runtime-counter-relocation"
+              # It has no --manifest-path. Absolute: it prints where the report is.
               if [ -n "''${XIN_REPO-}" ] && ! "$real" locate-project >/dev/null 2>&1; then
                 cd "$XIN_REPO/xin"
+                CARGO_TARGET_DIR=$(realpath -m "''${CARGO_TARGET_DIR:-target}")
+                export CARGO_TARGET_DIR
               fi
               exec "$real" "$@"
               ;;
@@ -75,19 +76,13 @@
         # Which tests cover which line (tools/coverage.sh). Not in nixpkgs.
         cargo-testmap = pkgs.rustPlatform.buildRustPackage rec {
           pname = "cargo-testmap";
-          version = "0.2.0";
+          version = "0.2.1";
           src = pkgs.fetchCrate {
             inherit pname version;
-            hash = "sha256-4YaqriXA526ZzBOrtrspwpKPhnDmuFT2v5HY+3fF6V4=";
+            hash = "sha256-mS5WksDhvHACKCugMuWY4PQqZt3o2BLCCeibJO7yOb0=";
           };
           cargoLock.lockFile = "${src}/Cargo.lock";
           doCheck = false;
-          # %c: counters live in the mapped profile, so what a killed process ran counts too
-          # (the tests of `xin watch` SIGKILL it). Needs the flag cargo-anywhere sets.
-          postPatch = ''
-            substituteInPlace src/collect/coverage_run.rs \
-              --replace-fail '{hash}.%p.profraw' '{hash}.%p%c.profraw'
-          '';
         };
 
         hugo-pinned = pkgs.stdenvNoCC.mkDerivation rec {
