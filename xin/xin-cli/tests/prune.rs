@@ -385,7 +385,7 @@ fn a_build_in_a_clone_without_build_outputs_reproduces_them() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("2 jobs not run again yet"), "{out}");
-    let o = xin(dir, &["check", "diff", "c"]);
+    let o = xin(dir, &["job", "diff", "c", "--conflict"]);
     assert!(
         text(&o).contains("no run gave other outputs"),
         "{}",
@@ -483,7 +483,7 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
         "{out}"
     );
     assert!(!dir.join("results").exists(), "{out}");
-    let o = xin(dir, &["check", "diff", "rand"]);
+    let o = xin(dir, &["job", "diff", "rand", "--conflict"]);
     assert!(text(&o).contains("differs: noise"), "{}", text(&o));
 
     // The next build finds the conflict at once.

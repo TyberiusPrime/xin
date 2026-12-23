@@ -106,6 +106,35 @@ pub(crate) enum JobCmd {
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
+    /// How a job's result changed: its definition and its outputs' files.
+    ///
+    /// By default its latest successful run against the latest successful run of an earlier
+    /// recipe: the node's fields that changed, the inputs with a new recipe, then per output
+    /// the files that differ. With `--conflict`, the results its recipe gave (the accepted one
+    /// and the others runs gave, lettered A, B, …), the files that vary between them, and each
+    /// against the accepted one.
+    Diff {
+        /// A job id.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        job: String,
+        /// What to compare: run numbers (the N of `run N/M` in `xin job log <job> --history
+        /// --list`; one: it against the latest). With `--conflict`, results: a letter or a run
+        /// number of `xin job log <job> --list` (one: it against the accepted result).
+        #[arg(num_args = 0..=2, value_name = "RUN")]
+        sides: Vec<String>,
+        /// Compare the results one recipe gave: a conflict, as `xin check` finds it.
+        #[arg(long)]
+        conflict: bool,
+        /// With `--conflict`: the job's recipe in this snapshot instead of the latest one that
+        /// has it.
+        #[arg(
+            add = ArgValueCompleter::new(complete::snapshots),
+            long,
+            visible_alias = "snapshot",
+            requires = "conflict"
+        )]
+        snap: Option<String>,
+    },
     /// A job's states and outputs over the snapshots.
     ///
     /// With a glob (quoted: `'align/*'`), every matching job's.
@@ -206,6 +235,23 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
                 history,
                 run,
             )?
+        }
+        JobCmd::Diff {
+            job,
+            sides,
+            conflict,
+            snap,
+        } => {
+            let s = cx.open()?;
+            let snap = resolve_given(&s, snap.as_deref())?;
+            return crate::job_diff::diff(
+                &s,
+                &cx.store_path,
+                &job,
+                &sides,
+                conflict,
+                snap.as_ref(),
+            );
         }
         JobCmd::Accessed { what, paths } => accessed::accessed(&cx.open()?, results, &what, paths)?,
         JobCmd::Enter { job, snap } => {

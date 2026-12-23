@@ -222,7 +222,7 @@ that downloaded it again, else `null`.
 reads their data again: its records (`kind: ingest|reference`, `status: ok|mismatch`, `detail:
 {expected, got}`, `check`, `source`) are kept by the IH of `{v, kind, outputs: {out: oh}}`, whose
 recipe goes to `d/`. Content that differs gets its manifest in `m/` without an object, so
-`xin check diff` can name the files.
+`xin job diff --conflict` can name the files.
 
 ## Snapshots and history — `s/`, `refs/` (D-38)
 
@@ -269,7 +269,7 @@ set; still `null`: interrupted). Precious, like the rest of `refs/`:
 `outcome` is `same`, `differs`, `failed`, `unchecked`, `skipped` or `pending`; `cpus` is set when
 `--vary-cores` changed the count. A netbuild or fetch that differs has `before` and `outputs` as
 `{"out": "oh_…"}` (netbuild) or `{"sha256": "<hex>"}` (fetch): the pin and what came. `kinds`
-are the kinds of job checked (`--include`, `--exclude`). `xin check report` and `xin check diff` read these and the
+are the kinds of job checked (`--include`, `--exclude`). `xin check report` and `xin job diff --conflict` read these and the
 execution records.
 
 ## Process state — `roots/tmp/`, `tmp/`, `failed/`

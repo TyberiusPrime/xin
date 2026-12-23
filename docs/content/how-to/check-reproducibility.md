@@ -38,8 +38,13 @@ A different output is a *conflict*. The jobs that use that output wait until the
 deterministic; the rest of the graph goes on. See which files differ:
 
 ```console
-$ xin check diff align/s07
+$ xin job diff align/s07 --conflict
 ```
+
+It lists the results the job's recipe gave (A, the accepted one, B, C, …) with the runs that
+gave each (`xin job log align/s07 --run N` shows a run's log), then the files that differ from
+A. With three or more results, it also lists the files that vary between them. `xin job diff
+align/s07 --conflict B C` compares two of them.
 
 Usual causes: timestamps written into files, an unseeded random number generator, output
 whose order depends on threads, or file names listed in directory order. Fix the job (seed the
@@ -56,5 +61,5 @@ $ xin check --include ingests,references   # read your data again: is it still w
 ```
 
 Data is read again every time you ask, from every file, since it can change at any time. A
-difference isn't a conflict: put the data back, or build with the new data. `xin check diff
-<ingest>` names the files that differ.
+difference isn't a conflict: put the data back, or build with the new data. `xin job diff
+<ingest> --conflict` names the files that differ.

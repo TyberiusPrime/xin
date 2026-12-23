@@ -19,10 +19,10 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin job log`](#xin-job-log)
   - [`xin job accessed`](#xin-job-accessed)
   - [`xin job enter`](#xin-job-enter)
+  - [`xin job diff`](#xin-job-diff)
   - [`xin job history`](#xin-job-history)
 - [`xin check`](#xin-check)
   - [`xin check report`](#xin-check-report)
-  - [`xin check diff`](#xin-check-diff)
 - [`xin snapshot`](#xin-snapshot)
   - [`xin snapshot list`](#xin-snapshot-list)
   - [`xin snapshot show`](#xin-snapshot-show)
@@ -289,6 +289,7 @@ Commands:
   log       The runs behind an object or job, and their logs
   accessed  What the latest traced run of a job used, per input
   enter     A shell in a job's sandbox, its command in /etc/xin/rerun
+  diff      How a job's result changed: its definition and its outputs' files
   history   A job's states and outputs over the snapshots
   help      Print this message or the help of the given subcommand(s)
 
@@ -482,6 +483,53 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+### xin job diff {#xin-job-diff}
+
+```text
+How a job's result changed: its definition and its outputs' files.
+
+By default its latest successful run against the latest successful run of an earlier recipe: the
+node's fields that changed, the inputs with a new recipe, then per output the files that differ.
+With `--conflict`, the results its recipe gave (the accepted one and the others runs gave, lettered
+A, B, …), the files that vary between them, and each against the accepted one.
+
+Usage: xin job diff [OPTIONS] <JOB> [RUN]...
+
+Arguments:
+  <JOB>
+          A job id
+
+  [RUN]...
+          What to compare: run numbers (the N of `run N/M` in `xin job log <job> --history --list`;
+          one: it against the latest). With `--conflict`, results: a letter or a run number of `xin
+          job log <job> --list` (one: it against the accepted result)
+
+Options:
+      --conflict
+          Compare the results one recipe gave: a conflict, as `xin check` finds it
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --snap <SNAP>
+          With `--conflict`: the job's recipe in this snapshot instead of the latest one that has it
+          
+          [alias: --snapshot]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ### xin job history {#xin-job-history}
 
 ```text
@@ -528,14 +576,13 @@ Run jobs again and compare their outputs with their result (reproducibility).
 The jobs reproduced least go first, and one of each group before the rest of it. Each job is run
 until its result was reproduced `--times` times; an interrupted check goes on next time. Different
 outputs are a conflict: the jobs that use it wait until the job is made deterministic. `xin check
-report`: how far a tree is checked; `xin check diff <job>`: which files differ.
+report`: how far a tree is checked; `xin job diff <job> --conflict`: which files differ.
 
 Usage: xin check [OPTIONS] [TARGETS]...
        xin check <COMMAND>
 
 Commands:
   report  How far the jobs are checked: per group, reproduced, unchecked, differing
-  diff    Which files differ between a job's result and the other outputs its runs gave
   help    Print this message or the help of the given subcommand(s)
 
 Arguments:
@@ -685,27 +732,6 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
-```
-
-### xin check diff {#xin-check-diff}
-
-```text
-Which files differ between a job's result and the other outputs its runs gave
-
-Usage: xin check diff [OPTIONS] <JOB>
-
-Arguments:
-  <JOB>  A job id
-
-Options:
-      --snap <SNAP>    Look it up in this snapshot instead of the latest one that has it [alias:
-                       --snapshot]
-      --store <STORE>  The store to operate on [default: `.xin/store` in the project root (for
-                       `build`) or in the current directory]
-      --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
-                       [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
-  -h, --help           Print help
 ```
 
 ## xin snapshot {#xin-snapshot}

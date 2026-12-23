@@ -1,8 +1,8 @@
 //! `xin check` (D-93): run jobs again and compare their outputs with their result. A
 //! difference is a conflict (D-4, D-22): the jobs that use it wait until the job is made
 //! deterministic. Which jobs, in which order: those reproduced least first, one per group
-//! before the rest of it. `xin check report` says how far a tree is checked, `xin check diff`
-//! which files differ.
+//! before the rest of it. `xin check report` says how far a tree is checked; which files differ is
+//! `xin job diff --conflict`'s (D-166).
 
 use crate::err;
 use crate::error::{Context, Wrap};
@@ -21,7 +21,7 @@ use clap_complete::engine::ArgValueCompleter;
 
 use crate::context::{Ctx, project_of};
 use crate::format::{outs, plural, short, snap8, status};
-use crate::snapshot::{jobs, latest_job, parse_id, resolve_given};
+use crate::snapshot::{jobs, parse_id, resolve_given};
 use crate::util::{parse_duration, parse_memory, supervisor};
 use crate::{Res, complete, interrupt, keys, statusbar, style};
 
@@ -110,15 +110,6 @@ pub(crate) enum CheckCmd {
         #[command(flatten)]
         kinds: KindArgs,
     },
-    /// Which files differ between a job's result and the other outputs its runs gave.
-    Diff {
-        /// A job id.
-        #[arg(add = ArgValueCompleter::new(complete::jobs))]
-        job: String,
-        /// Look it up in this snapshot instead of the latest one that has it.
-        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
-        snap: Option<String>,
-    },
 }
 
 /// `xin check …`.
@@ -142,11 +133,6 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs, show_status: bool) -> Res<ExitCode> {
                 &kinds.kinds(),
                 *json,
             )
-        }
-        Some(CheckCmd::Diff { job, snap }) => {
-            let s = cx.open()?;
-            let snap = resolve_given(&s, snap.as_deref())?;
-            diff(&s, &cx.store_path, job, snap.as_ref())
         }
         None => {
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
@@ -178,7 +164,7 @@ pub struct Evidence {
 
 impl Evidence {
     /// The word for the state: `differs`, `reproduced`, `unchecked`, `no local runs`.
-    fn state(&self) -> &'static str {
+    pub(crate) fn state(&self) -> &'static str {
         if self.conflicted || self.differ > 0 {
             "differs"
         } else if self.agree >= 2 {
@@ -191,11 +177,11 @@ impl Evidence {
     }
 }
 
-fn get<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a Value> {
     m.get(k)
 }
 
-fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
+pub(crate) fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
     match get(m, k) {
         Some(Value::Str(s)) => s,
         _ => "",
@@ -418,7 +404,9 @@ impl Scope {
     /// An ingest or reference: its kind, and the content the build read (D-144).
     fn source(&self, id: &str) -> Option<(SourceKind, Oh)> {
         match self.graph.nodes.get(id)? {
-            Node::Ingest { .. } | Node::Reference { .. } => entry_source(self.entries.get(id)?),
+            Node::Ingest { .. } | Node::Reference { .. } => {
+                crate::job_diff::entry_source(self.entries.get(id)?)
+            }
             _ => None,
         }
     }
@@ -458,7 +446,11 @@ impl Scope {
 }
 
 /// The graph of snapshot `snap`.
-fn snapshot_graph(store: &Store, snap: &Snap, m: &BTreeMap<String, Value>) -> Res<Graph> {
+pub(crate) fn snapshot_graph(
+    store: &Store,
+    snap: &Snap,
+    m: &BTreeMap<String, Value>,
+) -> Res<Graph> {
     match m.get("graph") {
         Some(Value::Str(g)) => {
             let oh = Oh::parse(g).pass()?;
@@ -911,7 +903,7 @@ fn run(
             style::status(&status(
                 "DIFFERS",
                 &format!(
-                    "{id}  known: an earlier run differs    files: \"xin check diff {}\"",
+                    "{id}  known: an earlier run differs    files: \"xin job diff {} --conflict\"",
                     xin_graph::shell_word(id)
                 )
             ))
@@ -1240,7 +1232,7 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             status(
                 "DIFFERS",
                 &format!(
-                    "{id}  before {}, now {}{cores}{how}\nfiles: \"xin check diff {q}\"\nlogs: \"xin job log {q} --all\"",
+                    "{id}  before {}, now {}{cores}{how}\nfiles: \"xin job diff {q} --conflict\"\nlogs: \"xin job log {q} --all\"",
                     outs(canonical),
                     outs(outputs)
                 ),
@@ -1266,14 +1258,14 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
                     &if t.source.is_some() {
                         format!(
                             "{id}  its data isn't what the build read: then {}, now {}\n\
-                         files: \"xin check diff {q}\"",
+                         files: \"xin job diff {q} --conflict\"",
                             text(before),
                             text(now)
                         )
                     } else {
                         format!(
                             "{id}  the network gave other content: pinned {}, now {}{cores}\n\
-                         files: \"xin check diff {q}\"\nlogs: \"xin job log {q} --all\"",
+                         files: \"xin job diff {q} --conflict\"\nlogs: \"xin job log {q} --all\"",
                             text(before),
                             text(now)
                         )
@@ -1496,7 +1488,7 @@ pub fn report(
         for (id, _, ev) in rows.iter().filter(|r| state(&r.2) == "differs") {
             let e = ev.as_ref().expect("differs has evidence");
             println!(
-                "  {id}  {} gave its result, {} other outputs    files: \"xin check diff {}\"",
+                "  {id}  {} gave its result, {} other outputs    files: \"xin job diff {} --conflict\"",
                 plural(e.agree, "run", "runs"),
                 e.differ,
                 xin_graph::shell_word(id)
@@ -1543,233 +1535,4 @@ pub fn report(
     } else {
         ExitCode::SUCCESS
     })
-}
-
-/// A file's kind and content, for a diff: `(what, size)`.
-type FileInfo = (String, u64);
-
-fn files(n: &xin_store::tree::Node, prefix: &str, out: &mut BTreeMap<String, FileInfo>) {
-    use xin_store::tree::Node as T;
-    match n {
-        T::File {
-            exec, size, blob, ..
-        } => {
-            out.insert(
-                prefix.to_owned(),
-                (
-                    format!("{}{}", blob.to_hex(), if *exec { "x" } else { "" }),
-                    *size,
-                ),
-            );
-        }
-        T::Symlink { target, .. } => {
-            out.insert(
-                prefix.to_owned(),
-                (format!("-> {}", String::from_utf8_lossy(target)), 0),
-            );
-        }
-        T::Dir { entries, .. } => {
-            if entries.is_empty() && !prefix.is_empty() {
-                out.insert(format!("{prefix}/"), ("dir".into(), 0));
-            }
-            for (name, child) in entries {
-                let name = String::from_utf8_lossy(name);
-                let p = if prefix.is_empty() {
-                    name.into_owned()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                files(child, &p, out);
-            }
-        }
-    }
-}
-
-fn tree_of(store: &Store, oh: &Oh) -> Option<BTreeMap<String, FileInfo>> {
-    let node = store.tree(oh).ok()?;
-    let mut out = BTreeMap::new();
-    files(&node, "", &mut out);
-    Some(out)
-}
-
-/// `xin check diff <job>`: the files that differ between its result and the other outputs
-/// its runs gave.
-pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Snap>) -> Res<ExitCode> {
-    let (snap, entry) = match given {
-        Some(s) => (
-            *s,
-            jobs(store, s)?.1.remove(job).with_context(|| {
-                format!(
-                    "{job} is not a job of snapshot {}{}",
-                    snap8(s),
-                    crate::snapshot::did_you_mean(store, job, Some(s))
-                )
-            })?,
-        ),
-        None => latest_job(store, job)?.with_context(|| {
-            format!(
-                "{job}: not a job of any snapshot in the history (built yet?){}",
-                crate::snapshot::did_you_mean(store, job, None)
-            )
-        })?,
-    };
-    // An ingest or reference (D-144): checked by reading its data again.
-    let source = entry_source(&entry);
-    let ih = match source {
-        Some((kind, oh)) => source_ih(kind, &oh),
-        None => parse_id::<Ih>(str_of(&entry, "ih"))
-            .with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?,
-    };
-    // A placed job (D-43) is claimed in the store it is placed in.
-    let attached = match (str_of(&entry, "store"), project_of(store_path)) {
-        ("", _) | (_, None) => vec![],
-        (_, Some(root)) => snapshot_graph(store, &snap, &jobs(store, &snap)?.0)?
-            .open_stores(&root, store)
-            .pass()?,
-    };
-    let claims = match str_of(&entry, "store") {
-        "" => store,
-        name => attached
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, s)| s)
-            .with_context(|| format!("{job}: its result is in store {name}, which isn't open"))?,
-    };
-    let ev = match source {
-        Some((_, oh)) => source_evidence(store, &ih, &oh)?,
-        None => evidence(store, claims, &ih)?
-            .with_context(|| format!("{job} has no result in this store"))?,
-    };
-    let mut alternates = claims.alternates(&ih).pass()?;
-    // Netbuilds and fetches the network answered differently (D-93): their records say what came.
-    let mut unkept = vec![];
-    for (_, r) in store.exec_records(&ih).pass()? {
-        let Value::Object(r) = r else { continue };
-        if str_of(&r, "status") != "mismatch" {
-            continue;
-        }
-        let Some(Value::Object(d)) = get(&r, "detail") else {
-            continue;
-        };
-        match parse_id::<Oh>(str_of(d, "got")) {
-            Some(oh) => alternates.push([("out".to_owned(), oh)].into()),
-            None => unkept.push((
-                str_of(&r, "source").to_owned(),
-                str_of(d, "expected").to_owned(),
-                str_of(d, "got").to_owned(),
-            )),
-        }
-    }
-    alternates.sort();
-    alternates.dedup();
-    if alternates.is_empty() && unkept.is_empty() {
-        println!(
-            "{job}: no run gave other outputs ({}; {})",
-            plural(ev.agree, "run", "runs"),
-            ev.state()
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
-    let q = xin_graph::shell_word(job);
-    println!(
-        "{job}: its result {}; {}",
-        outs(&ev.outputs),
-        plural(
-            alternates.len() + unkept.len(),
-            "run gave other outputs",
-            "other outputs were given"
-        )
-    );
-    for (source, expected, got) in &unkept {
-        println!(
-            "\n{source}: served content with hash {got}, pinned {expected}; a check doesn't keep content that isn't the pin"
-        );
-    }
-    let diffoscope = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("diffoscope").exists()));
-    for alt in &alternates {
-        println!("\nother result: {}", outs(alt));
-        for (name, before) in &ev.outputs {
-            let Some(now) = alt.get(name) else {
-                println!("  {name}: not in the other result");
-                continue;
-            };
-            if now == before {
-                println!("  {name}: the same");
-                continue;
-            }
-            let (Some(a), Some(b)) = (tree_of(store, before), tree_of(store, now)) else {
-                println!(
-                    "  {name}: {} vs {}: one of them is no longer in the store (collected)",
-                    short(before),
-                    short(now)
-                );
-                continue;
-            };
-            println!("  {name}: {} vs {}", short(before), short(now));
-            let mut changed = vec![];
-            for (p, x) in &a {
-                match b.get(p) {
-                    None => println!("    only in the result: {}", show(p)),
-                    Some(y) if y != x => {
-                        let sizes = if x.1 == y.1 {
-                            format!("{} B each", x.1)
-                        } else {
-                            format!("{} B vs {} B", x.1, y.1)
-                        };
-                        println!("    differs: {}  ({sizes})", show(p));
-                        changed.push(p.clone());
-                    }
-                    _ => {}
-                }
-            }
-            for p in b.keys().filter(|p| !a.contains_key(*p)) {
-                println!("    only in the other: {}", show(p));
-            }
-            // The data a source held is where it was, not in the store.
-            if let Some(p) = changed
-                .first()
-                .filter(|_| store.has_object(before) && store.has_object(now))
-            {
-                let at = |oh: &Oh| {
-                    let base = store.object_path(oh);
-                    if p.is_empty() { base } else { base.join(p) }
-                };
-                let tool = if diffoscope { "diffoscope" } else { "diff" };
-                println!(
-                    "    compare: \"{tool} {} {}\"",
-                    at(before).display(),
-                    at(now).display()
-                );
-            }
-        }
-    }
-    if source.is_none() {
-        println!("\nlogs of every run: \"xin job log {q} --all\"");
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-/// A snapshot entry of an ingest or reference: its kind, and the content the build read.
-fn entry_source(entry: &BTreeMap<String, Value>) -> Option<(SourceKind, Oh)> {
-    let kind = match str_of(entry, "state") {
-        "ingested" => SourceKind::Ingest,
-        "referenced" => SourceKind::Reference,
-        _ => return None,
-    };
-    match get(entry, "outputs")? {
-        Value::Object(o) => match o.get("out")? {
-            Value::Str(s) => Some((kind, parse_id::<Oh>(s)?)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn show(p: &str) -> &str {
-    if p.is_empty() {
-        "(the output itself)"
-    } else {
-        p
-    }
 }

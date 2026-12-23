@@ -2953,8 +2953,8 @@ intact?", not "does it reproduce?".
     downloaded again and checked against their pin (sha256, commit). Other content is not a
     conflict: no claim is made for it, and the pin stays what the project builds with. The run's
     execution record says `status: "mismatch"` with `detail: {expected, got}` (a fetch's are
-    hashes, a netbuild's OHs; a netbuild's other output stays in the store for `xin check
-    diff` until collected, a fetch's isn't kept). That record is the evidence: the job
+    hashes, a netbuild's OHs; a netbuild's other output stays in the store for `xin job
+    diff --conflict` until collected, a fetch's isn't kept). That record is the evidence: the job
     *differs*, and the user decides whether to take the new content (`xin lock update`). A git
     fetch whose commit checks out to another tree does conflict (same commit, other content).
   - Jobs are left out by name on the command line only (`--skip <glob>`, repeatable), never in
@@ -3002,7 +3002,7 @@ intact?", not "does it reproduce?".
   anything differs or failed.
 - **Viewing:** one line per job as it settles (`same`, `DIFFERS`, `FAILED`, `unchecked`,
   `skipped`); `xin check report [targets]`, a table by group (reproduced, unchecked, differ, no
-  result), the jobs that differ, the last session, `--json`; `xin check diff <job>`, per other
+  result), the jobs that differ, the last session, `--json`; `xin job diff <job> --conflict` (D-166; was `xin check diff`), per other
   result the files that differ (from the manifests), and a `diff`/`diffoscope` command for the
   first one. Later: `xin job show` saying "reproduced ×n (hosts …)".
 - **The only way out of a conflict is a deterministic job** (resolves Q-19; replaces D-22's
@@ -3021,7 +3021,7 @@ implemented: `Store::write_manifest`, `Store::tree`, `store::upgrade`). The tree
 file count (in the pretty form about 550 bytes a file: 14 MB for a 26k-file source tree), and
 most readers don't need it: closures, GC, `forget` and a server's lookups want `refs`,
 `nix_refs` and `size`, and decoded every tree to get them. Only sending an object (push, a
-server's `/v1/o`, a fetch), `xin check diff` and an ingest's reuse of known file hashes read
+server's `/v1/o`, a fetch), `xin job diff --conflict` and an ingest's reuse of known file hashes read
 the tree.
 - **Layout:** `m/<sh>/<hex>.json` is the manifest without `tree` (pretty, D-40), still the commit
   marker; `m/<sh>/<hex>.tree` is `{"v": 1, "oh", "tree"}`, compact (`Value::encode`): the OH is
@@ -4588,6 +4588,43 @@ go first, and when one of those differed, it never got to the job asked about.
   difference"): the jobs the targets need, of the kinds checked, are looked at for that,
   though not run.
 
+**D-166. `xin job diff`: how a job's result changed, and how its conflicting results differ**
+(refines D-93; implemented: `xin-cli/src/job_diff.rs`; the tests
+`job_diff_shows_how_a_job_changed`, `checks_find_what_differs_and_remember_what_was_reproduced`
+and the module's own). There are three questions about one job: how its definition changed,
+how its outputs changed with it, and how the outputs one recipe gave differ (a conflict). The
+first two compare two versions; the second and third compare output trees. `xin check diff`
+answered the third only, under `check`, though it is about one job, as `show` and `log` are.
+`xin snapshot diff` compares whole builds.
+- **`xin job diff <job>`: two versions.** Its latest successful run against the latest
+  successful run of another recipe before it (check runs of the same recipe don't count, so
+  the default always answers "what changed since the job last changed"). Run numbers pick other
+  sides: those of `xin job log <job> --history --list`; one is compared with the latest.
+  - *Definition:* the graph node's fields that differ (`drv.inputs.x: "p" → "q"`; a text of
+    several lines, a script, as a line diff), from the latest snapshot that has each recipe.
+    Inputs are named by job id, so a node can stay the same while an input changes: the inputs
+    whose recipe (or a source's content) differs between those snapshots are listed, each with
+    its own `xin job diff`. With neither, what the build resolved differs (pins, settings).
+  - *Outputs:* per output, the files that differ, from the trees (D-94), and a `diff` or
+    `diffoscope` command for the first.
+  - An ingest or reference has no runs: its latest two contents the builds read are compared.
+- **`--conflict`: the results of one recipe** (the snapshot's, or `--snap`'s). They are lettered:
+  A the accepted one (a source's: what the build read), then the others in the order a run
+  first gave them, and claims whose runs are recorded elsewhere (D-22's alternates). Each
+  lists the runs that gave it, numbered as `xin job log <job>` numbers them, so the logs are
+  one command away. A fetch's other content, which a check doesn't keep, is listed by its run.
+  - Then each other result against A. Not every pair: that grows with the square and mostly
+    repeats.
+  - With three or more results, first the files that vary between them, each with the
+    results grouped by content (`noise  3 versions: A D | B | C`): what is nondeterministic,
+    and what only looks so.
+  - `--conflict B C` (letters or run numbers) compares one pair; `--conflict B`, B with A.
+- Comparing with a conflict is always asked for (`--conflict`): the default never changes
+  meaning with the job's state. `xin check diff` is gone; `xin check` points at
+  `xin job diff <job> --conflict`.
+- A check reruns no job known to differ (D-93), so in one store a recipe has at most two
+  results from checks; more come from other stores' claims (a push, a shared store).
+
 **D-164. An output's file that is a file of an input is a hard link of it; `xin.pick_file`
 takes one file out of a node** (implemented: `seal_sharing` and `link_over` in
 `xin-store/src/seal.rs`, `Store::shareable` and `commit_from` in `store.rs`, the call in
@@ -4815,7 +4852,7 @@ them too"); a pinned fetch whose object is gone is downloaded again and checked 
   No shorthand for several kinds: each is a different question, so it is spelled out.
 - **Left out:** the outputs of the kept jobs whose recipe kind is one of those (`build`, placed
   ones included; `netbuild`; `fetch`), or whose state is `ingested` or `referenced`. Their manifest (with `.tree`) and `p/` entries are copied,
-  so `xin check diff` can name the files that differ, and the claim, recipe, execution record and
+  so `xin job diff --conflict` can name the files that differ, and the claim, recipe, execution record and
   logs as in any pruned clone.
 - **Kept:** everything else: ingested data and references unless left out (references as
   references unless `--ingest-references`), `literal` outputs, Nix imports and archives, the snapshot's own objects
@@ -4841,7 +4878,7 @@ them too"); a pinned fetch whose object is gone is downloaded again and checked 
     compares the OH with the snapshot's. Same: it is taken in as a build would (ingested, or the
     reference's stub made), and the check goes on. Other: `DIFFERS`, no conflict (the data can be
     put right), the jobs that use it get no value and are skipped. The new content's manifest is
-    written without its object, so `xin check diff` names the files that differ without copying
+    written without its object, so `xin job diff --conflict` names the files that differ without copying
     the data in.
   - *Evidence:* records in `x/<ih>/` (`kind: ingest|reference`, `status: ok|mismatch`, `detail:
     {expected, got}`), keyed by the IH of `{v, kind, outputs: {out: oh}}` (as a netbuild's, D-83),

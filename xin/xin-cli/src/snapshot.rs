@@ -16,7 +16,7 @@ use crate::context::Ctx;
 use crate::format::utc;
 use crate::{Res, complete};
 
-type Jobs = BTreeMap<String, BTreeMap<String, Value>>;
+pub(crate) type Jobs = BTreeMap<String, BTreeMap<String, Value>>;
 
 #[derive(Subcommand)]
 pub(crate) enum SnapshotCmd {

@@ -235,7 +235,10 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
         det.iter().filter(|&&d| d < rand).count() == 1,
         "one det job before rand, the rest after: {out}"
     );
-    assert!(out.contains("files: \"xin check diff 'rand'\""), "{out}");
+    assert!(
+        out.contains("files: \"xin job diff 'rand' --conflict\""),
+        "{out}"
+    );
     // What uses a job that differs isn't checked: fixing that changes its recipe.
     assert!(
         out.contains("skipped   after: its input rand is conflicted"),
@@ -302,14 +305,27 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
     );
 
     // Which files differ.
-    let o = xin(dir, &["check", "diff", "rand"]);
+    let o = xin(dir, &["job", "diff", "rand", "--conflict"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
-        out.contains("differs: noise") && out.contains("compare: "),
+        out.contains("rand: 2 results from 2 runs (one recipe, ih_")
+            && out.contains("run 1   accepted")
+            && out.contains("\nA vs B:\n")
+            && out.contains("differs: noise")
+            && out.contains("compare: "),
         "{out}"
     );
-    let o = xin(dir, &["check", "diff", "det/s1"]);
+    // A pair by run number: the same.
+    let o = xin(dir, &["job", "diff", "rand", "--conflict", "1", "2"]);
+    assert!(text(&o).contains("\nA vs B:\n"), "{}", text(&o));
+    let o = xin(dir, &["job", "diff", "rand", "--conflict", "C"]);
+    assert!(
+        !o.status.success() && text(&o).contains("C: not a result: a letter (A to B)"),
+        "{}",
+        text(&o)
+    );
+    let o = xin(dir, &["job", "diff", "det/s1", "--conflict"]);
     assert!(
         text(&o).contains("no run gave other outputs (") && text(&o).contains("; reproduced)"),
         "{}",
@@ -502,7 +518,7 @@ fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
             && out.contains("same      here"),
         "{out}"
     );
-    let o = xin(dir, &["check", "diff", "lab/rand"]);
+    let o = xin(dir, &["job", "diff", "lab/rand", "--conflict"]);
     assert!(text(&o).contains("differs: noise"), "{}", text(&o));
 
     // Asked for: the source served other content than the pin, the netbuild gave other
@@ -533,13 +549,13 @@ fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
         out.contains("DIFFERS   net  the network gave other content: pinned out"),
         "{out}"
     );
-    let o = xin(dir, &["check", "diff", "src"]);
+    let o = xin(dir, &["job", "diff", "src", "--conflict"]);
     assert!(
         text(&o).contains("served content with hash"),
         "{}",
         text(&o)
     );
-    let o = xin(dir, &["check", "diff", "net"]);
+    let o = xin(dir, &["job", "diff", "net", "--conflict"]);
     assert!(text(&o).contains("differs: noise"), "{}", text(&o));
     let o = xin(dir, &["check", "report", "--include", "fetches,netbuilds"]);
     let out = text(&o);
@@ -678,7 +694,7 @@ fn checks_read_ingested_and_referenced_data_again_on_request() {
         "{out}"
     );
     assert!(out.contains("same      r1"), "{out}");
-    let o = xin(dir, &["check", "diff", "big"]);
+    let o = xin(dir, &["job", "diff", "big", "--conflict"]);
     let out = text(&o);
     assert!(out.contains("differs: b  (1 B vs 7 B)"), "{out}");
     let o = xin(dir, &["check", "report", "--include", "references"]);
@@ -693,4 +709,92 @@ fn checks_read_ingested_and_referenced_data_again_on_request() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("same      big"), "{out}");
+}
+
+#[test]
+fn job_diff_shows_how_a_job_changed() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let jobs = |script: &str| {
+        project(
+            dir,
+            &[
+                ("a", &[("r", "r1")], script, ""),
+                ("b", &[("a", "a")], "cat $in_a/f > g", ""),
+            ],
+        )
+    };
+    jobs("cat $in_r > f");
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["job", "diff", "b"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("all its successful runs (1) had the same recipe"),
+        "{out}"
+    );
+
+    // New data upstream: `a` reads other content, `b` uses an `a` with a new recipe.
+    fs::write(dir.join("r1"), "uno, dos").unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["job", "diff", "a"]);
+    let out = text(&o);
+    assert!(
+        out.contains("--- run 1 ")
+            && out.contains("+++ run 2 ")
+            && out.contains("  the node is the same\n  input r1: new content")
+            && out.contains("differs: f  (3 B vs 8 B)")
+            && out.contains("compare: \"diff "),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "diff", "b"]);
+    let out = text(&o);
+    assert!(
+        out.contains("input a: a new recipe    \"xin job diff 'a'\"") && out.contains("differs: g"),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "diff", "r1"]);
+    let out = text(&o);
+    assert!(
+        out.contains("the same node: the data it names changed")
+            && out.contains("differs: (the output itself)  (3 B vs 8 B)"),
+        "{out}"
+    );
+
+    // A new script: the field that changed; run numbers pick the sides.
+    jobs("cat $in_r $in_r > f");
+    fs::write(dir.join("r1"), "uno, dos").unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["job", "diff", "a"]);
+    let out = text(&o);
+    assert!(
+        out.contains("--- run 2 ")
+            && out.contains("+++ run 3 ")
+            && out
+                .contains("  drv.script: \"cat $in_r > f\"\n            → \"cat $in_r $in_r > f\"")
+            && !out.contains("input r1"),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "diff", "a", "1"]);
+    let out = text(&o);
+    assert!(
+        out.contains("--- run 1 ") && out.contains("input r1: new content"),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "diff", "a", "x"]);
+    assert!(
+        !o.status.success() && text(&o).contains("x: not a run number"),
+        "{}",
+        text(&o)
+    );
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(dir)
+        .status()
+        .unwrap();
 }

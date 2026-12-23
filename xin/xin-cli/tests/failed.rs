@@ -62,7 +62,7 @@ fn a_failed_job_shows_the_end_of_its_stderr() {
         &["job", "show", "shrt"][..],
         &["job", "log", "shrt"],
         &["job", "enter", "shrt"],
-        &["check", "diff", "shrt"],
+        &["job", "diff", "shrt", "--conflict"],
     ] {
         let o = xin(dir, cmd);
         assert!(

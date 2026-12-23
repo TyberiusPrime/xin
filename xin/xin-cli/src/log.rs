@@ -546,7 +546,7 @@ fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
 
 /// Every IH job `job` had in the snapshots of the history, in the order they first appear.
 /// A renamed job (D-95) starts over: the old id's runs are under the old id.
-fn versions(store: &Store, job: &str) -> Res<Vec<Ih>> {
+pub(crate) fn versions(store: &Store, job: &str) -> Res<Vec<Ih>> {
     let mut seen = std::collections::BTreeSet::new();
     let mut ihs = Vec::new();
     for e in store.history().pass()? {
@@ -566,20 +566,34 @@ fn versions(store: &Store, job: &str) -> Res<Vec<Ih>> {
     Ok(ihs)
 }
 
-struct Run {
-    ih: Ih,
-    rel: String,
-    rec: BTreeMap<String, Value>,
+pub(crate) struct Run {
+    pub(crate) ih: Ih,
+    pub(crate) rel: String,
+    pub(crate) rec: BTreeMap<String, Value>,
+}
+
+/// The runs of `ihs`, in the order `xin job log` numbers them (by start time).
+pub(crate) fn runs_of(store: &Store, ihs: &[Ih]) -> Res<Vec<Run>> {
+    let mut runs = Vec::new();
+    for ih in ihs {
+        for (rel, rec) in store.exec_records(ih).pass()? {
+            if let Value::Object(rec) = rec {
+                runs.push(Run { ih: *ih, rel, rec });
+            }
+        }
+    }
+    runs.sort_by_key(|r| r.int("start_ms"));
+    Ok(runs)
 }
 
 impl Run {
-    fn int(&self, k: &str) -> i64 {
+    pub(crate) fn int(&self, k: &str) -> i64 {
         match self.rec.get(k) {
             Some(Value::Int(i)) => *i,
             _ => 0,
         }
     }
-    fn str(&self, k: &str) -> String {
+    pub(crate) fn str(&self, k: &str) -> String {
         match self.rec.get(k) {
             Some(Value::Str(s)) => s.clone(),
             Some(Value::Int(i)) => i.to_string(),

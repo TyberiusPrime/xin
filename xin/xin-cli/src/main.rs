@@ -12,6 +12,7 @@ mod fence;
 mod format;
 mod interrupt;
 mod job;
+mod job_diff;
 mod keys;
 mod lock;
 mod log;
@@ -118,8 +119,8 @@ enum Cmd {
     /// The jobs reproduced least go first, and one of each group before the rest of it. Each
     /// job is run until its result was reproduced `--times` times; an interrupted check goes on
     /// next time. Different outputs are a conflict: the jobs that use it wait until the job is
-    /// made deterministic. `xin check report`: how far a tree is checked; `xin check diff
-    /// <job>`: which files differ.
+    /// made deterministic. `xin check report`: how far a tree is checked; `xin job diff
+    /// <job> --conflict`: which files differ.
     Check(Box<check::CheckArgs>),
     // D-72
     /// Snapshots (every build is one): list, show, diff, link, clone, bookmark.

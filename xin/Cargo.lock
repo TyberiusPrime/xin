@@ -1955,6 +1955,7 @@ dependencies = [
  "landlock",
  "libc",
  "petgraph",
+ "similar",
  "tempfile",
  "xin-graph",
  "xin-py",

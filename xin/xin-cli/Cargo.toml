@@ -20,6 +20,7 @@ xin-sandbox = { version = "0.1.0", path = "../xin-sandbox" }
 xin-store = { version = "0.1.0", path = "../xin-store" }
 zstd.workspace = true
 landlock = "0.4.8"
+similar = "2.7"
 
 [[bin]]
 name = "xin"
