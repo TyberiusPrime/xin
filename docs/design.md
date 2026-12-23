@@ -4571,6 +4571,44 @@ can't read it, and it differed from the same file in code from a node (`node / "
   name now).
 - **Not (yet):** a one-file literal in `inputs=` stays the directory (D-85).
 
+**D-164. An output's file that is a file of an input is a hard link of it; `xin.pick_file`
+takes one file out of a node** (proposed; refines D-7, D-18, D-26, D-28, D-140, D-163). A job
+that needs one file of a big output reruns whenever anything else in that output changes: its
+recipe names the whole object (`"node:out/a.fq"` too, D-163). A job between them that passes the
+file on should cut that off, but only a copy does: a symlink's hash is its target (D-7), which
+names the upstream object, so it changes with it, and its reference keeps the whole upstream in
+the closure. A copy costs the file's size again; reflinks would make it free but are not
+everywhere (ext4 has none; ZFS only with block cloning switched on).
+- **At commit, a file of an output whose content and exec bit are those of a file of one of the
+  job's direct input objects (inputs and base) becomes a hard link of that file**: it is
+  replaced, after it was hashed and scanned (so nothing about the object changes), by a link
+  made beside it and renamed over it. Both are sealed files of the same store, with the same
+  mode and mtime (D-26), read-only and never changed in place, so sharing the inode is safe;
+  the input's file is checked to be so (mode, mtime) before it is linked. The re-ingest of
+  D-62 already links unchanged files this way. Removing either object removes one name.
+- **Only real objects of the committing store:** not a glue stub (another store, maybe another
+  user's file system or owner), not a reference (the user's data: never hard-linked, D-18), not
+  a Nix path. A job placed into another store (D-43) links only what is in the target.
+- **Only files of at least 64 KiB:** small files cost little, and the most common ones (the
+  empty file) would reach a file system's link limit (ext4: 65 000). A link that fails for any
+  reason (`EXDEV`, `EMLINK`, `EPERM`) leaves the copy: it is an optimisation, never an error.
+- **Where to look:** the trees of the direct input objects (`m/<sh>/<oh>.tree`, D-94), only for files
+  of at least 64 KiB, read once per job and only when an output has such a file. Not the
+  closure (it can be big, and a file passed on comes from what the job was given), nor the
+  whole store (that needs an index by blob, §6.3).
+- **Works on every local file system** (hard links are POSIX), unlike reflinks. The job still
+  writes the copy first (a hard link from inside the sandbox can't be made: inputs are other
+  mounts, `EXDEV`), so the space is needed while the job runs, not after. Where `cp` uses
+  `copy_file_range` (coreutils ≥ 9) and the file system can clone, not even then.
+- **`xin.pick_file(id, file, name=, base=, export=)`:** a shell job (D-140) that copies one
+  file (`node / "a.fq"`, a node or output that is a file) into its output, a directory, as
+  `name` (default: the file's last segment), and returns that path (`out / name`). Jobs that
+  use it rerun only when that file changes, and the copy costs no space once committed. The
+  base needs `sh`, `mkdir`, `cp` and `chmod`, as `build_text`'s.
+- **Not:** a symlink whose hash follows its target's content (it would still hold the whole
+  upstream in its closure), nor an output that is the file itself (a job's output is a
+  directory it writes into).
+
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
 D-73). View links are relative between canonical paths, so those that lead out of the project
