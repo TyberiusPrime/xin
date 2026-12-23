@@ -576,6 +576,26 @@ py.build("py", script=t"f({logs})")
     assert_eq!(out("qc"), "s1\ns2\nstats-s1\nA\ns1 s2 stats whole\n");
     assert_eq!(out("arg"), "s2\n");
 
+    // A path that isn't in the output: the job that names it doesn't run, and says which.
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            "{program}logs[\"gone\"] = al[\"s1\"] / \"d/nope.txt\"\n\
+             sh.build(\"gone\", script=t\"cat {{logs}} > out.txt\", export=True)\n"
+        ),
+    )
+    .unwrap();
+    let o = xin(dir, &["build", "gone"]);
+    let out = text(&o);
+    assert!(
+        !o.status.success()
+            && out.contains("has nothing at d/nope.txt")
+            && out.contains("FAILED    gone"),
+        "{out}"
+    );
+    let log = xin(dir, &["job", "log", "gone"]);
+    assert!(text(&log).contains("no runs recorded"), "{}", text(&log));
+
     // What still isn't one.
     for (bad, want) in [
         (
