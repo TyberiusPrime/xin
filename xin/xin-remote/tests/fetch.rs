@@ -258,11 +258,84 @@ fn objects_download_with_their_references_and_resume() {
     snap!(e.to_string(), @"sub/big: content does not match the manifest (hash)");
     assert!(!other.has_object(&a));
 
-    // Unknown objects: the server says 404, which marks it down like any failure.
+    // Unknown objects: the server says 404.
     let missing = Oh::new(xin_store::Digest::of(b"x"));
     assert!(matches!(
         direct_remote.fetch_closure(&other, [missing]).as_context(),
         Err(FetchError::Remote { .. })
     ));
     server.stop();
+}
+
+/// D-47: an object the server doesn't have (any more: its GC ran since the lookup) is a miss.
+/// The server isn't down: it goes on being asked for others.
+#[test]
+fn a_missing_object_does_not_mark_the_server_down() {
+    let tmp = tempfile::tempdir().unwrap();
+    let served = Store::init(&tmp.path().join("served"), InitOptions::default()).unwrap();
+    let file = tmp.path().join("file");
+    fs::write(&file, "x").unwrap();
+    let (oh, _) = served.ingest_from(&file, &[]).unwrap();
+    let key = SecretKey::generate("lab-1").unwrap();
+    let server = Arc::new(Server::bind("127.0.0.1:0", served, key, 4).unwrap());
+    std::thread::spawn({
+        let s = server.clone();
+        move || s.run()
+    });
+    let url = format!("http://{}", server.addr().unwrap());
+    let remote = Remote::new("lab", &url, vec![], &tmp.path().join("marks"));
+    let local = Store::init(&tmp.path().join("local"), InitOptions::default()).unwrap();
+    let missing = Oh::new(xin_store::Digest::of(b"x"));
+    let e = remote.fetch_closure(&local, [missing]).unwrap_err();
+    snap!(e.to_string(), @"remote lab: http://127.0.0.1:[port]/v1/m/oh_[hash]: status 404");
+    assert_eq!(remote.down(), None);
+    assert_eq!(remote.fetch_closure(&local, [oh]).unwrap().objects, 1);
+    server.stop();
+}
+
+/// The same when it goes between the manifest and the content. Any other failure marks it.
+#[test]
+fn content_that_is_gone_does_not_mark_the_server_down() {
+    let tmp = tempfile::tempdir().unwrap();
+    let served = Store::init(&tmp.path().join("served"), InitOptions::default()).unwrap();
+    let file = tmp.path().join("file");
+    fs::write(&file, "x").unwrap();
+    let (oh, _) = served.ingest_from(&file, &[]).unwrap();
+    let manifest = xin_store::Value::Object(served.wire_manifest(&oh).unwrap()).pretty();
+    for (status, down) in [
+        ("404 Not Found", false),
+        ("500 Internal Server Error", true),
+    ] {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let manifest = manifest.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut b = [0];
+                    c.read_exact(&mut b).unwrap();
+                    head.push(b[0]);
+                }
+                let (status, body): (_, &[u8]) = if head.starts_with(b"GET /v1/m/") {
+                    ("200 OK", &manifest)
+                } else {
+                    (status, b"{}")
+                };
+                let n = body.len();
+                write!(
+                    c,
+                    "HTTP/1.1 {status}\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                c.write_all(body).unwrap();
+            }
+        });
+        let remote = Remote::new("lab", &url, vec![], &tmp.path().join("marks"));
+        let local = Store::init(&tmp.path().join(status), InitOptions::default()).unwrap();
+        let e = remote.fetch_closure(&local, [oh]).unwrap_err().to_string();
+        assert!(e.ends_with(&format!("status {}", &status[..3])), "{e}");
+        assert_eq!(remote.down().is_some(), down, "{status}");
+    }
 }
