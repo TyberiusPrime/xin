@@ -889,6 +889,36 @@ mod tests {
         }
     }
 
+    /// Objects that share references: each is looked at once, not once per way to it.
+    #[test]
+    fn an_answer_with_many_ways_to_an_object_is_read_once() {
+        let ih = Ih::new(Digest::of(b"ih"));
+        let at = |level: usize| ["l", "r"].map(|side| oh(&format!("{side}{level}")));
+        let mut answer = answer(ih, oh("top"));
+        let info = answer.objects[&oh("top")].clone();
+        let refs = |level| xin_remote::ObjectInfo {
+            refs: at(level).to_vec(),
+            ..info.clone()
+        };
+        answer.objects.insert(oh("top"), refs(0));
+        for level in 0..60 {
+            for o in at(level) {
+                answer.objects.insert(o, refs(level + 1));
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut t = Transfers::new(1);
+            t.answered(0, &[ih], &answer);
+            let _ = tx.send(t);
+        });
+        let t = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("it ends");
+        assert_eq!(t.producer.get(&at(59)[1]), Some(&ih));
+        assert_eq!(t.sources.len(), 121);
+    }
+
     #[test]
     fn a_failed_download_asks_the_remotes_not_asked_yet() {
         // Resolution spec O-7: remote 0 had the hit, so remote 1 was never asked.
