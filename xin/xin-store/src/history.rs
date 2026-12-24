@@ -407,7 +407,8 @@ impl Store {
         }
     }
 
-    /// All bookmarks, by name.
+    /// All bookmarks, by name. One that can't be read is an error: a GC or prune that didn't
+    /// know of it would remove what it names.
     pub fn bookmarks(&self) -> Result<Vec<(String, Snap)>> {
         let mut out = Vec::new();
         let it = match fs::read_dir(self.root().join("refs/bookmarks")) {
@@ -417,7 +418,11 @@ impl Store {
         };
         for e in it {
             let name = e.pass()?.file_name().to_string_lossy().into_owned();
-            if let Some(id) = self.bookmark(&name).ok().flatten() {
+            // Not a bookmark: what an interrupted write left (`.<name>…`).
+            if check_bookmark(&name).is_err() {
+                continue;
+            }
+            if let Some(id) = self.bookmark(&name)? {
                 out.push((name, id));
             }
         }
@@ -474,7 +479,13 @@ impl Store {
     fn get_ref(&self, rel: &Path) -> Result<Option<Snap>> {
         let path = self.root().join("refs").join(rel);
         match fs::read_to_string(&path) {
-            Ok(s) => Ok(Some(Snap::parse(s.trim()).pass()?)),
+            Ok(s) => match Snap::parse(s.trim()) {
+                Ok(snap) => Ok(Some(snap)),
+                Err(e) => Err(Report::new(StoreError::Corrupt {
+                    path,
+                    why: e.to_string(),
+                })),
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(passed(e)),
         }
