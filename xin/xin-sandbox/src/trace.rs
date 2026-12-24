@@ -723,4 +723,46 @@ mod tests {
             assert_eq!(verdict(nr, [0; 6]), allow);
         }
     }
+
+    /// D-57: a rename anywhere on the machine while a path with `..` is resolved makes
+    /// openat2(2) give up (EAGAIN). The job used the file all the same.
+    #[test]
+    fn a_path_resolves_while_others_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(dir.join("a/b")).unwrap();
+        fs::write(dir.join("f"), "").unwrap();
+        let f = dir.join("f").as_os_str().as_bytes().to_vec();
+        let long = [
+            dir.as_os_str().as_bytes(),
+            "/a/b/../..".repeat(20).as_bytes(),
+            b"/f",
+        ]
+        .concat();
+        let pid = rustix::process::getpid().as_raw_pid();
+        let stop = AtomicBool::new(false);
+        let lost = std::thread::scope(|s| {
+            for n in 0..2 {
+                let (stop, x, y) = (&stop, dir.join(format!("x{n}")), dir.join(format!("y{n}")));
+                s.spawn(move || {
+                    fs::write(&x, "").unwrap();
+                    while !stop.load(Ordering::Relaxed) {
+                        fs::rename(&x, &y).unwrap();
+                        fs::rename(&y, &x).unwrap();
+                    }
+                });
+            }
+            let lost = (0..5000)
+                .filter(|_| {
+                    !matches!(
+                        resolve(pid, libc::AT_FDCWD, &long, true),
+                        Some(Resolved::Exists(p)) if p == f
+                    )
+                })
+                .count();
+            stop.store(true, Ordering::Relaxed);
+            lost
+        });
+        assert_eq!(lost, 0, "of 5000");
+    }
 }
