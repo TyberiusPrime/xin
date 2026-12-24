@@ -2842,3 +2842,163 @@ fn gc_stops_at_a_record_it_cannot_read() {
         assert!(s.has_object(&oh));
     }
 }
+
+/// D-105: a prune takes the snapshots outside the window, the jobs only they had, and the
+/// failed runs of jobs that worked later, each with its logs; the history says what is gone.
+#[test]
+fn a_prune_removes_what_only_pruned_snapshots_had() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let recipe = |n: i64| {
+        s.put_recipe(&Value::object([("v", Value::Int(n))]))
+            .unwrap()
+    };
+    let (kept_job, old_job) = (recipe(1), recipe(2));
+    let run = |ih: &Ih, status: &str, start_ms: i64| {
+        let log = s.put_log(format!("{ih} {start_ms}").as_bytes()).unwrap();
+        let rel = s
+            .put_exec_record(
+                ih,
+                &Value::object([
+                    (
+                        "job_id",
+                        Value::str(if *ih == kept_job { "a" } else { "b" }),
+                    ),
+                    ("status", Value::str(status)),
+                    ("start_ms", Value::Int(start_ms)),
+                    ("log", Value::id(log)),
+                ]),
+            )
+            .unwrap();
+        (s.root().join(rel), s.log_path(&log))
+    };
+    let failed_before = run(&kept_job, "failed", 10);
+    let kept_runs = [
+        run(&kept_job, "mismatch", 5),
+        run(&kept_job, "ok", 20),
+        run(&kept_job, "failed", 20),
+        run(&kept_job, "failed", 30),
+    ];
+    let old_runs = [run(&old_job, "ok", 1), run(&old_job, "failed", 2)];
+    s.keep_failed(s.stage().unwrap(), &old_job, "1-x", "out")
+        .unwrap();
+    s.keep_failed(s.stage().unwrap(), &kept_job, "1-x", "out")
+        .unwrap();
+    let snaps: Vec<Snap> = [old_job, old_job, kept_job]
+        .iter()
+        .enumerate()
+        .map(|(n, ih)| {
+            let n = Value::Int(n as i64);
+            let snap = s
+                .put_snapshot(&Value::object([("v", Value::Int(1)), ("n", n)]))
+                .unwrap();
+            let job = Value::object([("ih", Value::id(*ih))]);
+            s.put_snapshot_result(
+                &snap,
+                &Value::object([("jobs", Value::object([("j", job)]))]),
+            )
+            .unwrap();
+            advance(&s, &snap);
+            snap
+        })
+        .collect();
+    let history = s.history().unwrap();
+    let opts = store_prune(jiff::Timestamp::now().as_millisecond() + 60_000);
+
+    // Needs the store to itself, and says why it can't have it.
+    let other = Store::open(s.root(), None).unwrap();
+    let e = s.prune_history(&opts).unwrap_err().to_string();
+    assert!(
+        e.starts_with("the store is in use by 1 other process(es): prune it"),
+        "{e}"
+    );
+    drop(other);
+
+    let dry = s
+        .prune_history(&PruneOptions {
+            dry_run: true,
+            ..opts.clone()
+        })
+        .unwrap();
+    assert_eq!(s.history().unwrap(), history);
+    assert!(s.prune_markers().unwrap().is_empty());
+    let r = s.prune_history(&opts).unwrap();
+    assert_eq!(format!("{dry:?}"), format!("{r:?}"));
+    assert_eq!(
+        (r.snapshots, r.recipes, r.records, r.failed_records),
+        (3, 1, 3, 1)
+    );
+    assert_eq!((r.logs, r.attempts, r.manifests), (3, 1, 0));
+    assert!(r.log_bytes > 3);
+    assert_eq!(
+        r.pruned,
+        [
+            (history[0].time_ms, snaps[0]),
+            (history[1].time_ms, snaps[1])
+        ]
+    );
+
+    assert_eq!(s.history().unwrap(), history[2..]);
+    assert!(s.snapshot(&snaps[0]).is_err() && s.snapshot(&snaps[2]).is_ok());
+    assert!(s.recipe(&old_job).unwrap().is_none() && s.recipe(&kept_job).unwrap().is_some());
+    for (record, log) in old_runs.iter().chain([&failed_before]) {
+        assert!(!record.exists() && !log.exists(), "{record:?}");
+    }
+    for (record, log) in &kept_runs {
+        assert!(record.exists() && log.exists(), "{record:?}");
+    }
+    let left: Vec<Ih> = s
+        .list_failed()
+        .unwrap()
+        .into_iter()
+        .map(|(ih, ..)| ih)
+        .collect();
+    assert_eq!(left, [kept_job]);
+
+    let markers = s.prune_markers().unwrap();
+    assert_eq!(markers.len(), 1);
+    assert_eq!(
+        (markers[0].first_ms, markers[0].last_ms, markers[0].count),
+        (history[0].time_ms, history[1].time_ms, 2)
+    );
+    // Only the markers: what an interrupted write or an editor left is not one.
+    let dir = s.root().join("refs/history");
+    for name in ["1-pruned-x.json.orig", "x.json"] {
+        fs::write(dir.join(name), markers_file(&dir)).unwrap();
+    }
+    assert_eq!(s.prune_markers().unwrap(), markers);
+}
+
+/// The contents of a history's only prune marker.
+fn markers_file(history: &Path) -> Vec<u8> {
+    let marker = fs::read_dir(history)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name.contains("-pruned-") && name.ends_with(".json")
+        });
+    fs::read(marker.unwrap()).unwrap()
+}
+
+#[test]
+fn a_prune_says_what_it_could_not_read_or_remove() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let log = s.log_path(&s.put_log(b"of nothing").unwrap());
+    let shard = log.parent().unwrap();
+    fs::set_permissions(shard, Permissions::from_mode(0o500)).unwrap();
+    let e = s.prune_history(&store_prune(0)).unwrap_err().to_string();
+    assert!(e.contains(log.to_str().unwrap()), "{e}");
+    fs::set_permissions(shard, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(s.prune_history(&store_prune(0)).unwrap().logs, 1);
+    assert!(!log.exists());
+
+    // No log was ever written; something else is there.
+    let logs = s.root().join("l");
+    fs::remove_dir_all(&logs).unwrap();
+    assert_eq!(s.prune_history(&store_prune(0)).unwrap().logs, 0);
+    fs::write(&logs, "").unwrap();
+    let e = s.prune_history(&store_prune(0)).unwrap_err().to_string();
+    assert!(e.contains(logs.to_str().unwrap()), "{e}");
+}
