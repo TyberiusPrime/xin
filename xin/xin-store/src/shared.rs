@@ -349,7 +349,8 @@ impl Store {
                 objects: BTreeSet::new(),
             })?;
         }
-        let mut lines = Vec::new();
+        // On a line of its own, also if the one before was cut short (a full disk, a crash).
+        let mut lines = vec![b'\n'];
         for oh in objects {
             lines.extend_from_slice(oh.to_string().as_bytes());
             lines.push(b'\n');
