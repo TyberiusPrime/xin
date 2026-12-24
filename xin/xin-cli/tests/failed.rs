@@ -759,3 +759,22 @@ fn commands_that_show_leave_no_trace() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(!trash.exists());
 }
+
+#[test]
+fn an_empty_log_says_so() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("j", "r1", "echo oops >&2; exit 1")]);
+    assert!(!xin(dir, &["build"]).status.success());
+    let o = xin(dir, &["job", "log", "j"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "oops\n");
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(
+        err.contains("── stdout of the latest run (empty) ──\n")
+            && err.contains("── stderr of the latest run ──\n"),
+        "{err}"
+    );
+}
