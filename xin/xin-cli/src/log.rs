@@ -926,15 +926,13 @@ pub fn log(
             false => "the latest run".to_owned(),
         };
         for which in streams {
-            let log = r.log(which).map(|id| store.log_path(&id));
-            let size = match &log {
-                Some(p) => fs::metadata(p).pass()?.len(),
-                None => 0,
-            };
-            let empty = match (&log, size) {
-                (None, _) => " (none recorded)",
-                (Some(_), 0) => " (empty)",
-                _ => "",
+            let log = r.log(which);
+            // By its id, the hash of its bytes: the file in the store is compressed.
+            let nothing = Log::new(Digest::of(b""));
+            let empty = match &log {
+                None => " (none recorded)",
+                Some(id) if *id == nothing => " (empty)",
+                Some(_) => "",
             };
             // A single stream of a single run is printed bare.
             if streams.len() > 1 || all {
@@ -948,7 +946,8 @@ pub fn log(
             } else if log.is_none() {
                 writeln!(err, "{name} has no {which} recorded").pass()?;
             }
-            if let Some(p) = log.filter(|_| size > 0) {
+            if let Some(id) = log.filter(|id| *id != nothing) {
+                let p = store.log_path(&id);
                 std::io::copy(
                     &mut zstd::Decoder::new(fs::File::open(p).pass()?).pass()?,
                     &mut out,
