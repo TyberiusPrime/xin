@@ -477,4 +477,28 @@ mod tests {
         main.save().unwrap();
         assert_eq!(keys_on_disk(&path), ["t"].map(String::from).into());
     }
+
+    /// D-108: what a merged task only used doesn't undo a removal here.
+    #[test]
+    fn a_removed_pin_stays_removed_when_a_task_used_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xin.lock");
+        let mut l = LockFile::load(&path).unwrap();
+        l.pin(&nix("dl"), Value::str("pin-dl"), Some("dl"));
+        l.save().unwrap();
+
+        let mut main = LockFile::load(&path).unwrap();
+        main.unpin_job("dl");
+        let key = LockFile::key(&nix("dl"));
+        main.touch(key, Touch::Used);
+        assert_eq!(main.touched[&key], Touch::Removed);
+        main.save().unwrap();
+        assert_eq!(keys_on_disk(&path), BTreeSet::new());
+        // Pinning it is more than using it, in either order.
+        for order in [[Touch::Pinned, Touch::Used], [Touch::Used, Touch::Pinned]] {
+            let mut l = LockFile::load(&path).unwrap();
+            order.into_iter().for_each(|t| l.touch(key, t));
+            assert_eq!(l.touched[&key], Touch::Pinned);
+        }
+    }
 }

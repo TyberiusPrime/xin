@@ -549,6 +549,38 @@ fn scan_nix(
 mod tests {
     use super::*;
 
+    /// Only a file sealed as the new one will be takes its place.
+    #[test]
+    fn only_an_equal_sealed_file_is_linked() {
+        let dir = tempfile::tempdir().unwrap();
+        let [src, dst, tmp] = ["src", "dst", "tmp"].map(|n| dir.path().join(n));
+        fs::write(&src, "abc").unwrap();
+        fs::write(&dst, "abc").unwrap();
+        let set = |mode, mtime| {
+            fs::set_permissions(&src, Permissions::from_mode(0o644)).unwrap();
+            let f = fs::OpenOptions::new().write(true).open(&src).unwrap();
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);
+            f.set_modified(t).unwrap();
+            fs::set_permissions(&src, Permissions::from_mode(mode)).unwrap();
+        };
+        let sealed = NORMALIZED_MTIME as u64;
+        let links = |size| link_over(&src, &dst, &tmp, 0o444, size);
+        for (mode, mtime, size) in [
+            (0o444, sealed, 4),
+            (0o440, sealed, 3),
+            (0o444, sealed + 1, 3),
+        ] {
+            set(mode, mtime);
+            assert!(!links(size), "{mode:o} {mtime} {size}");
+        }
+        assert!(!link_over(dir.path(), &dst, &tmp, 0o444, 3));
+        set(0o444, sealed);
+        assert!(links(3));
+        let ino = |p: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap());
+        assert_eq!(ino(&src), ino(&dst));
+        assert!(!tmp.exists());
+    }
+
     #[test]
     fn hex_scan_finds_embedded_and_ignores_others() {
         let d = Digest::of(b"x");
