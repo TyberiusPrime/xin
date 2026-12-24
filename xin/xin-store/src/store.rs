@@ -321,6 +321,18 @@ pub(crate) fn flock(f: &fs::File, path: &Path, op: libc::c_int) -> io::Result<bo
     ))
 }
 
+/// Whether the open file `f` is the one at `path` now: a lock on one that was removed, or
+/// replaced, meanwhile keeps nobody out.
+fn is_at(f: &fs::File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let ours = f.metadata()?;
+    match fs::symlink_metadata(path) {
+        Ok(m) => Ok((m.dev(), m.ino()) == (ours.dev(), ours.ino())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 #[derive(Debug)]
 pub struct Store {
     root: PathBuf,
@@ -504,13 +516,19 @@ impl Store {
     pub fn partial(&self, oh: &Oh) -> Result<Partial> {
         let dir = self.partials_dir()?;
         let lock_path = dir.join(format!("{}.lock", oh.digest.to_hex()));
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .pass()?;
-        flock(&lock, &lock_path, libc::LOCK_EX).pass()?;
+        let lock = loop {
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock_path)
+                .pass()?;
+            flock(&lock, &lock_path, libc::LOCK_EX).pass()?;
+            // Whoever we waited for removed the file ([`Partial::finish`]): others lock a new one.
+            if is_at(&lock, &lock_path).pass()? {
+                break lock;
+            }
+        };
         Ok(Partial {
             path: dir.join(oh.digest.to_hex()),
             lock_path,
@@ -542,8 +560,15 @@ impl Store {
                 continue;
             };
             let lock_path = e.path();
-            let lock = fs::OpenOptions::new().write(true).open(&lock_path).pass()?;
-            if flock(&lock, &lock_path, libc::LOCK_EX | libc::LOCK_NB).pass()? {
+            let lock = match fs::OpenOptions::new().write(true).open(&lock_path) {
+                Ok(f) => f,
+                // Finished since we listed it.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(passed(e)),
+            };
+            if flock(&lock, &lock_path, libc::LOCK_EX | libc::LOCK_NB).pass()?
+                && is_at(&lock, &lock_path).pass()?
+            {
                 force_remove(&dir.join(hex)).pass()?;
                 fs::remove_file(&lock_path).pass()?;
                 n += 1;
