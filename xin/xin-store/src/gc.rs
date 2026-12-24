@@ -478,3 +478,41 @@ fn tree_size(p: &Path) -> u64 {
         m.len()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D-41, D-42: of several GCs that find a dead one's lock at once, one gets it.
+    #[test]
+    fn one_gc_takes_a_stale_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        // This host's, of a process that can't be there (above the largest pid).
+        let crate::Value::Object(mut dead) = crate::store::lease_info() else {
+            panic!("an object")
+        };
+        dead.insert("pid".into(), crate::Value::Int(1 << 30));
+        let dead = crate::Value::Object(dead).pretty();
+        let path = s.root().join(GC_LOCK);
+        for round in 0..300 {
+            fs::write(&path, &dead).unwrap();
+            let start = std::sync::Barrier::new(4);
+            let locks: Vec<GcLock> = std::thread::scope(|scope| {
+                let all: Vec<_> = (0..4)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            s.take_gc_lock().ok()
+                        })
+                    })
+                    .collect();
+                all.into_iter().filter_map(|t| t.join().unwrap()).collect()
+            });
+            assert_eq!(locks.len(), 1, "round {round}");
+            assert!(path.exists());
+            drop(locks);
+            assert!(!path.exists());
+        }
+    }
+}
