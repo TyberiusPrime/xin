@@ -1,19 +1,23 @@
 #!/usr/bin/env -S python3 -IS
 """Run a command and, once it has ended, kill whatever it left running.
 
-    tools/reap.py <command> [<argument>...]
+    tools/reap.py [--tmp] <command> [<argument>...]
 
 For tools/mutants.sh: a broken xin can loop forever, and killing the test that started it
 doesn't end it, as it is in a process group of its own. Here every process started below the
 command stays our descendant (we are the "subreaper" of those whose parent died), so all of
 them can be found. SIGTERM and SIGINT go to the command first, and what is left of it gets
 GRACE seconds. Exits as the command did (128 + n for signal n).
+
+--tmp: the command gets a TMPDIR of its own, in ours, that is removed after it. Tests can't
+remove theirs: the objects of a store are read-only.
 """
 
 import ctypes
 import os
 import signal
 import sys
+import tempfile
 import time
 
 PR_SET_CHILD_SUBREAPER = 36
@@ -60,7 +64,20 @@ def kill_all():
     print(f"reap.py: still running: {descendants()}", file=sys.stderr)
 
 
-def main():
+def remove(tree):
+    """Remove a directory with read-only ones in it."""
+    os.chmod(tree, 0o700)
+    with os.scandir(tree) as entries:
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                remove(e.path)
+            else:
+                os.unlink(e.path)
+    os.rmdir(tree)
+
+
+def run(command):
+    """Run it, kill what is left of it, and give its exit status."""
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         sys.exit(f"reap.py: prctl: {os.strerror(ctypes.get_errno())}")
@@ -75,9 +92,9 @@ def main():
             for s in (signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT):
                 signal.signal(s, signal.SIG_DFL)
             signal.pthread_sigmask(signal.SIG_SETMASK, before)
-            os.execvp(sys.argv[1], sys.argv[1:])
+            os.execvp(command[0], command)
         except OSError as e:
-            print(f"reap.py: {sys.argv[1]}: {e.strerror}", file=sys.stderr)
+            print(f"reap.py: {command[0]}: {e.strerror}", file=sys.stderr)
         os._exit(127)
 
     status = None
@@ -104,10 +121,28 @@ def main():
     kill_all()
     if status is None:
         status = -signal.SIGKILL
-    sys.exit(status if status >= 0 else 128 - status)
+    return status if status >= 0 else 128 - status
+
+
+def main():
+    command = sys.argv[1:]
+    own_tmp = command[:1] == ["--tmp"]
+    if own_tmp:
+        command = command[1:]
+    if not command:
+        sys.exit(__doc__)
+    if not own_tmp:
+        sys.exit(run(command))
+    # Short: there are Unix sockets in it, whose paths can't be long.
+    tmp = tempfile.mkdtemp(prefix="t")
+    os.environ["TMPDIR"] = tmp
+    status = run(command)
+    try:
+        remove(tmp)
+    except OSError as e:
+        print(f"reap.py: {e}", file=sys.stderr)
+    sys.exit(status)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
     main()

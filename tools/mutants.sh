@@ -6,7 +6,8 @@
 #
 # Mutants are broken versions of code that deletes, moves and chmods files, so they run where
 # they can write only to a scratch directory (their /tmp), the results, /proc, cgroups and caches.
-# Some never end: tools/reap.py kills what a test, and in the end the whole run, leaves running.
+# Some never end: tools/reap.py kills what a test, and in the end the whole run, leaves running,
+# and removes each test's temporary files.
 set -euo pipefail
 tools=$(cd "$(dirname "$0")" && pwd)
 cd "$tools/../xin"
@@ -24,7 +25,7 @@ cleanup() {
   if pkill -P $$; then
     while pgrep -P $$ >/dev/null; do sleep 0.2; done
   fi
-  chmod -R u+w "$scratch" || true # stores are read-only
+  find "$scratch" -type d ! -perm -u+w -exec chmod u+w {} + || true # stores are read-only
   rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -43,7 +44,7 @@ status=0
   --bind "$HOME/.cache/nix" "$HOME/.cache/nix" --bind "$HOME/.cache/xin" "$HOME/.cache/xin" \
   --die-with-parent \
   env TMPDIR=/tmp CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true \
-  "$runner=$tools/reap.py" \
+  "$runner=$tools/reap.py --tmp" \
   CARGO_BUILD_JOBS=8 NEXTEST_PROFILE=mutants CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS-4}" \
   cargo mutants --jobserver false --output "$results" "$@" || status=$?
 
