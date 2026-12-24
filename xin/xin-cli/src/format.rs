@@ -229,21 +229,7 @@ pub(crate) fn plural(n: usize, one: &str, more: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { more })
 }
 
-/// A size: `512 B`, `1.5 KiB`, `3.2 GiB`.
-pub(crate) fn human(bytes: u64) -> String {
-    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u + 1 < units.len() {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", units[u])
-    }
-}
+pub(crate) use xin_store::human;
 
 /// A transfer: its size and speed, `881.2 MiB at 3.6 MiB/s`.
 pub(crate) fn rate(bytes: u64, took: Duration) -> String {
@@ -253,9 +239,12 @@ pub(crate) fn rate(bytes: u64, took: Duration) -> String {
 
 /// How long something took: `0.4s`, `12.3s`, `4m05s`, `2h03m`.
 pub(crate) fn duration(d: Duration) -> String {
-    let s = d.as_secs();
+    // As it is shown: 59.96 s would be `60.0s`.
+    if d.as_secs_f64() < 59.95 {
+        return format!("{:.1}s", d.as_secs_f64());
+    }
+    let s = d.as_secs().max(60);
     match s {
-        0..60 => format!("{:.1}s", d.as_secs_f64()),
         60..3600 => format!("{}m{:02}s", s / 60, s % 60),
         _ => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
     }

@@ -24,6 +24,7 @@ pub mod shared;
 pub mod source_check;
 pub mod store;
 pub mod tree;
+mod units;
 pub mod walk;
 
 /// `p` with `.` and `..` taken out, without asking the filesystem: what a path given as
@@ -78,3 +79,4 @@ pub use store::{
     ClaimOutcome, Committed, InitOptions, Partial, Producer, Realisation, Stage, Store, StoreError,
 };
 pub use tree::{Node, TreeError, hash_path};
+pub use units::human;

@@ -72,15 +72,6 @@ pub struct RefChanged {
 /// At most this many files are listed in [`RefChanged::details`].
 const MAX_LISTED: usize = 10;
 
-fn bytes(n: u64) -> String {
-    match n {
-        n if n < 1024 => format!("{n} B"),
-        n if n < 1 << 20 => format!("{:.1} KiB", n as f64 / 1024.0),
-        n if n < 1 << 30 => format!("{:.1} MiB", n as f64 / (1u64 << 20) as f64),
-        n => format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64),
-    }
-}
-
 fn mtime(f: &FileStat) -> String {
     f.mtime_ms().map_or_else(|| "?".to_owned(), utc)
 }
@@ -192,8 +183,8 @@ impl RefChanged {
             let line = match (o, n) {
                 (Some(o), Some(n)) => {
                     let size = match (o.size(), n.size()) {
-                        (a, b) if a == b => format!("{}, same size", bytes(b)),
-                        (a, b) => format!("{} → {}", bytes(a), bytes(b)),
+                        (a, b) if a == b => format!("{}, same size", crate::human(b)),
+                        (a, b) => format!("{} → {}", crate::human(a), crate::human(b)),
                     };
                     format!("{size}, modified {} → {} UTC", mtime(o), mtime(n))
                 }
@@ -203,13 +194,17 @@ impl RefChanged {
         }
         for r in &self.added {
             let line = self.new.get(r).map_or_else(String::new, |n| {
-                format!("{}, modified {} UTC", bytes(n.size()), mtime(n))
+                format!("{}, modified {} UTC", crate::human(n.size()), mtime(n))
             });
             lines.push(format!("  added    {}  {line}", name(r)));
         }
         for r in &self.removed {
             let line = self.old.get(r).map_or_else(String::new, |o| {
-                format!("(was {}, modified {} UTC)", bytes(o.size()), mtime(o))
+                format!(
+                    "(was {}, modified {} UTC)",
+                    crate::human(o.size()),
+                    mtime(o)
+                )
             });
             lines.push(format!("  removed  {}  {line}", name(r)));
         }
