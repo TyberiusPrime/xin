@@ -2276,3 +2276,36 @@ fn protect_fails_again_until_the_root_is_written() {
     let r = shared.gc(&GcOptions::default()).unwrap();
     assert!(r.deleted.is_empty(), "{:?}", r.deleted);
 }
+
+/// D-51: a partial download is one process's at a time, also for one that waited while the last
+/// one finished, and removed the lock file.
+#[test]
+fn a_partial_waited_for_is_locked() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let oh = Oh::new(Digest::of(b"x"));
+    let first = s.partial(&oh).unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let (s, oh) = (&s, &oh);
+        let waits = |tx: mpsc::Sender<Partial>| {
+            scope.spawn(move || {
+                let _ = tx.send(s.partial(oh).unwrap());
+            });
+        };
+        waits(tx.clone());
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the second waits for the first"
+        );
+        first.finish();
+        let second = rx.recv().unwrap();
+        waits(tx.clone());
+        let third = rx.recv_timeout(Duration::from_millis(300));
+        assert!(third.is_err(), "two have the same partial at once");
+        drop(second);
+        rx.recv().unwrap();
+    });
+}
