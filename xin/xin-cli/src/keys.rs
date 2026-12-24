@@ -86,12 +86,7 @@ fn read_keys(status: &Status) {
         if n <= 0 {
             return;
         }
-        let keys = &b[..n as usize];
-        // An escape sequence (arrow keys and such) is one key we don't have.
-        if keys.first() == Some(&0x1b) {
-            continue;
-        }
-        for &k in keys {
+        for k in pressed(&b[..n as usize]) {
             let report = match k {
                 b'\n' | b'\r' => status.running_report(),
                 b'f' => status.failed_report(),
@@ -115,6 +110,30 @@ fn read_keys(status: &Status) {
             let _ = out.flush();
         }
     }
+}
+
+/// The keys in what the terminal sent, without escape sequences (arrow keys and such: keys we
+/// don't have). A sequence is taken to end with what was read.
+fn pressed(mut sent: &[u8]) -> Vec<u8> {
+    let mut keys = Vec::new();
+    while let [first, rest @ ..] = sent {
+        sent = match (first, rest) {
+            // CSI: parameters, then a final byte from `@` to `~`.
+            (0x1b, [b'[', rest @ ..]) => {
+                let end = rest.iter().position(|b| (0x40..=0x7e).contains(b));
+                end.map_or(&[], |i| &rest[i + 1..])
+            }
+            // SS3 and one byte; Alt and a key.
+            (0x1b, [b'O', _, rest @ ..] | [_, rest @ ..]) => rest,
+            _ => {
+                if *first != 0x1b {
+                    keys.push(*first);
+                }
+                rest
+            }
+        };
+    }
+    keys
 }
 
 /// `x` (D-122): nothing new starts, or (again, D-169) work goes on; what it says.
@@ -205,6 +224,29 @@ extern "C" fn on_continue(_: libc::c_int) {
             && let Some(t) = OURS.get()
         {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_sequences_are_no_keys() {
+        for (sent, keys) in [
+            ("fx", "fx"),
+            ("\x1b[A", ""),
+            ("a\x1b[1;5Cb", "ab"),
+            ("\x1bOPq", "q"),
+            ("\x1bfz", "z"),
+            // Escape itself, and sequences cut short.
+            ("\x1b", ""),
+            ("x\x1b[", "x"),
+            ("x\x1b[15", "x"),
+            ("x\x1bO", "x"),
+        ] {
+            assert_eq!(pressed(sent.as_bytes()), keys.as_bytes(), "{sent:?}");
         }
     }
 }
