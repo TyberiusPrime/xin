@@ -168,14 +168,16 @@ impl Transfers {
                 continue;
             }
             // The hit's closure, within the answer.
-            let mut todo: Vec<Oh> = hit.outputs.values().copied().collect();
-            while let Some(oh) = todo.pop() {
-                let Some(info) = answer.objects.get(&oh) else {
-                    continue;
-                };
-                self.producer.entry(oh).or_insert(*ih);
-                self.announced(oh, remote);
-                todo.extend(info.refs.iter().copied());
+            let closure = xin_store::walk::reach(hit.outputs.values().copied(), |oh| {
+                let info = answer.objects.get(oh);
+                Ok::<_, std::convert::Infallible>(info.map_or(vec![], |i| i.refs.clone()))
+            })
+            .unwrap_or_else(|e| match e {});
+            for oh in closure {
+                if answer.objects.contains_key(&oh) {
+                    self.producer.entry(oh).or_insert(*ih);
+                    self.announced(oh, remote);
+                }
             }
         }
         for (oh, info) in &answer.objects {
