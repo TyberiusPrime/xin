@@ -372,4 +372,20 @@ mod tests {
         assert_eq!(duration(Duration::from_secs(7_380)), "2h03m");
         assert_eq!(clock(Duration::from_secs(3_725)), "1:02:05");
     }
+
+    /// What is shown never reaches the next unit: no `60.0s`, no `1024.0 KiB`.
+    #[test]
+    fn rounding_carries_into_the_next_unit() {
+        let d = |ms| duration(Duration::from_millis(ms));
+        assert_eq!((d(59_900), d(59_949)), ("59.9s".into(), "59.9s".into()));
+        assert_eq!((d(59_960), d(60_000)), ("1m00s".into(), "1m00s".into()));
+        assert_eq!(
+            (human(1023), human(1024)),
+            ("1023 B".into(), "1.0 KiB".into())
+        );
+        assert_eq!(human((1 << 20) - 1), "1.0 MiB");
+        assert_eq!(human((1 << 20) - 103), "1023.9 KiB");
+        assert_eq!(human((1 << 30) - 1), "1.0 GiB");
+        assert_eq!(human(2048 << 40), "2048.0 TiB");
+    }
 }
