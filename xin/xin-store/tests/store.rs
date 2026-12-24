@@ -2532,3 +2532,144 @@ fn store_prune(before_ms: i64) -> PruneOptions {
         ..Default::default()
     }
 }
+
+/// Refs, histories and records that can't be read are errors: taken for missing, a GC or
+/// prune would remove what they name.
+#[test]
+fn what_cannot_be_read_is_not_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let new = |name: &str| {
+        let s = Store::init(&tmp.path().join(name), InitOptions::default()).unwrap();
+        let snap = s
+            .put_snapshot(&Value::object([("v", Value::Int(1))]))
+            .unwrap();
+        (s, snap)
+    };
+    let failed = |r: Result<(), Report<StoreError>>, file: &str| {
+        let e = r.expect_err(file).to_string();
+        assert!(e.contains(file), "{file}: {e}");
+    };
+
+    // Not there: nothing.
+    let (s, snap) = new("empty");
+    for dir in ["refs/bookmarks", "refs/history", "refs/worktrees"] {
+        let dir = s.root().join(dir);
+        if dir.exists() {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
+    assert_eq!(s.head().unwrap(), None);
+    assert!(s.history().unwrap().is_empty());
+    assert!(s.prune_markers().unwrap().is_empty());
+    assert!(s.worktrees().unwrap().is_empty());
+    assert!(s.bookmarks().unwrap().is_empty());
+    assert_eq!(s.bookmark("a").unwrap(), None);
+    assert_eq!(s.bookmark_time_ms("a").unwrap(), None);
+    assert!(!s.delete_bookmark("a").unwrap());
+    assert!(s.check_sessions().unwrap().is_empty());
+    assert_eq!(s.snapshot_result(&snap).unwrap(), None);
+    assert_eq!(s.snapshot_journal_entries(&snap).unwrap(), None);
+
+    // A file where a directory belongs.
+    let (s, _) = new("files");
+    for dir in [
+        "refs/bookmarks",
+        "refs/history",
+        "refs/worktrees",
+        "refs/checks",
+    ] {
+        let dir = s.root().join(dir);
+        if dir.exists() {
+            fs::remove_dir(&dir).unwrap();
+        }
+        fs::write(&dir, "").unwrap();
+    }
+    failed(s.history().map(drop), "refs/history");
+    failed(s.prune_markers().map(drop), "refs/history");
+    failed(s.worktrees().map(drop), "refs/worktrees");
+    failed(s.bookmarks().map(drop), "refs/bookmarks");
+    failed(s.bookmark("a").map(drop), "refs/bookmarks/a");
+    failed(s.bookmark_time_ms("a").map(drop), "refs/bookmarks/a");
+    failed(s.delete_bookmark("a").map(drop), "refs/bookmarks/a");
+    failed(s.check_sessions().map(drop), "refs/checks");
+
+    // A directory where a file belongs.
+    let (s, snap) = new("dirs");
+    let record = s.root().join("s").join(snap.digest.sharded_path());
+    fs::create_dir(record.with_extension("result.json")).unwrap();
+    failed(s.snapshot_result(&snap).map(drop), ".result.json");
+    fs::remove_dir(record.with_extension("result.json")).unwrap();
+    fs::create_dir(record.with_extension("journal")).unwrap();
+    failed(s.snapshot_journal_entries(&snap).map(drop), ".journal");
+    let result = Value::object([("jobs", Value::object::<&str>([]))]);
+    failed(s.put_snapshot_result(&snap, &result), ".journal");
+    fs::create_dir(s.root().join("refs/HEAD")).unwrap();
+    failed(s.head().map(drop), "refs/HEAD");
+}
+
+#[test]
+fn bookmarks_have_a_time_and_plain_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let snap = s
+        .put_snapshot(&Value::object([("v", Value::Int(1))]))
+        .unwrap();
+    s.set_bookmark("a.b_c+d-1", &snap).unwrap();
+    let file = fs::File::options()
+        .write(true)
+        .open(s.root().join("refs/bookmarks/a.b_c+d-1"))
+        .unwrap();
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_796_396_803_250);
+    file.file().set_modified(t).unwrap();
+    assert_eq!(
+        s.bookmark_time_ms("a.b_c+d-1").unwrap(),
+        Some(1_796_396_803_250)
+    );
+    for bad in ["", ".hidden", "a b", "a/b", "ä"] {
+        let e = s.set_bookmark(bad, &snap).unwrap_err().to_string();
+        assert!(e.starts_with("invalid bookmark name"), "{bad}: {e}");
+    }
+}
+
+/// D-93: the sessions in the order they were started, whatever else is in the directory.
+#[test]
+fn check_sessions_are_read_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let rec = |n: i64| Value::object([("n", Value::Int(n))]);
+    s.write_check_session(20, "late", &rec(2)).unwrap();
+    s.write_check_session(3, "early-one", &rec(0)).unwrap();
+    s.write_check_session(3, "early-one", &rec(1)).unwrap();
+    let dir = s.root().join("refs/checks");
+    fs::write(dir.join(".000000000000004-x.json"), "{").unwrap();
+    fs::write(dir.join("000000000000004-x.json.orig"), "{").unwrap();
+    assert_eq!(
+        s.check_sessions().unwrap(),
+        [
+            ("early-one".to_owned(), rec(1)),
+            ("late".to_owned(), rec(2))
+        ]
+    );
+}
+
+/// D-68: a clone that was moved says so when it is built again.
+#[test]
+fn a_moved_clone_records_where_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Store::init(&tmp.path().join("p/.xin/store"), InitOptions::default()).unwrap();
+    let id = s.new_worktree(Path::new("/old")).unwrap();
+    let clone = tmp.path().join("c/.xin");
+    fs::create_dir_all(&clone).unwrap();
+    symlink("../../p/.xin/store", clone.join("store")).unwrap();
+    fs::write(clone.join("worktree"), &id).unwrap();
+    Store::open(&clone.join("store"), None)
+        .unwrap()
+        .refresh_worktree_root(Path::new("/new"))
+        .unwrap();
+    let root = Some("/new".into());
+    let clones = vec![Worktree { id, root }];
+    assert_eq!(s.worktrees().unwrap(), clones);
+    // The project itself is no clone.
+    s.refresh_worktree_root(Path::new("/p")).unwrap();
+    assert_eq!(s.worktrees().unwrap(), clones);
+}
