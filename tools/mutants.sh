@@ -6,6 +6,7 @@
 #
 # Mutants are broken versions of code that deletes, moves and chmods files, so they run where
 # they can write only to a scratch directory (their /tmp), the results, /proc, cgroups and caches.
+# Some never end: tools/reap.py kills what a test, and in the end the whole run, leaves running.
 set -euo pipefail
 tools=$(cd "$(dirname "$0")" && pwd)
 cd "$tools/../xin"
@@ -18,18 +19,31 @@ cargo fetch --locked --quiet
 results=$PWD/target/mutants
 mkdir -p "$results" "$HOME/.cache/nix" "$HOME/.cache/xin"
 scratch=$(mktemp -d "$PWD/target/mutants-tmp.XXXXXX")
-trap 'chmod -R u+w "$scratch" || true; rm -rf "$scratch"' EXIT # stores are read-only
+cleanup() {
+  # Killed ourselves: the run ends first, or it would write to what is removed here.
+  if pkill -P $$; then
+    while pgrep -P $$ >/dev/null; do sleep 0.2; done
+  fi
+  chmod -R u+w "$scratch" || true # stores are read-only
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+
+# Each test runs below reap.py (its variable has the target in its name).
+host=$(rustc -vV | sed -n 's/^host: //p')
+runner=CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$host")_RUNNER
 
 # CARGO_TARGET_DIR: relative, so that each copy of the workspace has its own.
 # --jobserver false: its pipe is inherited down to the jobs that tests run, and one of them
 # checks that it has no unexpected file descriptors.
 status=0
-bwrap --ro-bind / / --dev-bind /dev /dev --bind /proc /proc \
+"$tools/reap.py" bwrap --ro-bind / / --dev-bind /dev /dev --bind /proc /proc \
   --bind /sys/fs/cgroup /sys/fs/cgroup \
   --bind "$scratch" /tmp --bind "$results" "$results" \
   --bind "$HOME/.cache/nix" "$HOME/.cache/nix" --bind "$HOME/.cache/xin" "$HOME/.cache/xin" \
   --die-with-parent \
   env TMPDIR=/tmp CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true \
+  "$runner=$tools/reap.py" \
   CARGO_BUILD_JOBS=8 NEXTEST_PROFILE=mutants CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS-4}" \
   cargo mutants --jobserver false --output "$results" "$@" || status=$?
 
