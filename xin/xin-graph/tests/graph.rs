@@ -1371,13 +1371,11 @@ fn independent_jobs_run_in_parallel() {
         );
         (t.elapsed(), e)
     };
-    // One CPU each: the three overlap, on different CPUs.
-    let (took, e) = run(&sleepers("1", "1", "a"));
-    assert!(
-        took < std::time::Duration::from_millis(2500),
-        "took {took:?}"
-    );
+    // One CPU each: the three overlap, on different CPUs. By their records: how long it takes in
+    // all depends on what else runs on the machine.
+    let (_, e) = run(&sleepers("1", "1", "a"));
     let mut cpus = vec![];
+    let (mut last_start, mut first_end) = (i64::MIN, i64::MAX);
     for j in ["s1", "s2", "s3"] {
         let Status::Built { ih, .. } = status(&e, j) else {
             panic!()
@@ -1393,7 +1391,13 @@ fn independent_jobs_run_in_parallel() {
             panic!()
         };
         cpus.push(req["cpus"].clone());
+        let (Value::Int(start), Value::Int(wall)) = (&r["start_ms"], &r["wall_ms"]) else {
+            panic!()
+        };
+        last_start = last_start.max(*start);
+        first_end = first_end.min(start + wall);
     }
+    assert!(last_start < first_end, "{last_start} {first_end}");
     cpus.sort_by_key(|c| format!("{c:?}"));
     cpus.dedup();
     assert_eq!(cpus.len(), 3, "disjoint CPUs: {cpus:?}");
