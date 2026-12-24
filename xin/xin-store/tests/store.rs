@@ -2447,3 +2447,40 @@ fn project_roots_go_stale_after_the_days_given() {
     assert_eq!(stale(2), ["2", "3"]);
     assert_eq!(stale(30), [""; 0]);
 }
+
+/// Shared stores (D-42): a GC by a user whose umask or rights hide its lock from us is a
+/// running GC, not a dead one whose lock may be taken.
+#[test]
+fn a_gc_lock_that_cannot_be_read_is_held() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let lock = s.root().join(xin_store::gc::GC_LOCK);
+    fs::write(&lock, "{}").unwrap();
+    fs::set_permissions(&lock, Permissions::from_mode(0o000)).unwrap();
+    let e = s.gc(&GcOptions::default()).unwrap_err().to_string();
+    assert!(
+        e.starts_with("another garbage collection is running ("),
+        "{e}"
+    );
+    assert!(lock.exists());
+}
+
+/// Shared stores (D-42): the other users can read our lock, whatever our umask, so they see
+/// when we died.
+#[test]
+fn a_gc_lock_has_the_stores_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let world = InitOptions {
+        read: ReadPolicy::World,
+        ..Default::default()
+    };
+    for (dir, opts) in [("group", InitOptions::default()), ("world", world)] {
+        let s = Store::init(&tmp.path().join(dir), opts).unwrap();
+        let _lock = s.lock_exclusive().unwrap();
+        assert_eq!(
+            mode(&s.root().join(xin_store::gc::GC_LOCK)),
+            s.header().read.file_mode(),
+            "{dir}"
+        );
+    }
+}
