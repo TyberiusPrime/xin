@@ -2673,3 +2673,128 @@ fn a_moved_clone_records_where_it_is() {
     s.refresh_worktree_root(Path::new("/p")).unwrap();
     assert_eq!(s.worktrees().unwrap(), clones);
 }
+
+/// A store whose HEAD has a job that reads `input` and a `nix` job with `tool`: an import
+/// that is copied, as is the `lib` it refers to, and has `source` archived with it.
+struct NixSnapshot {
+    s: Store,
+    ih: Ih,
+    /// The path and its copy.
+    tool: (NixPath, Oh),
+    lib: (NixPath, Oh),
+    source: (NixPath, Oh),
+    input: Oh,
+}
+
+fn nix_path(name: &str) -> NixPath {
+    NixPath::new(&format!(
+        "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-{name}"
+    ))
+    .unwrap()
+}
+
+/// Import a path as a copy, with a Nix root as well.
+fn import_copied(s: &Store, name: &str, refs: Vec<NixPath>) -> (NixPath, Oh) {
+    let path = nix_path(name);
+    let copy = s
+        .commit(&stage_dir(s, name), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    s.put_nix_import(&NixImport {
+        path: path.clone(),
+        nar_hash: "sha256-x".into(),
+        nar_size: 1,
+        refs,
+        sigs: vec![],
+        mode: ImportMode::Copied(copy),
+    })
+    .unwrap();
+    let link = s.nix_root_link(&path).unwrap();
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    symlink(path.as_path(), link).unwrap();
+    (path, copy)
+}
+
+fn nix_snapshot(dir: &Path) -> NixSnapshot {
+    let s = new_store(dir);
+    let lib = import_copied(&s, "lib", vec![]);
+    let source = import_copied(&s, "source", vec![]);
+    let tool = import_copied(&s, "tool", vec![lib.0.clone()]);
+    s.put_nix_archive(&NixArchive {
+        path: tool.0.clone(),
+        drv: None,
+        sources: Default::default(),
+        paths: vec![source.0.clone()],
+        at_ms: 0,
+        log: None,
+    })
+    .unwrap();
+    let input = s
+        .commit(&stage_dir(&s, "input"), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    let ih = s
+        .put_recipe(&Value::object([
+            ("v", Value::Int(1)),
+            ("inputs", Value::object([("in", Value::id(input))])),
+        ]))
+        .unwrap();
+    let snap = s
+        .put_snapshot(&Value::object([("v", Value::Int(1))]))
+        .unwrap();
+    let jobs = Value::object([
+        ("a", Value::object([("ih", Value::id(ih))])),
+        (
+            "tool",
+            Value::object([("nix_path", Value::str(tool.0.as_str()))]),
+        ),
+    ]);
+    s.put_snapshot_result(&snap, &Value::object([("jobs", jobs)]))
+        .unwrap();
+    s.advance_head(&snap).unwrap();
+    NixSnapshot {
+        s,
+        ih,
+        tool,
+        lib,
+        source,
+        input,
+    }
+}
+
+/// D-14, D-106: a snapshot's Nix paths, what they refer to and what was archived for them
+/// stay, with their roots; so does the root of a path that depends on one of them.
+#[test]
+fn gc_keeps_the_nix_paths_of_snapshots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let NixSnapshot {
+        s,
+        tool,
+        lib,
+        source,
+        input,
+        ..
+    } = nix_snapshot(tmp.path());
+    let user = import_copied(&s, "user", vec![lib.0.clone()]);
+    let unused = import_copied(&s, "unused", vec![]);
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.nix_released, [unused.0.basename()]);
+    let roots: Vec<_> = s
+        .nix_root_links()
+        .unwrap()
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(
+        roots,
+        [&lib.0, &source.0, &tool.0, &user.0].map(NixPath::clone)
+    );
+    let mut deleted: Vec<Oh> = r.deleted.iter().map(|(oh, _)| *oh).collect();
+    deleted.sort();
+    let mut expected = vec![unused.1, user.1];
+    expected.sort();
+    assert_eq!(deleted, expected);
+    for oh in [tool.1, lib.1, source.1, input] {
+        assert!(s.has_object(&oh));
+    }
+}
