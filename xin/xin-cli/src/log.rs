@@ -1033,23 +1033,37 @@ pub(crate) fn log_tail(store: &Store, record: &str, which: &str, n: usize) -> Op
     };
 
     let text = String::from_utf8_lossy(tail);
-    // A progress bar's line is what its last carriage return left.
-    let mut lines: Vec<&str> = text
-        .lines()
-        .map(|l| l.rsplit('\r').next().unwrap_or(l))
-        .collect();
-    // A partial first line of the window, and blank lines at the end, aren't worth showing.
-    if total > WINDOW && !lines.is_empty() {
-        lines.remove(0);
-    }
+    let mut lines: Vec<&str> = text.lines().collect();
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }
+    // The first line of the window is cut: not worth showing, unless it is all there is.
+    let cut = total > WINDOW && lines.len() == 1;
+    if total > WINDOW && lines.len() > 1 {
+        lines.remove(0);
+    }
     let lines = lines[lines.len().saturating_sub(n)..]
         .iter()
-        .map(|l| match l.char_indices().nth(WIDTH) {
-            Some((i, _)) => format!("{}…", &l[..i]),
-            None => (*l).to_owned(),
+        .map(|l| {
+            // A progress bar's line is what its last carriage return left: one at the end
+            // only moves the cursor.
+            let l = l.trim_end_matches('\r');
+            let (whole, l) = match l.rsplit_once('\r') {
+                Some((_, l)) => (true, l),
+                None => (!cut, l),
+            };
+            let len = l.chars().count();
+            if len <= WIDTH {
+                l.to_owned()
+            } else if whole {
+                l.chars().take(WIDTH).chain(['…']).collect()
+            } else {
+                // Its start is gone: its end.
+                ['…']
+                    .into_iter()
+                    .chain(l.chars().skip(len - WIDTH))
+                    .collect()
+            }
         })
         .collect();
     Some(Tail {
