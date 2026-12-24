@@ -10,7 +10,7 @@ mod nix;
 mod prune;
 mod pruned_clone;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -431,8 +431,14 @@ fn attach(cx: &Ctx) -> Res<()> {
     let stores: Vec<&Store> = std::iter::once(&store)
         .chain(attached.iter().map(|(_, s)| s))
         .collect();
+    repair_result_links(&project.root, &store, &stores)
+}
+
+/// Point the result links of the project at `root`, whose store is `store`, at their targets in
+/// `stores` again, and say which can't be.
+fn repair_result_links(root: &Path, store: &Store, stores: &[&Store]) -> Res<()> {
     let references: Vec<_> = store.references().pass()?.into_values().collect();
-    let r = xin_graph::results::repair_views(&project.root, &stores, &references).pass()?;
+    let r = xin_graph::results::repair_views(root, stores, &references).pass()?;
     if r.fixed > 0 {
         println!("repaired {} result link(s)", r.fixed);
     }
@@ -442,7 +448,7 @@ fn attach(cx: &Ctx) -> Res<()> {
             r.left.len()
         );
         for l in &r.left {
-            let shown = l.strip_prefix(&project.root).unwrap_or(l);
+            let shown = l.strip_prefix(root).unwrap_or(l);
             println!("  {}", shown.display());
         }
     }

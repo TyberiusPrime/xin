@@ -142,15 +142,22 @@ pub(crate) fn mv(cx: &Ctx, paths: &[PathBuf]) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `xin store attach` in the project at `root`, after its store moved.
+/// `xin store attach` in the project at `root`, after its store moved. Without a graph (`xin.json`
+/// is generated, and ignored by git) its other stores aren't known, but they didn't move: only
+/// its result links are to repair.
 fn repair_project(root: &Path, todo: &mut Vec<String>) {
     let cx = Ctx::new(Some(root.join(".xin/store")));
-    if !root.join("xin.json").exists() {
-        return;
-    }
-    if let Err(e) = super::attach(&cx) {
+    let (repaired, again) = if root.join("xin.json").exists() {
+        (super::attach(&cx), "")
+    } else {
+        let links = cx
+            .open()
+            .and_then(|s| super::repair_result_links(root, &s, &[&s]));
+        (links, "`xin build`, then ")
+    };
+    if let Err(e) = repaired {
         todo.push(format!(
-            "{}: `xin store attach` there failed ({e}): run it again once that is fixed",
+            "{}: repairing its links failed ({e}): once that is fixed, run {again}`xin store attach` there",
             root.display()
         ));
     }
