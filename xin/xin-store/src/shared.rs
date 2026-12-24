@@ -396,29 +396,42 @@ impl Store {
         let Some(dir) = self.lease().map(|x| x.tmp()).ok() else {
             return Ok(());
         };
+        let roots: BTreeSet<String> = roots.collect();
         let mut done = self.protected.lock().expect("not poisoned");
         let mut lines = Vec::new();
-        for r in roots {
-            if done.insert(r.clone()) {
-                lines.extend_from_slice(r.as_bytes());
-                lines.push(b'\n');
+        for r in roots.iter().filter(|r| !done.contains_key(*r)) {
+            lines.extend_from_slice(r.as_bytes());
+            lines.push(b'\n');
+        }
+        if !lines.is_empty() {
+            // Only we write this file.
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o640)
+                .open(dir.join(TEMP_ROOTS))
+                .pass()?;
+            let before = f.metadata().pass()?.len();
+            if let Err(e) = f.write_all(&lines).and_then(|()| f.sync_data()) {
+                // No torn line for the next attempt to append to.
+                let _ = f.set_len(before);
+                return Err(passed(e));
+            }
+            for r in &roots {
+                done.entry(r.clone()).or_insert(false);
             }
         }
-        if lines.is_empty() {
+        // Written, but perhaps after a running GC read it: safe once no GC runs. Another
+        // thread may have written it and still wait, so we wait for its roots too.
+        if roots.iter().all(|r| done[r]) {
             return Ok(());
         }
-        // Only we write this file, so appending is safe on NFS too.
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o640)
-            .open(dir.join(TEMP_ROOTS))
-            .pass()?;
-        f.write_all(&lines).pass()?;
-        f.sync_data().pass()?;
-        drop(f);
         drop(done);
         crate::gc::wait_for_gc(self.root());
+        let mut done = self.protected.lock().expect("not poisoned");
+        for r in roots {
+            done.insert(r, true);
+        }
         Ok(())
     }
 

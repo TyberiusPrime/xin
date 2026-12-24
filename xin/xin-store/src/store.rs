@@ -328,8 +328,9 @@ pub struct Store {
     lease: Option<Lease>,
     /// The working directory we were opened from, if it's a clone (D-68): its id.
     pub(crate) worktree: Option<String>,
-    /// Temp roots already written to our lease (shared stores, D-42).
-    pub(crate) protected: std::sync::Mutex<BTreeSet<String>>,
+    /// Temp roots written to our lease (shared stores, D-42), and whether they are sure to
+    /// hold: no GC that may have missed them runs any more.
+    pub(crate) protected: std::sync::Mutex<BTreeMap<String, bool>>,
 }
 
 /// The file in a `failed/` directory that holds its full IH (D-79).
