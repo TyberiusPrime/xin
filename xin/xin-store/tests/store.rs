@@ -2798,3 +2798,47 @@ fn gc_keeps_the_nix_paths_of_snapshots() {
         assert!(s.has_object(&oh));
     }
 }
+
+/// A record that can't be read says nothing of what it keeps, so a GC stops at it: the
+/// objects it names may be nowhere else.
+#[test]
+fn gc_stops_at_a_record_it_cannot_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let NixSnapshot {
+        s,
+        ih,
+        tool,
+        lib,
+        source,
+        input,
+    } = nix_snapshot(tmp.path());
+    // Its source changed since: only an ingest record says that this may be the only copy.
+    let data = tmp.path().join("raw.txt");
+    fs::write(&data, "raw data").unwrap();
+    let (ingested, _) = s.ingest(&data).unwrap();
+    fs::write(&data, "edited").unwrap();
+    let ingest_record = fs::read_dir(s.root().join("p").join(ingested.digest.sharded_path()))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    for file in [
+        s.nix_record_path(&tool.0),
+        s.nix_archive_path(&tool.0),
+        s.recipe_path(&ih),
+        ingest_record,
+    ] {
+        let good = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, &good[..good.len() / 2]).unwrap();
+        let e = s.gc(&GcOptions::default()).unwrap_err().to_string();
+        assert!(e.contains(file.to_str().unwrap()), "{e}");
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, good).unwrap();
+    }
+    assert!(s.gc(&GcOptions::default()).unwrap().deleted.is_empty());
+    for oh in [tool.1, lib.1, source.1, input, ingested] {
+        assert!(s.has_object(&oh));
+    }
+}
