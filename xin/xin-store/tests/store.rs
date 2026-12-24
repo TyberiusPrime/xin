@@ -3203,3 +3203,21 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
     );
     assert!(!tmp.path().join("c4").exists());
 }
+
+/// D-79: a directory in `failed/` that doesn't say whose it is (its `ih` file is lost) is
+/// nobody's: the IH gets another.
+#[test]
+fn a_failed_dir_without_its_ih_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let ih = Ih::parse(&format!("ih_a7a8fc3012{}", "0".repeat(54))).unwrap();
+    let lost = s.root().join("failed/a7a8fc30/1-x");
+    fs::create_dir_all(&lost).unwrap();
+    let stage = s.stage().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // In a thread: it went on forever.
+    std::thread::spawn(move || tx.send(s.keep_failed(stage, &ih, "2-y", "out")));
+    let kept = rx.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(kept.expect("it ends").unwrap(), "failed/a7a8fc301/2-y");
+    assert!(lost.exists());
+}
