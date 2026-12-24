@@ -368,6 +368,10 @@ impl Store {
 
     pub(crate) fn take_gc_lock(&self) -> Result<GcLock> {
         let path = self.root().join(GC_LOCK);
+        // One at a time: between our check and our removal another process could replace the
+        // stale lock with its own. Locked on the store's directory, which is always there.
+        let dir = fs::File::open(self.root()).pass()?;
+        crate::store::flock(&dir, self.root(), libc::LOCK_EX).pass()?;
         if gc_lock_held(&path).is_none() {
             // Stale: left by a dead GC on this host.
             let _ = fs::remove_file(&path);
@@ -386,8 +390,11 @@ impl Store {
             }
             Err(e) => return Err(passed(e)),
         };
+        // Ours from here: if it can't be written (a full disk), it is removed again. An
+        // unreadable lock would count as held for good.
+        let lock = GcLock(path);
         io::Write::write_all(&mut f, &crate::store::lease_info().pretty()).pass()?;
-        Ok(GcLock(path))
+        Ok(lock)
     }
 }
 
