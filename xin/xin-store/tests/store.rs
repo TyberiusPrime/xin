@@ -3021,7 +3021,7 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
         .unwrap()
         .oh;
     let other = s
-        .put_recipe(&Value::object([("v", Value::Int(2))]))
+        .put_recipe(&Value::object([("kind", Value::str("build"))]))
         .unwrap();
     let outputs: BTreeMap<String, Oh> = [("out".to_owned(), made)].into();
     s.claim(&other, &outputs, None).unwrap();
@@ -3055,6 +3055,14 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
                 ("state", Value::str("resolved")),
             ]),
         ),
+        (
+            "b",
+            Value::object([
+                ("ih", Value::id(other)),
+                ("state", Value::str("built")),
+                ("outputs", Value::object([("out", Value::id(made))])),
+            ]),
+        ),
         ("bad", Value::object([("state", Value::str("failed"))])),
     ]);
     s.put_snapshot_result(&snap, &Value::object([("jobs", jobs)]))
@@ -3081,7 +3089,7 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
     let p = clone("c1", &["a", "tool"], &s, &[]).unwrap();
     let c = Store::open(&tmp.path().join("c1"), None).unwrap();
     assert_eq!(c.history().unwrap()[0].time_ms, 77);
-    assert_eq!((p.jobs, p.jobs_before), (2, 3));
+    assert_eq!((p.jobs, p.jobs_before), (2, 4));
     assert_eq!((p.nix, p.nix_copied, p.nix_roots), (3, 3, 0));
     assert_eq!((p.objects, p.exec_records), (5, 1));
     let size = |oh: &Oh| match s.manifest(oh).unwrap()["size"] {
@@ -3097,6 +3105,24 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
     assert_eq!(c.read_log_bytes(&log).unwrap(), b"hello");
     assert_eq!(c.exec_records(&ih).unwrap().len(), 1);
     assert_eq!(c.producers(&made).unwrap(), [Producer::Job(ih)]);
+
+    // Left out: what it was, but not the object.
+    let p = s
+        .pruned_clone(
+            &tmp.path().join("described"),
+            &snap,
+            &["b".to_owned()],
+            &["b".to_owned()].into(),
+            &[],
+            false,
+            &["build"].into(),
+        )
+        .unwrap();
+    let c = Store::open(&tmp.path().join("described"), None).unwrap();
+    assert_eq!((p.objects, p.left_out), (0, 1));
+    assert_eq!((p.bytes, p.left_out_bytes), (0, size(&made)));
+    assert!(!c.has_object(&made));
+    assert_eq!(c.manifest(&made).unwrap(), s.manifest(&made).unwrap());
 
     // In a history: when that says.
     advance(&s, &snap);
@@ -3120,6 +3146,13 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
         s.claim(&ih, &outputs, Some(exec)).unwrap();
         assert_eq!(clone(dest, &["a"], &s, &[]).unwrap().exec_records, 0);
     }
+
+    // Not what can't be read.
+    let alt = s.root().join(format!("r/{}.alt", ih.digest.sharded_path()));
+    fs::write(&alt, "").unwrap();
+    let e = clone("alt", &["a"], &s, &[]).unwrap_err().to_string();
+    assert!(e.contains(alt.to_str().unwrap()), "{e}");
+    fs::remove_file(&alt).unwrap();
 
     // What this store lacks comes from the others; what none has is an error.
     let empty = Store::init(&tmp.path().join("empty"), InitOptions::default()).unwrap();

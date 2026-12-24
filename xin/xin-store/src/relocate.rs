@@ -302,3 +302,68 @@ fn check_copy(from: &Path, to: &Path) -> Result<()> {
         first.display()
     )))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tree with all a store holds.
+    fn tree(dir: &Path) -> PathBuf {
+        let t = dir.join("tree");
+        fs::create_dir_all(t.join("sub")).unwrap();
+        fs::write(t.join("a"), "12345").unwrap();
+        fs::write(t.join("sub/b"), "123").unwrap();
+        fs::hard_link(t.join("a"), t.join("sub/linked")).unwrap();
+        fs_err::os::unix::fs::symlink("../a", t.join("sub/link")).unwrap();
+        fs::write(t.join(GC_LOCK), "ours").unwrap();
+        fs::write(t.join("sub").join(GC_LOCK), "a file like others").unwrap();
+        t
+    }
+
+    #[test]
+    fn a_copy_is_counted_and_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tree(tmp.path());
+        let to = tmp.path().join("copy");
+        assert_eq!(copy_store(&from, &to, &|| false).unwrap(), (3, 5 + 3 + 18));
+        check_copy(&from, &to).unwrap();
+        assert!(!to.join(GC_LOCK).exists() && to.join("sub").join(GC_LOCK).exists());
+
+        let differs = |at: &str| {
+            let e = check_copy(&from, &to).unwrap_err().to_string();
+            assert!(e.contains(&format!("({at})")), "{at}: {e}");
+        };
+        fs::write(to.join("more"), "").unwrap();
+        differs("more");
+        fs::remove_file(to.join("more")).unwrap();
+        // The same bytes, no longer the same file.
+        fs::remove_file(to.join("sub/linked")).unwrap();
+        fs::copy(to.join("a"), to.join("sub/linked")).unwrap();
+        differs("sub/linked");
+        fs::remove_file(to.join("sub/b")).unwrap();
+        differs("sub/b");
+    }
+
+    #[test]
+    fn another_users_files_are_not_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tree(tmp.path());
+        let to = tmp.path().join("copy");
+        let somebody = unsafe { libc::getuid() } + 1;
+        let (mut linked, mut n) = (HashMap::new(), (0, 0));
+        let e = copy_dir(&from, &to, true, somebody, &mut linked, &mut n, &|| false).unwrap_err();
+        assert!(e.to_string().contains("belongs to another user"), "{e}");
+        assert!(!to.exists());
+    }
+
+    /// Only a move to another filesystem copies: any other error is one.
+    #[test]
+    fn a_failed_rename_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let to = tmp.path().join("x".repeat(300));
+        let e = s.relocate(&to, &|| false).unwrap_err().to_string();
+        assert!(e.contains("rename"), "{e}");
+        assert!(Store::open(&tmp.path().join("s"), None).is_ok());
+    }
+}
