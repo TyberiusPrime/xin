@@ -778,3 +778,45 @@ fn an_empty_log_says_so() {
         "{err}"
     );
 }
+
+/// A progress bar redraws one line with carriage returns: the block shows what it left, however
+/// long the whole line is.
+#[test]
+fn a_failed_job_shows_what_a_progress_bar_left() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let zeros = "head -c 100000 /dev/zero | busybox tr '\\\\0'";
+    let bar = format!("{zeros} '\\\\r' >&2; busybox printf 'at 73%%' >&2; exit 1");
+    let one = format!("{zeros} x >&2; busybox printf 'the end' >&2; exit 1");
+    project(
+        dir,
+        &[
+            ("bar", "r1", &bar),
+            ("one", "r1", &one),
+            (
+                "returns",
+                "r1",
+                "busybox printf '10%%\\\\r50%%\\\\r' >&2; exit 1",
+            ),
+        ],
+    );
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let block = |job: &str| {
+        let b = &out[out.find(&format!("FAILED    {job} (ih_")).expect(&out)..];
+        b[..b.find("script").expect(&out)].to_owned()
+    };
+    // More than the end of a log that is looked at, and all of it one line.
+    assert!(block("bar").contains("│ at 73%\n"), "{}", block("bar"));
+    // Cut at its start, as its end is what says what went wrong.
+    let b = block("one");
+    assert!(b.contains("│ …x") && b.contains("xthe end\n"), "{b}");
+    assert!(b.len() < 1000, "{b}");
+    // The cursor is back at the start of the line, which still shows.
+    let b = block("returns");
+    assert!(b.contains("│ 50%\n"), "{b}");
+}
