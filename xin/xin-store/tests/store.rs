@@ -3221,3 +3221,30 @@ fn a_failed_dir_without_its_ih_is_left_alone() {
     assert_eq!(kept.expect("it ends").unwrap(), "failed/a7a8fc301/2-y");
     assert!(lost.exists());
 }
+
+/// D-152: a line of a project's journal that was cut short (a full disk, a crash) doesn't
+/// take the next one with it: that object is glued, so it must stay.
+#[test]
+fn a_torn_journal_line_ends_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("p/.xin/store"), InitOptions::default()).unwrap();
+    let object = |marker: &str| {
+        shared
+            .commit(&stage_dir(&shared, marker), &ScanSpec::default())
+            .unwrap()
+            .oh
+    };
+    let (a, b) = (object("a"), object("b"));
+    assert!(project.glue_closure(&shared, &[a]).unwrap());
+    let journal = shared
+        .root()
+        .join(format!("roots/{}.add", project.root_id()));
+    let mut data = fs::read(&journal).unwrap();
+    data.extend_from_slice(b"oh_0123");
+    fs::write(&journal, data).unwrap();
+    assert!(project.glue_closure(&shared, &[b]).unwrap());
+    let roots = shared.project_roots().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].objects, [a, b].into());
+}
