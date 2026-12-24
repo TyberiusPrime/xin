@@ -1,0 +1,225 @@
+//! The keys of `xin watch` on a terminal: what each says and does, and that the terminal gets
+//! its settings back.
+//!
+//! Needs the sandbox, as `snapshot.rs` does: set `XIN_SKIP_SANDBOX_TESTS=1` where that's not
+//! available.
+
+mod common;
+
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use common::{XIN, project};
+use fs_err as fs;
+
+/// `xin` in the foreground of a terminal of its own.
+struct Terminal {
+    child: Child,
+    ours: std::fs::File,
+    /// Kept open: the settings are its, and reading `ours` fails once nobody has it.
+    theirs: OwnedFd,
+    output: mpsc::Receiver<Vec<u8>>,
+    seen: String,
+    /// How much of `seen` an earlier `until` consumed.
+    at: usize,
+}
+
+impl Terminal {
+    fn start(dir: &std::path::Path, args: &[&str]) -> Terminal {
+        let (mut a, mut b) = (0, 0);
+        let size = libc::winsize {
+            ws_row: 40,
+            ws_col: 200,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: openpty(3) writes the two descriptors, which are ours from then on.
+        let (ours, theirs) = unsafe {
+            let r = libc::openpty(
+                &mut a,
+                &mut b,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &size,
+            );
+            assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+            libc::fcntl(a, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(b, libc::F_SETFD, libc::FD_CLOEXEC);
+            (std::fs::File::from_raw_fd(a), OwnedFd::from_raw_fd(b))
+        };
+        let mut cmd = Command::new(XIN);
+        cmd.args(args)
+            .current_dir(dir)
+            .env("TERM", "xterm")
+            .stdin(theirs.try_clone().unwrap())
+            .stdout(theirs.try_clone().unwrap())
+            .stderr(theirs.try_clone().unwrap());
+        // SAFETY: only async-signal-safe calls: a session of its own, with the terminal.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().unwrap();
+        let (tx, output) = mpsc::channel();
+        let mut from = ours.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 4096];
+            while let Ok(n @ 1..) = from.read(&mut b) {
+                if tx.send(b[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Terminal {
+            child,
+            ours,
+            theirs,
+            output,
+            seen: String::new(),
+            at: 0,
+        }
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.ours.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Wait for `what`, after what the last call found.
+    fn until(&mut self, what: &str) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(i) = self.seen[self.at..].find(what) {
+                self.at += i + what.len();
+                return;
+            }
+            match self
+                .output
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(b) => self.seen.push_str(&String::from_utf8_lossy(&b)),
+                Err(_) => panic!("no {what:?} after:\n{}", self.seen),
+            }
+        }
+    }
+
+    /// Whether the terminal echoes and hands over whole lines, as a shell expects.
+    fn cooked(&self) -> bool {
+        // SAFETY: termios is plain data, filled in by tcgetattr(3).
+        let t = unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(self.theirs.as_raw_fd(), &mut t), 0);
+            t
+        };
+        let both = libc::ICANON | libc::ECHO;
+        t.c_lflag & both == both
+    }
+
+    fn exit_code(&mut self) -> Option<i32> {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                return s.code();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("it doesn't end:\n{}", self.seen);
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn keys_while_watching() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("bad", "r1", "exit 3"), ("good", "r2", "echo > f")]);
+    let mut t = Terminal::start(dir, &["watch"]);
+    t.until("q: finish, then exit");
+    assert!(!t.cooked());
+    t.until("watching for changes");
+
+    t.press("\n");
+    t.until("nothing is running: ");
+    t.until("1 failed");
+    t.press("f");
+    t.until("failed: 1 job(s)");
+    t.until("bad: exit code 3");
+    t.until("logs: \"xin job log ");
+    t.press("?");
+    t.until("--- keys");
+    t.until("keep watching)");
+    // An arrow key is none of ours, and says nothing.
+    t.press("\x1b[A");
+    std::thread::sleep(Duration::from_millis(300));
+    t.press("z");
+    t.until("--- key 'z': nothing");
+    assert!(!t.seen.contains("key '['"), "{}", t.seen);
+
+    // Between versions `x` and `q` have nothing to finish: x is about the next one.
+    t.press("x");
+    t.until("--- x: finishing the jobs running now");
+    t.press("x");
+    t.until("--- x off: ");
+
+    // A version whose job runs until it is let go.
+    let slow = "while [ ! -e $in_r/go ] && [ $((n+=1)) -lt 40 ]; do sleep 0.25; done; echo > f";
+    project(dir, &[("slow", "r1", slow), ("after", "r2", "echo > f")]);
+    t.until("changed");
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        t.press("\n");
+        t.until("--- ");
+        std::thread::sleep(Duration::from_millis(200));
+        t.press("?");
+        t.until("--- keys");
+        if t.seen[..t.at].contains("▸ slow") {
+            break;
+        }
+        assert!(Instant::now() < end, "{}", t.seen);
+    }
+    t.press("x");
+    t.until("then waiting for the next change (x again: carry on)");
+    t.press("q");
+    t.until("--- q: finishing the jobs running now, then exiting");
+    t.press("x");
+    t.until("--- x off: starting new jobs again");
+    t.press("q");
+    t.until("--- q off: watching for changes after this version");
+    t.press("q");
+    t.until("--- q: finishing this version, then exiting");
+    assert_eq!(t.exit_code(), Some(0), "{}", t.seen);
+    assert!(t.cooked(), "the terminal is as it was");
+    assert!(fs::read(dir.join("results/slow/f")).is_ok());
+}
+
+/// Killed by a signal, xin gives the terminal back too.
+#[test]
+fn an_interrupt_gives_the_terminal_back() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    project(tmp.path(), &[("good", "r2", "echo > f")]);
+    let mut t = Terminal::start(tmp.path(), &["watch"]);
+    t.until("watching for changes");
+    assert!(!t.cooked());
+    t.press("\x03");
+    t.exit_code();
+    assert!(t.cooked());
+}

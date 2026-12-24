@@ -555,6 +555,8 @@ fn trash_and_owner_sweep() {
     let shard = s.object_path(&c.oh).parent().unwrap().to_owned();
     let dry = s.sweep_all_trash(true);
     assert_eq!((dry.removed, dry.left.len()), (1, 0));
+    // `doomed too`, the script and the link's target.
+    assert_eq!(dry.bytes, 10 + 10 + 11);
     assert_eq!(
         fs::read_dir(&shard).unwrap().count(),
         1,
@@ -562,7 +564,7 @@ fn trash_and_owner_sweep() {
     );
     let r = s.sweep_all_trash(false);
     assert_eq!((r.removed, r.left.len()), (1, 0));
-    assert!(r.bytes > 0);
+    assert_eq!(r.bytes, dry.bytes);
     assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
     assert_eq!(s.sweep_all_trash(false).removed, 0);
 }
@@ -1919,9 +1921,22 @@ fn clones_have_their_own_history() {
             .iter()
             .any(|(_, k, why)| *k == b && why.contains(&Keep::Head))
     );
+    // `a` is in both histories, and is listed once.
+    let mut kept: Vec<_> = r.kept.iter().map(|(_, k, _)| *k).collect();
+    kept.sort();
+    let mut both = vec![a, b];
+    both.sort();
+    assert_eq!(kept, both);
 
     // A bad id is refused, not ignored.
-    fs::write(clone.join(".xin/worktree"), "../x\n").unwrap();
+    let file = clone.join(".xin/worktree");
+    for bad in ["../x", "0123456789abcde", "0123456789abcdeg"] {
+        fs::write(&file, bad).unwrap();
+        assert!(Store::open(&clone.join(".xin/store"), None).is_err());
+    }
+    // Nor one that can't be read: the store would take the clone for the project.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
     assert!(Store::open(&clone.join(".xin/store"), None).is_err());
 }
 
@@ -2308,4 +2323,127 @@ fn a_partial_waited_for_is_locked() {
         drop(second);
         rx.recv().unwrap();
     });
+}
+
+/// D-51: what a download still runs for stays; the rest goes.
+#[test]
+fn partials_in_use_are_not_cleared() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let [used, left] =
+        ["used", "left"].map(|x| s.partial(&Oh::new(Digest::of(x.as_bytes()))).unwrap());
+    for p in [&used, &left] {
+        fs::write(p.payload(), "half").unwrap();
+    }
+    let gone = left.payload().to_owned();
+    drop(left);
+    assert_eq!(s.clear_partials().unwrap(), 1);
+    assert!(!gone.exists());
+    assert_eq!(fs::read(used.payload()).unwrap(), b"half");
+    let kept = used.payload().to_owned();
+    drop(used);
+    assert_eq!(s.clear_partials().unwrap(), 1);
+    assert!(!kept.exists());
+}
+
+/// D-62: what changed in referenced data, with the sizes before and after.
+#[test]
+fn a_changed_reference_says_how_sizes_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let data = tmp.path().join("data");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("same"), "abc").unwrap();
+    fs::write(data.join("grown"), "abc").unwrap();
+    let (oh, _) = s.reference(&data, None, None).unwrap().unwrap();
+    fs::write(data.join("same"), "xyz").unwrap();
+    fs::write(data.join("grown"), "x".repeat(2048)).unwrap();
+    let details = s
+        .reference(&data, None, Some(&oh))
+        .unwrap()
+        .unwrap_err()
+        .details();
+    let line = |name: &str| details.iter().find(|l| l.contains(name)).unwrap();
+    assert!(
+        line("same").contains("3 B, same size, modified "),
+        "{details:?}"
+    );
+    assert!(
+        line("grown").contains("3 B → 2.0 KiB, modified "),
+        "{details:?}"
+    );
+}
+
+/// D-41: a GC that finds another one running leaves it, and its lock, alone.
+#[test]
+fn a_second_gc_is_refused_while_one_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let c = s
+        .commit(&stage_dir(&s, "unused"), &ScanSpec::default())
+        .unwrap();
+    let lock = s.root().join(xin_store::gc::GC_LOCK);
+    // Of a host we can't ask.
+    fs::write(&lock, "{}").unwrap();
+    let e = s.gc(&GcOptions::default()).unwrap_err().to_string();
+    assert!(
+        e.starts_with("another garbage collection is running (") && e.contains("gc.lock"),
+        "{e}"
+    );
+    assert_eq!(fs::read(&lock).unwrap(), b"{}");
+    assert!(s.has_object(&c.oh));
+    fs::remove_file(&lock).unwrap();
+
+    let dry = s
+        .gc(&GcOptions {
+            dry_run: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(s.has_object(&c.oh));
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert!(!lock.exists());
+    assert_eq!(r.deleted.len(), 1);
+    assert!(r.freed_bytes() > 1);
+    assert_eq!(
+        (r.freed_bytes(), &r.deleted),
+        (r.deleted[0].1, &dry.deleted)
+    );
+}
+
+/// D-42: a project root is stale once it wasn't refreshed for `stale_days`.
+#[test]
+fn project_roots_go_stale_after_the_days_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let root = |n: u8, days: i64| ProjectRoot {
+        project: format!("{n}{n}{n}{n}{n}{n}{n}{n}-1111-4111-8111-111111111111"),
+        path: b"/p".to_vec(),
+        host: "elsewhere".into(),
+        uid: 1,
+        updated: (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * days)).as_second(),
+        objects: Default::default(),
+    };
+    for (n, days) in [(1, 0), (2, 3), (3, 6)] {
+        shared.set_project_root(&root(n, days)).unwrap();
+    }
+    let stale = |stale_days| {
+        let r = shared
+            .gc(&GcOptions {
+                stale_days,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut stale: Vec<_> = r
+            .project_roots
+            .iter()
+            .filter(|r| r.stale)
+            .map(|r| r.root.project[..1].to_owned())
+            .collect();
+        stale.sort();
+        stale
+    };
+    assert_eq!(stale(5), ["3"]);
+    assert_eq!(stale(2), ["2", "3"]);
+    assert_eq!(stale(30), [""; 0]);
 }

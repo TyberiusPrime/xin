@@ -60,3 +60,86 @@ fn a_store_moves_and_a_project_store_leaves_a_link() {
     assert!(!away.exists());
     assert!(xin(&p, &["snapshot", "list"]).status.success());
 }
+
+/// D-168: moving a shared store repairs the projects of ours that use it, and says what is left
+/// to do in each; `xin store roots`, `list` and `unroot` see it all along.
+#[test]
+fn a_shared_store_moves_and_its_projects_follow() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(tmp.path()).unwrap();
+    let (lab, moved, p) = (t.join("lab"), t.join("disk/lab"), t.join("p"));
+    let (lab_s, moved_s) = (lab.to_str().unwrap(), moved.to_str().unwrap());
+    fs::create_dir(t.join("disk")).unwrap();
+    fs::create_dir(&p).unwrap();
+    let ok = |dir: &std::path::Path, args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    ok(&t, &["store", "init", "--shared", lab_s]);
+    assert!(ok(&t, &["store", "roots", "--store", lab_s]).contains("no project roots"));
+    common::project(&p, &[("x", "r1", "cat $in_r > f")]);
+    let placed = |at: &str| {
+        let json = fs::read_to_string(p.join("xin.json")).unwrap();
+        let json = json.replacen(
+            r#"{"xin": 1, "#,
+            &format!(r#"{{"xin": 1, "stores": [{{"name": "lab", "path": "{at}"}}], "#),
+            1,
+        );
+        json.replacen(
+            r#""script": "cat $in_r > f"}"#,
+            r#""script": "cat $in_r > f"}, "meta": {"store": "lab"}"#,
+            1,
+        )
+    };
+    let graph = placed(lab_s);
+    fs::write(p.join("xin.json"), &graph).unwrap();
+    ok(&p, &["build"]);
+    let result = p.join("results/x/f");
+    assert!(
+        fs::canonicalize(&result).unwrap().starts_with(&lab),
+        "placed in lab"
+    );
+    assert!(ok(&p, &["store", "list"]).contains(&format!("{lab_s}  (shared)")));
+    let roots = ok(&t, &["store", "roots", "--store", lab_s]);
+    assert!(
+        roots.contains(p.to_str().unwrap()) && !roots.contains("STALE"),
+        "{roots}"
+    );
+
+    let out = ok(&t, &["store", "mv", lab_s, moved_s]);
+    assert!(
+        out.contains("moved store ") && out.contains("still to do:"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{}: pointed ", p.display()))
+            && out.contains("1 result link(s) at its new place"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("in its xin.project.store(…) to {moved_s}")),
+        "{out}"
+    );
+    // The result reads again before the graph is changed, from the new place.
+    assert_eq!(fs::read(&result).unwrap(), b"one");
+    assert!(fs::canonicalize(&result).unwrap().starts_with(&moved));
+    assert!(ok(&p, &["store", "list"]).contains("(unavailable: "));
+    fs::write(p.join("xin.json"), graph.replace(lab_s, moved_s)).unwrap();
+    assert!(ok(&p, &["build"]).contains("cached    x"));
+
+    let unroot = |id: &str| xin(&t, &["store", "unroot", "--store", moved_s, id]);
+    let o = unroot("nobody");
+    assert!(
+        !o.status.success() && text(&o).contains("no project root matches"),
+        "{}",
+        text(&o)
+    );
+    let id = roots.split_whitespace().next().unwrap();
+    let o = unroot(&id[..8]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(ok(&t, &["store", "roots", "--store", moved_s]).contains("no project roots"));
+}

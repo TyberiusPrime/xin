@@ -983,3 +983,109 @@ fn a_store_link_to_nothing_says_how_to_repair_it() {
     }
     assert!(!tmp.path().join("gone").exists());
 }
+
+/// Naming a snapshot, looking at it by its name, prefix or place in the history, comparing two,
+/// and laying one out: each finds the same snapshot, and says what is wrong otherwise.
+#[test]
+fn snapshots_are_named_shown_linked_and_compared() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ok = |args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    let fails = |args: &[&str], why: &str| {
+        let o = xin(dir, args);
+        assert!(
+            !o.status.success() && text(&o).contains(why),
+            "{args:?}: {}",
+            text(&o)
+        );
+    };
+    project(
+        dir,
+        &[("j", "r1", "cat $in_r > f"), ("gone", "r1", "echo > f")],
+    );
+    ok(&["build"]);
+    let first = fs::read_to_string(dir.join("xin.json")).unwrap();
+    ok(&["snapshot", "bookmark", "v1"]);
+    project(
+        dir,
+        &[("j", "r2", "cat $in_r > f"), ("new", "r1", "echo new > f")],
+    );
+    ok(&["build"]);
+
+    // The names, and what they lead to.
+    let list = ok(&["snapshot", "bookmark"]);
+    let row: Vec<&str> = list.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(row[0], "v1", "{list}");
+    let id = row[3];
+    assert_eq!(id.len(), 8, "{list}");
+    let show = ok(&["snapshot", "show", "v1"]);
+    assert_eq!(show, ok(&["snapshot", "show", id]));
+    assert_eq!(show, ok(&["snapshot", "show", "HEAD~1"]));
+    assert!(show.contains("[bookmark v1]"), "{show}");
+    assert_eq!(ok(&["snapshot", "show", "--graph", "v1"]), first);
+    fails(
+        &["snapshot", "show", "HEAD~7"],
+        "HEAD~7: the history has only 2 entries",
+    );
+    fails(
+        &["snapshot", "show", "--source", "x.py"],
+        "no sources recorded",
+    );
+
+    // A name is moved only when told to.
+    ok(&["snapshot", "bookmark", "v1", "HEAD~1"]);
+    fails(
+        &["snapshot", "bookmark", "v1"],
+        "bookmark v1 already exists",
+    );
+    assert_eq!(show, ok(&["snapshot", "show", "v1"]));
+
+    let diff = ok(&["snapshot", "diff", "v1"]);
+    let line = |mark: &str, id: &str| {
+        diff.lines()
+            .any(|l| l.starts_with(mark) && l.split_whitespace().nth(1) == Some(id))
+    };
+    assert!(
+        line("~", "j") && line("+", "new") && line("-", "gone") && !line("~", "base"),
+        "{diff}"
+    );
+
+    // The old results, beside the new ones; the view goes with its name.
+    ok(&["snapshot", "link", "v1"]);
+    let view = dir.join("results@v1");
+    assert_eq!(fs::read(view.join("j/f")).unwrap(), b"one");
+    assert_eq!(fs::read(dir.join("results/j/f")).unwrap(), b"two");
+    let jobs = dir.join("per-job");
+    ok(&["snapshot", "link", "v1", jobs.to_str().unwrap(), "--jobs"]);
+    assert_eq!(fs::read(jobs.join("j/out/f")).unwrap(), b"one");
+    let out = ok(&["snapshot", "bookmark", "-d", "v1"]);
+    assert!(
+        out.contains("deleted bookmark v1") && out.contains("removed its view"),
+        "{out}"
+    );
+    assert!(!view.exists());
+    fails(&["snapshot", "bookmark", "-d", "v1"], "no bookmark \"v1\"");
+
+    // One job through both.
+    let history = ok(&["job", "history", "j"]);
+    assert_eq!(history.matches("built").count(), 2, "{history}");
+    let list = ok(&["snapshot", "list", "-n", "1"]);
+    assert!(
+        list.contains("1 older snapshot(s) not shown: `xin snapshot list -n 2`"),
+        "{list}"
+    );
+    // Not in the latest snapshot: the error says how to find where it was.
+    let o = xin(dir, &["job", "show", "gone", "--snap", "HEAD"]);
+    let out = text(&o);
+    assert!(
+        !o.status.success() && out.contains("gone is not a job of snapshot"),
+        "{out}"
+    );
+}

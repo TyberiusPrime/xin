@@ -820,3 +820,27 @@ fn a_failed_job_shows_what_a_progress_bar_left() {
     let b = block("returns");
     assert!(b.contains("│ 50%\n"), "{b}");
 }
+
+/// Of a log with long lines the block may have fewer than its ten: whole ones, not the one
+/// that the end it looks at starts in.
+#[test]
+fn a_failed_job_shows_whole_lines_of_a_long_log() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let line = "head -c 20000 /dev/zero | busybox tr '\\\\0' x";
+    let script = format!("for i in $(seq 1 6); do echo -n line $i; {line}; echo; done >&2; exit 1");
+    project(dir, &[("j", "r1", &script)]);
+    let out = text(&xin(dir, &["build"]));
+    assert!(out.contains("stderr: last 3 of 6 lines; all: "), "{out}");
+    let shown: Vec<&str> = out.lines().filter(|l| l.contains("│ ")).collect();
+    assert_eq!(shown.len(), 3, "{out}");
+    for (l, n) in shown.iter().zip(4..) {
+        assert!(
+            l.contains(&format!("│ line {n}xxx")) && l.ends_with("x…"),
+            "{l}"
+        );
+    }
+}
