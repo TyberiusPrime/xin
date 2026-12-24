@@ -951,7 +951,12 @@ impl Store {
             if let Some((name, _)) = existing.iter().find(|(_, i)| i == ih) {
                 return Ok(name.clone());
             }
-            let mut others: BTreeSet<String> = existing.into_iter().map(|(n, _)| n).collect();
+            // Also those that don't say whose they are: a name must be free to be taken.
+            let mut others: BTreeSet<String> = fs::read_dir(&base)
+                .pass()?
+                .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+                .collect::<io::Result<_>>()
+                .pass()?;
             if let Ok(shard) = fs::read_dir(self.root.join("d").join(&hex[..2])) {
                 for e in shard.flatten() {
                     let n = e.file_name().to_string_lossy().into_owned();
@@ -977,7 +982,7 @@ impl Store {
                     if matches!(
                         e.kind(),
                         io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
-                    ) =>
+                    ) && len < hex.len() =>
                 {
                     continue;
                 }
