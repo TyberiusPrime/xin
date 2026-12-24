@@ -692,6 +692,140 @@ mod tests {
     }
 
     #[test]
+    fn utc_days_sort_by_date() {
+        // 2026-12-31 23:59:59.999, then 2027-01-01.
+        let new_year = 1_798_761_600_000;
+        assert_eq!(utc_day(new_year - 1), 2_026_365);
+        assert_eq!(utc_day(new_year), 2_027_001);
+        assert_eq!(utc_day(new_year + DAY - 1), 2_027_001);
+    }
+
+    /// Snapshots of one history, each made at its time from (graph, lock, job, targets).
+    fn history(s: &Store, entries: &[(i64, u8, u8, Value, &str)]) -> Vec<Snap> {
+        let object = |n: &u8| Value::id(Oh::new(Digest::of(&[*n])));
+        entries
+            .iter()
+            .map(|(time_ms, graph, lock, job, target)| {
+                let snap = s
+                    .put_snapshot(&Value::object([
+                        ("graph", object(graph)),
+                        ("targets", Value::Array(vec![Value::str(*target)])),
+                        ("time_ms", Value::Int(*time_ms)),
+                    ]))
+                    .unwrap();
+                let result = Value::object([
+                    ("config_after", object(lock)),
+                    ("jobs", Value::object([("j", job.clone())])),
+                ]);
+                s.put_snapshot_result(&snap, &result).unwrap();
+                let time_ms = *time_ms;
+                s.adopt_head(&HistoryEntry { time_ms, snap }).unwrap();
+                snap
+            })
+            .collect()
+    }
+
+    /// Which of `snaps` are kept, and why.
+    fn kept(s: &Store, snaps: &[Snap], retention: Retention, now: i64) -> Vec<(usize, Vec<Keep>)> {
+        let policy = Policy {
+            retention,
+            ..Default::default()
+        };
+        let keep = s.window(&policy, now).unwrap().keep;
+        snaps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, snap)| Some((i, keep.get(snap)?.iter().copied().collect())))
+            .collect()
+    }
+
+    /// D-41: a day is active if a build changed the graph, the lock, or what a job came to.
+    #[test]
+    fn a_window_sees_what_a_build_changed() {
+        use Keep::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let job = |state: &str, out: u8, nix: &str| {
+            Value::object([
+                ("state", Value::str(state)),
+                ("nix_path", Value::str(nix)),
+                (
+                    "outputs",
+                    Value::object([("out", Value::id(Oh::new(Digest::of(&[out]))))]),
+                ),
+            ])
+        };
+        let start = 1_796_396_803_000;
+        let day = |n: i64| start + n * DAY;
+        let snaps = history(
+            &s,
+            &[
+                (day(0), 1, 1, job("built", 1, "a"), "x"),
+                // As before: a cache hit, other targets.
+                (day(1), 1, 1, job("cached", 1, "a"), "x"),
+                (day(2), 1, 1, job("cached", 1, "a"), "y"),
+                // Another graph, lock, output, state, Nix path.
+                (day(3), 2, 1, job("cached", 1, "a"), "x"),
+                (day(4), 2, 2, job("cached", 1, "a"), "x"),
+                (day(5), 2, 2, job("built", 2, "a"), "x"),
+                (day(6), 2, 2, job("failed", 2, "a"), "x"),
+                (day(7), 2, 2, job("failed", 2, "b"), "x"),
+                (day(8), 2, 2, job("blocked", 2, "b"), "x"),
+            ],
+        );
+        let days = Retention {
+            days: Some(30),
+            ..Default::default()
+        };
+        let one_change = vec![Earliest, Median];
+        assert_eq!(
+            kept(&s, &snaps, days, day(20)),
+            [
+                (0, one_change.clone()),
+                (3, one_change.clone()),
+                (4, one_change.clone()),
+                (5, one_change.clone()),
+                (6, one_change),
+                (7, vec![LastActiveDay]),
+                (8, vec![Head]),
+            ]
+        );
+    }
+
+    /// D-116: the latest of the history, and of each set of targets in it.
+    #[test]
+    fn a_window_keeps_the_latest() {
+        use Keep::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let entries: Vec<_> = ["y", "x", "x", "y", "x", "x"]
+            .iter()
+            .enumerate()
+            .map(|(i, target)| (i as i64, 1, 1, Value::Null, *target))
+            .collect();
+        let snaps = history(&s, &entries);
+        let kept = |last, last_per_target| {
+            let retention = Retention {
+                days: None,
+                last,
+                last_per_target,
+            };
+            kept(&s, &snaps, retention, DAY)
+        };
+        assert_eq!(kept(0, 0), [(5, vec![Head])]);
+        assert_eq!(kept(2, 0), [(4, vec![Last]), (5, vec![Head, Last])]);
+        assert_eq!(
+            kept(0, 2),
+            [
+                (0, vec![LastOfTarget]),
+                (3, vec![LastOfTarget]),
+                (4, vec![LastOfTarget]),
+                (5, vec![Head, LastOfTarget]),
+            ]
+        );
+    }
+
+    #[test]
     fn roots_are_the_objects_and_nix_paths_named() {
         let oh = Oh::new(Digest::of(b"x"));
         let inside = Oh::new(Digest::of(b"y"));
