@@ -9,6 +9,7 @@
 # Some never end: tools/reap.py kills what a test, and in the end the whole run, leaves running,
 # and removes each test's temporary files.
 set -euo pipefail
+{ # Read to the end before it starts: bash reads on as it goes, also in a file edited meanwhile.
 tools=$(cd "$(dirname "$0")" && pwd)
 cd "$tools/../xin"
 
@@ -30,6 +31,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Of the sources as they are now: cargo mutants copies them again as it goes, and what is edited
+# meanwhile (a test that fails for now) would make every mutant look noticed.
+mkdir "$scratch/src"
+git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
+  if [ -e "$f" ]; then printf '%s\0' "$f"; fi
+done | tar -c --null -T - | tar -x -C "$scratch/src"
+
 # Each test runs below reap.py (its variable has the target in its name).
 host=$(rustc -vV | sed -n 's/^host: //p')
 runner=CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$host")_RUNNER
@@ -46,9 +54,10 @@ status=0
   env TMPDIR=/tmp CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true \
   "$runner=$tools/reap.py --tmp" \
   CARGO_BUILD_JOBS=8 NEXTEST_PROFILE=mutants CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS-4}" \
-  cargo mutants --jobserver false --output "$results" "$@" || status=$?
+  cargo mutants --dir /tmp/src --jobserver false --output "$results" "$@" || status=$?
 
 if [ -f "$results/mutants.out/missed.txt" ]; then
   python3 "$tools/filter_mutants.py" | tee "$results/mutants.out/missed_filtered.txt"
 fi
 exit "$status"
+}
