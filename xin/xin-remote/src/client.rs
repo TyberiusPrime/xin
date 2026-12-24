@@ -324,7 +324,7 @@ impl Remote {
         out
     }
 
-    fn get_json(&self, path: &str) -> Result<Value, String> {
+    fn get_json(&self, path: &str) -> Result<Value, Failure> {
         let url = format!("{}{path}", self.url);
         let mut resp = self
             .agent
@@ -339,13 +339,20 @@ impl Remote {
             .read_to_vec()
             .map_err(|e| format!("{url}: {e}"))?;
         if status != 200 {
-            return Err(format!("{url}: status {status}"));
+            return Err(Failure::of_status(&url, status));
         }
-        Value::decode_lenient(&data).map_err(|e| format!("{url}: unreadable answer: {e}"))
+        Ok(Value::decode_lenient(&data).map_err(|e| format!("{url}: unreadable answer: {e}"))?)
     }
 
-    fn failed(&self, why: String) -> FetchError {
-        self.mark_down(&why);
+    /// Marks the remote down, unless it only doesn't have what we asked for (D-47).
+    fn failed(&self, why: Failure) -> FetchError {
+        let why = match why {
+            Failure::Missing(why) => why,
+            Failure::Down(why) => {
+                self.mark_down(&why);
+                why
+            }
+        };
         FetchError::Remote {
             name: self.name.clone(),
             why,
@@ -512,10 +519,10 @@ impl Remote {
             .get(&url)
             .header("Accept-Encoding", "zstd")
             .call()
-            .map_err(|e| StreamError::Transport(format!("{url}: {e}")))?;
+            .map_err(|e| StreamError::Transport(format!("{url}: {e}").into()))?;
         let status = resp.status().as_u16();
         if status != 200 {
-            return Err(StreamError::Transport(format!("{url}: status {status}")));
+            return Err(StreamError::Transport(Failure::of_status(&url, status)));
         }
         let zstd = resp
             .headers()
@@ -528,7 +535,7 @@ impl Remote {
         let mut r: Box<dyn Read + '_> = match zstd {
             true => Box::new(
                 zstd::stream::read::Decoder::new(raw)
-                    .map_err(|e| StreamError::Transport(format!("{url}: zstd: {e}")))?,
+                    .map_err(|e| StreamError::Transport(format!("{url}: zstd: {e}").into()))?,
             ),
             false => Box::new(raw),
         };
@@ -537,13 +544,12 @@ impl Remote {
             match r.read(&mut buf) {
                 Ok(0) if u.done() => return Ok(()),
                 Ok(0) => {
-                    return Err(StreamError::Transport(format!(
-                        "{url}: ended at {}",
-                        u.offset()
-                    )));
+                    return Err(StreamError::Transport(
+                        format!("{url}: ended at {}", u.offset()).into(),
+                    ));
                 }
                 Ok(n) => u.write(&buf[..n]).map_err(StreamError::Archive)?,
-                Err(e) => return Err(StreamError::Transport(format!("{url}: {e}"))),
+                Err(e) => return Err(StreamError::Transport(format!("{url}: {e}").into())),
             }
         }
     }
@@ -563,7 +569,31 @@ impl<R: Read> Read for Counting<'_, R> {
     }
 }
 
+/// Why a request for an object failed.
+enum Failure {
+    /// The server doesn't have it (any more): a miss.
+    Missing(String),
+    /// Anything else: the server counts as down.
+    Down(String),
+}
+
+impl Failure {
+    fn of_status(url: &str, status: u16) -> Failure {
+        let why = format!("{url}: status {status}");
+        match status {
+            404 => Failure::Missing(why),
+            _ => Failure::Down(why),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Failure {
+        Failure::Down(why)
+    }
+}
+
 enum StreamError {
-    Transport(String),
+    Transport(Failure),
     Archive(Report<ArchiveError>),
 }
