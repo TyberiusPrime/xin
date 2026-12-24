@@ -3002,3 +3002,143 @@ fn a_prune_says_what_it_could_not_read_or_remove() {
     let e = s.prune_history(&store_prune(0)).unwrap_err().to_string();
     assert!(e.contains(logs.to_str().unwrap()), "{e}");
 }
+
+/// D-100: what comes along for a job of a clone, taken from any of the stores given.
+#[test]
+fn a_pruned_clone_takes_what_its_jobs_need() {
+    let tmp = tempfile::tempdir().unwrap();
+    let NixSnapshot {
+        s,
+        ih,
+        tool,
+        lib,
+        source,
+        input,
+    } = nix_snapshot(tmp.path());
+    // The output of `a`, which another job made as well.
+    let made = s
+        .commit(&stage_dir(&s, "made"), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    let other = s
+        .put_recipe(&Value::object([("v", Value::Int(2))]))
+        .unwrap();
+    let outputs: BTreeMap<String, Oh> = [("out".to_owned(), made)].into();
+    s.claim(&other, &outputs, None).unwrap();
+    let log = s.put_log(b"hello").unwrap();
+    let exec = s
+        .put_exec_record(
+            &ih,
+            &Value::object([("logs", Value::object([("stdout", Value::id(log))]))]),
+        )
+        .unwrap();
+    s.claim(&ih, &outputs, Some(&exec)).unwrap();
+    let snap = s
+        .put_snapshot(&Value::object([
+            ("v", Value::Int(1)),
+            ("time_ms", Value::Int(77)),
+        ]))
+        .unwrap();
+    let jobs = Value::object([
+        (
+            "a",
+            Value::object([
+                ("ih", Value::id(ih)),
+                ("state", Value::str("built")),
+                ("outputs", Value::object([("out", Value::id(made))])),
+            ]),
+        ),
+        (
+            "tool",
+            Value::object([
+                ("nix_path", Value::str(tool.0.as_str())),
+                ("state", Value::str("resolved")),
+            ]),
+        ),
+        ("bad", Value::object([("state", Value::str("failed"))])),
+    ]);
+    s.put_snapshot_result(&snap, &Value::object([("jobs", jobs)]))
+        .unwrap();
+    let clone = |name: &str, jobs: &[&str], from: &Store, others: &[&Store]| {
+        from.pruned_clone(
+            &tmp.path().join(name),
+            &snap,
+            &["a".to_owned()],
+            &jobs.iter().map(|j| (*j).to_owned()).collect(),
+            others,
+            false,
+            &Default::default(),
+        )
+    };
+    let e = clone("bad", &["a", "bad", "none"], &s, &[]).unwrap_err();
+    assert!(
+        e.to_string()
+            .ends_with("for 2 job(s) the clone needs: bad (failed), none (not in this build)"),
+        "{e}"
+    );
+
+    // Not in a history (it was pruned from it): the snapshot's own time.
+    let p = clone("c1", &["a", "tool"], &s, &[]).unwrap();
+    let c = Store::open(&tmp.path().join("c1"), None).unwrap();
+    assert_eq!(c.history().unwrap()[0].time_ms, 77);
+    assert_eq!((p.jobs, p.jobs_before), (2, 3));
+    assert_eq!((p.nix, p.nix_copied, p.nix_roots), (3, 3, 0));
+    assert_eq!((p.objects, p.exec_records), (5, 1));
+    let size = |oh: &Oh| match s.manifest(oh).unwrap()["size"] {
+        Value::Int(n) => n as u64,
+        _ => panic!(),
+    };
+    let objects = [made, input, tool.1, lib.1, source.1];
+    assert_eq!(p.bytes, objects.iter().map(size).sum::<u64>());
+    for oh in &objects {
+        assert!(c.has_object(oh));
+    }
+    assert_eq!(c.nix_archive(&tool.0).unwrap().unwrap().paths, [source.0]);
+    assert_eq!(c.read_log_bytes(&log).unwrap(), b"hello");
+    assert_eq!(c.exec_records(&ih).unwrap().len(), 1);
+    assert_eq!(c.producers(&made).unwrap(), [Producer::Job(ih)]);
+
+    // In a history: when that says.
+    advance(&s, &snap);
+    clone("c2", &["a"], &s, &[]).unwrap();
+    let c = Store::open(&tmp.path().join("c2"), None).unwrap();
+    assert_eq!(
+        c.history().unwrap()[0].time_ms,
+        s.history().unwrap().last().unwrap().time_ms
+    );
+
+    // The record of the run is gone, or what is named isn't one: the clone does without.
+    fs::remove_file(s.root().join(&exec)).unwrap();
+    fs::write(tmp.path().join("private.json"), "{}").unwrap();
+    for (dest, exec) in [
+        ("gone", &*exec),
+        ("outside", "x/../../private.json"),
+        ("header", "xin-store.json"),
+    ] {
+        let claim = format!("r/{}.json", ih.digest.sharded_path());
+        fs::remove_file(s.root().join(claim)).unwrap();
+        s.claim(&ih, &outputs, Some(exec)).unwrap();
+        assert_eq!(clone(dest, &["a"], &s, &[]).unwrap().exec_records, 0);
+    }
+
+    // What this store lacks comes from the others; what none has is an error.
+    let empty = Store::init(&tmp.path().join("empty"), InitOptions::default()).unwrap();
+    for file in ["json", "result.json"] {
+        let rel = Path::new("s")
+            .join(snap.digest.sharded_path())
+            .with_extension(file);
+        fs::create_dir_all(empty.root().join(&rel).parent().unwrap()).unwrap();
+        fs::copy(s.root().join(&rel), empty.root().join(&rel)).unwrap();
+    }
+    assert_eq!(
+        clone("c3", &["a", "tool"], &empty, &[&s]).unwrap().objects,
+        5
+    );
+    fs::remove_file(s.nix_record_path(&lib.0)).unwrap();
+    let e = clone("c4", &["a", "tool"], &empty, &[&s]).unwrap_err();
+    assert!(
+        matches!(e.current_context(), StoreError::NixNotImported(p) if *p == lib.0),
+        "{e}"
+    );
+    assert!(!tmp.path().join("c4").exists());
+}
