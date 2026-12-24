@@ -42,17 +42,19 @@ done | tar -c --null -T - | tar -x -C "$scratch/src"
 host=$(rustc -vV | sed -n 's/^host: //p')
 runner=CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$host")_RUNNER
 
+# The tests' files are in memory (at most 16 GB): each commit to a store syncs its filesystem, and
+# would wait for what the builds write. Many times faster, and no test times out for that.
 # CARGO_TARGET_DIR: relative, so that each copy of the workspace has its own.
 # --jobserver false: its pipe is inherited down to the jobs that tests run, and one of them
 # checks that it has no unexpected file descriptors.
 status=0
 "$tools/reap.py" bwrap --ro-bind / / --dev-bind /dev /dev --bind /proc /proc \
   --bind /sys/fs/cgroup /sys/fs/cgroup \
-  --bind "$scratch" /tmp --bind "$results" "$results" \
+  --bind "$scratch" /tmp --size $((16 << 30)) --tmpfs /tmp/t --bind "$results" "$results" \
   --bind "$HOME/.cache/nix" "$HOME/.cache/nix" --bind "$HOME/.cache/xin" "$HOME/.cache/xin" \
   --die-with-parent \
   env TMPDIR=/tmp CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true \
-  "$runner=$tools/reap.py --tmp" \
+  "$runner=$tools/reap.py --tmp /tmp/t" \
   CARGO_BUILD_JOBS=8 NEXTEST_PROFILE=mutants CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS-4}" \
   cargo mutants --dir /tmp/src --jobserver false --output "$results" "$@" || status=$?
 

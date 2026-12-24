@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -IS
 """Run a command and, once it has ended, kill whatever it left running.
 
-    tools/reap.py [--tmp] <command> [<argument>...]
+    tools/reap.py [--tmp <dir>] <command> [<argument>...]
 
 For tools/mutants.sh: a broken xin can loop forever, and killing the test that started it
 doesn't end it, as it is in a process group of its own. Here every process started below the
@@ -9,7 +9,7 @@ command stays our descendant (we are the "subreaper" of those whose parent died)
 them can be found. SIGTERM and SIGINT go to the command first, and what is left of it gets
 GRACE seconds. Exits as the command did (128 + n for signal n).
 
---tmp: the command gets a TMPDIR of its own, in ours, that is removed after it. Tests can't
+--tmp: the command gets a TMPDIR of its own, in <dir>, that is removed after it. Tests can't
 remove theirs: the objects of a store are read-only.
 """
 
@@ -128,13 +128,13 @@ def main():
     command = sys.argv[1:]
     own_tmp = command[:1] == ["--tmp"]
     if own_tmp:
-        command = command[1:]
+        base, command = "".join(command[1:2]), command[2:]
     if not command:
         sys.exit(__doc__)
     if not own_tmp:
         sys.exit(run(command))
     # Short: there are Unix sockets in it, whose paths can't be long.
-    tmp = tempfile.mkdtemp(prefix="t")
+    tmp = tempfile.mkdtemp(prefix="t", dir=base)
     os.environ["TMPDIR"] = tmp
     status = run(command)
     try:
