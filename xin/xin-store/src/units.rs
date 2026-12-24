@@ -15,3 +15,37 @@ pub fn human(bytes: u64) -> String {
     }
     format!("{v:.1} TiB")
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sizes() {
+        let kib = 1024;
+        let shown = [
+            0,
+            1023,
+            kib,
+            1536,
+            1024 * kib - 52,
+            1024 * kib - 51,
+            5 * kib * kib / 2,
+            3 * kib * kib * kib,
+            2048 * kib * kib * kib,
+        ]
+        .map(super::human);
+        assert_eq!(
+            shown,
+            [
+                "0 B",
+                "1023 B",
+                "1.0 KiB",
+                "1.5 KiB",
+                "1023.9 KiB",
+                "1.0 MiB",
+                "2.5 MiB",
+                "3.0 GiB",
+                "2.0 TiB"
+            ]
+        );
+    }
+}

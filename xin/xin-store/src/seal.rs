@@ -600,6 +600,37 @@ mod tests {
     }
 
     #[test]
+    fn an_excerpt_shows_the_name_of_a_secret() {
+        let secret = |label: &str, bytes: &[u8]| Forbidden {
+            bytes: bytes.to_vec(),
+            label: label.into(),
+            secret: true,
+        };
+        let forbidden = [
+            secret("a", b"hunter2"),
+            secret("b", b"ter2xyz"),
+            secret("none", b""),
+            Forbidden {
+                secret: false,
+                ..secret("path", b"/xin")
+            },
+        ];
+        let all = |w: &str| excerpt(w.as_bytes(), 0, w.len(), &forbidden);
+        assert_eq!(all("no /xin here"), "no /xin here");
+        assert_eq!(all("x hunter2 y"), "x [a] y");
+        assert_eq!(all("hunter2hunter2"), "[a][a]");
+        // One that goes on into the other.
+        assert_eq!(all("-hunter2xyz-"), "-[a][b]-");
+        // Cut by the window: from 2 bytes.
+        assert_eq!(all("r2 and hu"), "[a] and [a]");
+        assert_eq!(all("2 and h"), "2 and h");
+        // Only what is in the part shown.
+        let w = b"hunter2 abc hunter2";
+        assert_eq!(excerpt(w, 7, 12, &forbidden), " abc ");
+        assert_eq!(excerpt(w, 6, 13, &forbidden), "[a] abc [a]");
+    }
+
+    #[test]
     fn excerpts_never_show_a_secret() {
         let spec = ScanSpec {
             forbidden: vec![

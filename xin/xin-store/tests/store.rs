@@ -3248,3 +3248,187 @@ fn a_torn_journal_line_ends_there() {
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].objects, [a, b].into());
 }
+
+/// D-42, D-152: what a GC reads of the projects and processes that use a shared store. It
+/// must stop at what it can't read: those objects would go.
+#[test]
+fn roots_of_a_shared_store_are_read_or_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = shared_store(tmp.path());
+    let roots = s.root().join("roots");
+    let id = "11111111-1111-4111-8111-111111111111";
+    let oh = s
+        .commit(&stage_dir(&s, "a"), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    assert!(!s.remove_project_root(id).unwrap());
+    let root = ProjectRoot {
+        project: id.into(),
+        path: b"/p".to_vec(),
+        host: "h".into(),
+        uid: 1,
+        updated: 5,
+        objects: [oh].into(),
+    };
+    s.set_project_root(&root).unwrap();
+
+    // Not roots: hidden files, directories, other names.
+    fs::write(roots.join(".22222222-1111.json"), "").unwrap();
+    fs::create_dir(roots.join("33333333-1111.json")).unwrap();
+    fs::write(roots.join("notes.json"), "").unwrap();
+    assert_eq!(s.project_roots().unwrap(), slice(&root));
+
+    // Without a root file, the journal alone counts; an empty one says nothing.
+    let journal = roots.join(format!("{id}.add"));
+    let file = roots.join(format!("{id}.json"));
+    fs::remove_file(&file).unwrap();
+    fs::write(&journal, "").unwrap();
+    assert!(s.project_roots().unwrap().is_empty());
+    fs::write(&journal, format!("{oh}\n")).unwrap();
+    let from_journal = s.project_roots().unwrap();
+    assert_eq!(from_journal.len(), 1);
+    assert_eq!(
+        (from_journal[0].uid, &from_journal[0].objects),
+        (-1, &root.objects)
+    );
+    assert!(s.remove_project_root(id).unwrap());
+    assert!(!journal.exists());
+
+    // Who can't make or open the lock file reads without it.
+    s.set_project_root(&root).unwrap();
+    let lock = roots.join(format!("{id}.lock"));
+    fs::set_permissions(&lock, Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(s.project_roots().unwrap(), slice(&root));
+    // Any other error is one.
+    fs::remove_file(&lock).unwrap();
+    symlink("loop", roots.join("loop")).unwrap();
+    symlink("loop", &lock).unwrap();
+    let stops = |file: &Path| {
+        let e = s.project_roots().unwrap_err().to_string();
+        assert!(e.contains(file.to_str().unwrap()), "{e}");
+        assert!(s.gc(&GcOptions::default()).is_err());
+        assert!(s.has_object(&oh));
+    };
+    stops(&lock);
+    fs::remove_file(&lock).unwrap();
+    fs::remove_file(roots.join("loop")).unwrap();
+
+    for file in [&journal, &file] {
+        let _ = fs::remove_file(file);
+        fs::create_dir(file).unwrap();
+        if file == &journal {
+            stops(file);
+            let e = s.remove_project_root(id).unwrap_err().to_string();
+            assert!(e.contains(file.to_str().unwrap()), "{e}");
+        }
+        fs::remove_dir(file).unwrap();
+    }
+
+    // The objects another process uses.
+    let other = Store::open(s.root(), None).unwrap();
+    other.protect([oh]).unwrap();
+    assert!(s.gc(&GcOptions::default()).unwrap().deleted.is_empty());
+    let temp = fs::read_dir(s.root().join("tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("roots"))
+        .find(|p| p.exists())
+        .unwrap();
+    fs::remove_file(&temp).unwrap();
+    fs::create_dir(&temp).unwrap();
+    let e = s.gc(&GcOptions::default()).unwrap_err().to_string();
+    assert!(e.contains(temp.to_str().unwrap()), "{e}");
+}
+
+fn slice<T>(x: &T) -> &[T] {
+    std::slice::from_ref(x)
+}
+
+/// D-152: a journal another user of the project made, which we can't write to, is replaced
+/// by a copy with ours added.
+#[test]
+fn a_journal_we_cannot_write_to_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("p/.xin/store"), InitOptions::default()).unwrap();
+    let object = |marker: &str| {
+        shared
+            .commit(&stage_dir(&shared, marker), &ScanSpec::default())
+            .unwrap()
+            .oh
+    };
+    let (a, b) = (object("a"), object("b"));
+    assert!(project.glue_closure(&shared, &[a]).unwrap());
+    let journal = shared
+        .root()
+        .join(format!("roots/{}.add", project.root_id()));
+    assert_eq!(mode(&journal), 0o640);
+    fs::set_permissions(&journal, Permissions::from_mode(0o440)).unwrap();
+    assert!(project.glue_closure(&shared, &[b]).unwrap());
+    assert_eq!(mode(&journal), 0o640);
+    assert_eq!(shared.project_roots().unwrap()[0].objects, [a, b].into());
+    // A directory can't be.
+    let c = object("c");
+    fs::remove_file(&journal).unwrap();
+    fs::create_dir(&journal).unwrap();
+    let e = project.glue_closure(&shared, &[c]).unwrap_err().to_string();
+    assert!(e.contains(journal.to_str().unwrap()), "{e}");
+    assert!(!project.is_glue(&c), "no stub without a root");
+}
+
+/// D-27, D-42: the directories of a shared store are the group's, new files' group too.
+#[test]
+fn directories_have_the_stores_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, shared, read, expected) in [
+        ("a", false, ReadPolicy::Group, 0o750),
+        ("b", false, ReadPolicy::World, 0o755),
+        ("c", true, ReadPolicy::Group, 0o2770),
+        ("d", true, ReadPolicy::World, 0o2775),
+    ] {
+        let s = Store::init(&tmp.path().join(name), InitOptions { shared, read }).unwrap();
+        let log = s.log_path(&s.put_log(b"x").unwrap());
+        assert_eq!(mode(log.parent().unwrap()), expected, "{name}");
+        assert_eq!(mode(&log), read.file_mode(), "{name}");
+        // Version 4, variant 1.
+        let id = s.header().store_id.as_bytes();
+        assert_eq!((id.len(), id[14]), (36, b'4'));
+        assert!(b"89ab".contains(&id[19]));
+    }
+}
+
+/// D-4: every other result of a job is kept, and one that can't be read is an error.
+#[test]
+fn alternates_are_the_other_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let ih = s
+        .put_recipe(&Value::object([("v", Value::Int(1))]))
+        .unwrap();
+    let outputs = |marker: &str| -> BTreeMap<String, Oh> {
+        let c = s
+            .commit(&stage_dir(&s, marker), &ScanSpec::default())
+            .unwrap();
+        [("out".to_owned(), c.oh)].into()
+    };
+    let (a, b, c) = (outputs("a"), outputs("b"), outputs("c"));
+    assert!(s.alternates(&ih).unwrap().is_empty());
+    s.claim(&ih, &a, None).unwrap();
+    assert!(s.alternates(&ih).unwrap().is_empty());
+    for other in [&b, &c, &b] {
+        assert!(matches!(
+            s.claim(&ih, other, None).unwrap(),
+            ClaimOutcome::Conflict { canonical } if canonical == a
+        ));
+    }
+    let r = s.lookup(&ih).unwrap().unwrap();
+    assert!(r.conflicted && r.outputs == a);
+    let base = s.root().join("r").join(ih.digest.sharded_path());
+    fs::write(base.with_extension("alt").join("notes.txt"), "").unwrap();
+    let mut alternates = s.alternates(&ih).unwrap();
+    alternates.sort();
+    let mut expected = vec![b, c];
+    expected.sort();
+    assert_eq!(alternates, expected);
+    fs::write(base.with_extension("alt").join("x.json"), "{").unwrap();
+    assert!(s.alternates(&ih).is_err());
+}
