@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -393,14 +394,23 @@ impl Store {
         // Ours from here: if it can't be written (a full disk), it is removed again. An
         // unreadable lock would count as held for good.
         let lock = GcLock(path);
+        // The other users of a shared store must be able to read it, whatever our umask.
+        let mode = self.header().read.file_mode();
+        f.set_permissions(std::fs::Permissions::from_mode(mode))
+            .pass()?;
         io::Write::write_all(&mut f, &crate::store::lease_info().pretty()).pass()?;
         Ok(lock)
     }
 }
 
-/// Is a GC running? `Some(description)` if `gc.lock` exists and its owner may be alive.
+/// Is a GC running? `Some(description)` if `gc.lock` exists and its owner may be alive: also
+/// if we can't read who that is.
 pub(crate) fn gc_lock_held(path: &Path) -> Option<String> {
-    let data = fs::read(path).ok()?;
+    let data = match fs::read(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(e.to_string()),
+    };
     match crate::from_slice::<crate::store::LeaseInfo>(&data) {
         Ok(lease) if crate::store::lease_is_dead(&lease) => None,
         _ => Some(String::from_utf8_lossy(&data).into_owned()),
