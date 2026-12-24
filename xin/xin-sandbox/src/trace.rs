@@ -477,13 +477,26 @@ fn resolve(pid: libc::pid_t, dirfd: i32, path: &[u8], follow: bool) -> Option<Re
             OFlags::NOFOLLOW
         };
         // Magic links (/proc/self/…) would resolve in xin, not in the job.
-        let fd = rustix::fs::openat2(
-            &root,
-            p,
-            OFlags::PATH | OFlags::CLOEXEC | nofollow,
-            Mode::empty(),
-            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
-        )?;
+        let open = || {
+            rustix::fs::openat2(
+                &root,
+                p,
+                OFlags::PATH | OFlags::CLOEXEC | nofollow,
+                Mode::empty(),
+                ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+            )
+        };
+        // EAGAIN: something, anywhere on the machine, was renamed or mounted while a `..` was
+        // resolved. Trying again is what openat2(2) asks for; the job waits, so not forever.
+        let mut fd = open();
+        for _ in 0..10_000 {
+            if !matches!(fd, Err(Errno::AGAIN)) {
+                break;
+            }
+            std::thread::yield_now();
+            fd = open();
+        }
+        let fd = fd?;
         let p = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
             .map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))?;
         Ok(p.as_os_str().as_bytes().to_vec())
