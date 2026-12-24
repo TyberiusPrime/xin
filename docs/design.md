@@ -1533,6 +1533,9 @@ job is built; after `meta.store` changes, results stay where they are until move
   else is written again. Finished, the tree is renamed into a stage and committed as before
   (it must hash the same). Received data that doesn't match its hash is thrown away. `xin store gc`
   removes partials no process holds (`partial:` in its report).
+  In a shared store (D-42) each user has their own, `<oh>.<uid>`, and a GC removes only those of
+  the user who runs it (as for failed attempts, D-148): the files are that user's, so nobody else
+  could go on with them, lock them or remove them.
 
 **D-52. `xin push`: a store copy over ssh** (implemented: `xin-remote/src/push.rs`,
 `xin push`, `xin store receive`).

@@ -280,7 +280,8 @@ impl Drop for Stage {
 
 /// A partly downloaded object (D-51): `cache/partial/<oh>`, kept across processes so a
 /// download resumes where the last one stopped. Held under an exclusive `flock` on
-/// `cache/partial/<oh>.lock`, which the kernel releases if the process dies.
+/// `cache/partial/<oh>.lock`, which the kernel releases if the process dies. In a shared store
+/// each user has their own, `<oh>.<uid>`: nobody else could go on with it, or remove it.
 #[derive(Debug)]
 pub struct Partial {
     path: PathBuf,
@@ -515,7 +516,11 @@ impl Store {
     /// downloads it (check [`Store::has_object`] afterwards).
     pub fn partial(&self, oh: &Oh) -> Result<Partial> {
         let dir = self.partials_dir()?;
-        let lock_path = dir.join(format!("{}.lock", oh.digest.to_hex()));
+        let mut name = oh.digest.to_hex();
+        if self.header.shared {
+            name = format!("{name}.{}", unsafe { libc::getuid() });
+        }
+        let lock_path = dir.join(format!("{name}.lock"));
         let lock = loop {
             let lock = fs::OpenOptions::new()
                 .create(true)
@@ -530,7 +535,7 @@ impl Store {
             }
         };
         Ok(Partial {
-            path: dir.join(oh.digest.to_hex()),
+            path: dir.join(name),
             lock_path,
             _lock: lock,
         })
@@ -547,19 +552,29 @@ impl Store {
     }
 
     /// Remove partial downloads no process is working on (`xin store gc`): their bytes, if
-    /// the download is ever needed again, come again. Returns what was removed.
+    /// the download is ever needed again, come again. In a shared store only our own (as for failed
+    /// attempts, D-148). Returns what was removed.
     pub fn clear_partials(&self) -> Result<usize> {
         let dir = self.root.join("cache/partial");
         let Ok(it) = fs::read_dir(&dir) else {
             return Ok(0);
         };
+        let uid = unsafe { libc::getuid() };
         let mut n = 0;
         for e in it.flatten() {
             let name = e.file_name();
-            let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else {
+            let Some(payload) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else {
                 continue;
             };
             let lock_path = e.path();
+            if self.header.shared {
+                match fs::metadata(&lock_path) {
+                    Ok(m) if std::os::unix::fs::MetadataExt::uid(&m) != uid => continue,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(passed(e)),
+                }
+            }
             let lock = match fs::OpenOptions::new().write(true).open(&lock_path) {
                 Ok(f) => f,
                 // Finished since we listed it.
@@ -569,7 +584,7 @@ impl Store {
             if flock(&lock, &lock_path, libc::LOCK_EX | libc::LOCK_NB).pass()?
                 && is_at(&lock, &lock_path).pass()?
             {
-                force_remove(&dir.join(hex)).pass()?;
+                force_remove(&dir.join(payload)).pass()?;
                 fs::remove_file(&lock_path).pass()?;
                 n += 1;
             }
