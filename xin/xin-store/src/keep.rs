@@ -198,7 +198,8 @@ pub(crate) struct Closure {
 pub(crate) struct Sources<'a> {
     pub stores: Vec<&'a Store>,
     /// A missing object or Nix import record is an error; else it is a leaf (GC: a glue stub
-    /// into a store that is gone, a Nix path without a record).
+    /// into a store that is gone, a Nix path without a record). A record that is there and
+    /// can't be read is always one: a GC would remove what only it names.
     strict: bool,
 }
 
@@ -238,9 +239,6 @@ impl<'a> Sources<'a> {
 
     /// `p`'s import record, from the first store that has one.
     pub fn nix_import(&self, p: &NixPath) -> Result<Option<NixImport>> {
-        if !self.strict {
-            return Ok(self.stores[0].nix_import(p).ok().flatten());
-        }
         self.stores
             .iter()
             .find_map(|s| s.nix_import(p).transpose())
@@ -249,9 +247,6 @@ impl<'a> Sources<'a> {
 
     /// How archived Nix path `p` was made (D-106), from the first store that knows.
     pub fn nix_archive(&self, p: &NixPath) -> Result<Option<NixArchive>> {
-        if !self.strict {
-            return Ok(self.stores[0].nix_archive(p).ok().flatten());
-        }
         self.stores
             .iter()
             .find_map(|s| s.nix_archive(p).transpose())

@@ -205,7 +205,7 @@ impl Store {
                 roots.objects.extend(snapshot_objects(m, true));
             }
             if kept {
-                self.snapshot_roots(m, &mut roots);
+                self.snapshot_roots(m, &mut roots)?;
             }
         }
         let mut all: Vec<(i64, Snap)> = histories
@@ -250,7 +250,7 @@ impl Store {
             } else {
                 tree_size(&self.object_path(&oh))
             };
-            let producers = self.producers(&oh).unwrap_or_default();
+            let producers = self.producers(&oh)?;
             let sources: Vec<(Vec<u8>, i64)> = producers
                 .iter()
                 .filter_map(|p| match p {
@@ -312,7 +312,7 @@ impl Store {
 
     /// What a kept snapshot roots: its build closure, every job's outputs but ephemeral jobs'
     /// the view doesn't link (D-115), and what every job's recipe reads, but those.
-    fn snapshot_roots(&self, m: &BTreeMap<String, Value>, roots: &mut Roots) {
+    fn snapshot_roots(&self, m: &BTreeMap<String, Value>, roots: &mut Roots) -> Result<()> {
         let jobs = m.get("jobs").and_then(obj);
         let linked = m.get("target_outputs").and_then(obj);
         let ephemeral: BTreeSet<&str> = str_list(m.get("ephemeral"))
@@ -334,7 +334,7 @@ impl Store {
             }
             // The recipe's inputs and base: what it takes to run the job again.
             if let Some(ih) = job_ih(j)
-                && let Some(recipe) = self.recipe(&ih).ok().flatten()
+                && let Some(recipe) = self.recipe(&ih)?
             {
                 let mut inputs = Roots::default();
                 inputs.add(&recipe);
@@ -344,6 +344,7 @@ impl Store {
                 roots.nix.extend(inputs.nix);
             }
         }
+        Ok(())
     }
 
     /// Every object (and glue stub) in `o/`.

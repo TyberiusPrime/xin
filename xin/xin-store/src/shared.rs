@@ -707,8 +707,15 @@ impl Store {
 
     /// The recipe of `ih` (`d/`), if this store has it.
     pub fn recipe(&self, ih: &Ih) -> Result<Option<Value>> {
-        match fs::read(self.recipe_path(ih)) {
-            Ok(data) => Ok(Some(Value::decode_lenient(&data).pass()?)),
+        let path = self.recipe_path(ih);
+        match fs::read(&path) {
+            Ok(data) => match Value::decode_lenient(&data) {
+                Ok(v) => Ok(Some(v)),
+                Err(e) => Err(Report::new(StoreError::Corrupt {
+                    path,
+                    why: e.to_string(),
+                })),
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(passed(e)),
         }
