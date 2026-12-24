@@ -4,6 +4,7 @@ mod common;
 
 use common::{text, xin};
 use fs_err as fs;
+use xin_store::Store;
 
 /// A store moves to a new path; one that exists or is missing is refused. A project store
 /// leaves a link behind at `.xin/store`, and moves back onto it.
@@ -59,6 +60,43 @@ fn a_store_moves_and_a_project_store_leaves_a_link() {
     assert!(fs::symlink_metadata(&link).unwrap().is_dir());
     assert!(!away.exists());
     assert!(xin(&p, &["snapshot", "list"]).status.success());
+}
+
+/// D-168: result links into the moved store are repaired in a project without its `xin.json` too
+/// (generated, and ignored by git: `git clean` removes it).
+#[test]
+fn result_links_follow_the_store_without_a_graph() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("p");
+    fs::create_dir_all(p.join(".xin")).unwrap();
+    let run = |args: &[&str]| {
+        let o = xin(&p, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    run(&["store", "init", ".xin/store"]);
+    fs::write(p.join("data"), "x").unwrap();
+    let store = Store::open(&p.join(".xin/store"), None).unwrap();
+    let (oh, _) = store.ingest_from(&p.join("data"), &[]).unwrap();
+    drop(store);
+    run(&["store", "mv", "../first"]);
+    fs::create_dir(p.join("results")).unwrap();
+    let object = format!("o/{}", oh.digest.sharded_path());
+    let link = p.join("results/data");
+    fs::os::unix::fs::symlink(format!("../../first/{object}"), &link).unwrap();
+    assert_eq!(fs::read(&link).unwrap(), b"x");
+
+    let out = run(&["store", "mv", "../second"]);
+    assert_eq!(fs::read(&link).unwrap(), b"x", "{out}");
+    assert!(out.contains("repaired 1 result link(s)"), "{out}");
+    // What can't be repaired is said.
+    fs::remove_file(&link).unwrap();
+    fs::os::unix::fs::symlink(format!("../../gone/o/00/{}", "00".repeat(32)), &link).unwrap();
+    let out = run(&["store", "mv", "../third"]);
+    assert!(
+        out.contains("1 result link(s) still point nowhere") && out.contains("  results/data"),
+        "{out}"
+    );
 }
 
 /// D-168: moving a shared store repairs the projects of ours that use it, and says what is left
