@@ -3591,3 +3591,194 @@ fn another_users_partial_is_not_ours() {
     ours.finish();
     assert!(fs::symlink_metadata(&lock).is_ok());
 }
+
+fn ino(p: &Path) -> u64 {
+    fs::metadata(p).unwrap().ino()
+}
+
+/// D-62, D-182: files are shared within a store only: never a link to what a stub leads to,
+/// another store's file or the user's own.
+#[test]
+fn files_are_only_linked_within_a_store() {
+    use xin_store::Ingested;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let file = tmp.path().join("mine.txt");
+    fs::write(&file, "mine").unwrap();
+    let before = (mode(&file), mtime(&file), ino(&file));
+
+    let (oh, _) = s.reference(&file, None, None).unwrap().unwrap();
+    let renamed = s.store_renamed(&s, &oh, "r").unwrap().unwrap();
+    assert_eq!(s.renamed_hash(&oh, "r").unwrap(), Some(renamed));
+    assert_ne!(ino(&s.object_path(&renamed).join("r")), before.2);
+    assert_eq!((mode(&file), mtime(&file), ino(&file)), before, "untouched");
+
+    // An object of our own is linked; one of another store is copied.
+    let own = s
+        .commit(&stage_dir(&s, "x"), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    assert_eq!(
+        s.store_renamed(&s, &own, "r").unwrap(),
+        None,
+        "not one file"
+    );
+    let st = s.stage().unwrap();
+    fs::write(st.payload(), "own").unwrap();
+    let own = s.commit(&st, &ScanSpec::default()).unwrap().oh;
+    let at = |s: &Store, oh: &Oh| ino(&s.object_path(oh).join("r"));
+    let linked = s.store_renamed(&s, &own, "r").unwrap().unwrap();
+    assert_eq!(at(&s, &linked), ino(&s.object_path(&own)));
+    let other = Store::init(&tmp.path().join("other"), InitOptions::default()).unwrap();
+    assert_eq!(
+        other.store_renamed(&s, &own, "r").unwrap(),
+        Some(linked),
+        "the same object"
+    );
+    assert_ne!(at(&other, &linked), at(&s, &linked));
+
+    // An ingested tree that is glued in: what didn't change is copied from the source.
+    let shared = shared_store(tmp.path());
+    let data = tmp.path().join("data");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("same"), "same").unwrap();
+    fs::write(data.join("changes"), "1").unwrap();
+    let (first, _) = shared.ingest(&data).unwrap();
+    let attached = [("lab".to_owned(), shared)];
+    let (glued, how) = s.ingest_from(&data, &attached).unwrap();
+    assert_eq!(
+        (glued, how),
+        (first, Ingested::Glued { from: "lab".into() })
+    );
+    fs::write(data.join("changes"), "2").unwrap();
+    let (second, _) = s.ingest_from(&data, &attached).unwrap();
+    assert_ne!(
+        ino(&s.object_path(&second).join("same")),
+        ino(&attached[0].1.object_path(&first).join("same"))
+    );
+}
+
+/// D-62: a source whose files were touched is read once more, not every time.
+#[test]
+fn a_touched_source_is_read_once() {
+    use xin_store::Ingested;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let file = fs::canonicalize(tmp.path()).unwrap().join("data");
+    fs::write(&file, "data").unwrap();
+    let touch = |secs: u64| {
+        let f = fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    touch(1000);
+    let (oh, _) = s.ingest(&file).unwrap();
+    assert!(s.ingest_source_holds(&file, &oh));
+    touch(2000);
+    assert!(!s.ingest_source_holds(&file, &oh), "by its stat alone");
+    assert_eq!(s.ingest(&file).unwrap(), (oh, Ingested::Cached));
+    assert!(s.ingest_source_holds(&file, &oh));
+
+    // The same content seen by an ingest that had to copy it.
+    let other = Store::init(&tmp.path().join("other"), InitOptions::default()).unwrap();
+    other.copy_closure_from(&s, [oh]).unwrap();
+    assert_eq!(other.ingest(&file).unwrap(), (oh, Ingested::Copied));
+    assert!(other.ingest_source_holds(&file, &oh));
+
+    // A reference: the same.
+    let how = |s: &Store| s.reference(&file, None, Some(&oh)).unwrap().unwrap().1;
+    let refs = Store::init(&tmp.path().join("refs"), InitOptions::default()).unwrap();
+    assert_eq!(how(&refs), Referenced::Rehashed);
+    assert_eq!(how(&refs), Referenced::Unchanged);
+    touch(3000);
+    assert_eq!(how(&refs), Referenced::Rehashed);
+    assert_eq!(how(&refs), Referenced::Unchanged);
+}
+
+/// D-62: a reference to what an attached store has already leaves its stub.
+#[test]
+fn a_reference_keeps_a_glue_stub_that_works() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("p/.xin/store"), InitOptions::default()).unwrap();
+    let file = tmp.path().join("data");
+    fs::write(&file, "data").unwrap();
+    let (oh, _) = shared.ingest(&file).unwrap();
+    assert!(project.glue_closure(&shared, &[oh]).unwrap());
+    let stub = fs::read_link(project.object_path(&oh)).unwrap();
+    project.reference(&file, None, None).unwrap().unwrap();
+    assert_eq!(fs::read_link(project.object_path(&oh)).unwrap(), stub);
+    assert!(!project.is_reference(&oh));
+    // One that leads nowhere is replaced.
+    let id = project.root_id();
+    assert!(shared.remove_project_root(&id).unwrap());
+    let other = Store::open(shared.root(), None).unwrap();
+    drop(shared);
+    drop(project);
+    other.gc(&GcOptions::default()).unwrap();
+    let project = Store::open(&tmp.path().join("p/.xin/store"), None).unwrap();
+    assert!(!project.available(&oh));
+    project.reference(&file, None, None).unwrap().unwrap();
+    assert!(project.is_reference(&oh) && project.available(&oh));
+    // A stub that doesn't lead where the record says is no reference.
+    let stub = project.object_path(&oh);
+    fs::remove_file(&stub).unwrap();
+    symlink("/elsewhere", &stub).unwrap();
+    assert_eq!(project.reference_path(&oh), None);
+}
+
+/// D-42: Nix paths another process of a shared store uses keep their record, copy and root.
+#[test]
+fn gc_keeps_the_nix_paths_in_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = shared_store(tmp.path());
+    let (path, copy) = import_copied(&s, "tool", vec![]);
+    let user = Store::open(s.root(), None).unwrap();
+    user.protect_nix([&path]).unwrap();
+    // A process that uses nothing, and one whose directory is gone.
+    let _idle = Store::open(s.root(), None).unwrap();
+    // Not our own: we use what we committed until we end.
+    drop(s);
+    let s = Store::open(user.root(), None).unwrap();
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert!(r.deleted.is_empty() && r.nix_released.is_empty(), "{r:?}");
+    assert_eq!(s.nix_copy(&path), Some(copy));
+    assert_eq!(s.nix_root_links().unwrap().len(), 1);
+    drop(user);
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.nix_released, [path.basename()]);
+    assert_eq!(r.deleted.len(), 1);
+    assert_eq!(s.nix_copy(&path), None, "recorded, but not here");
+    assert!(s.nix_root_links().unwrap().is_empty());
+
+    // A store none was ever used in, and one whose directories can't be read.
+    let roots = s.root().join("roots");
+    fs::remove_dir_all(roots.join("nix")).unwrap();
+    assert!(s.nix_root_links().unwrap().is_empty());
+    fs::write(roots.join("nix"), "").unwrap();
+    assert!(s.nix_root_links().is_err());
+    fs::remove_file(roots.join("nix")).unwrap();
+    fs::remove_dir_all(roots.join("tmp")).unwrap();
+    s.gc(&GcOptions::default()).unwrap();
+    fs::write(roots.join("tmp"), "").unwrap();
+    assert!(s.gc(&GcOptions::default()).is_err());
+    fs::remove_dir_all(&roots).unwrap();
+    assert!(s.project_roots().unwrap().is_empty());
+    fs::write(&roots, "").unwrap();
+    assert!(s.project_roots().is_err());
+}
+
+/// D-14: a path has a root here while the link leads to it.
+#[test]
+fn a_nix_root_is_a_link_to_a_path_that_is_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let (path, _) = import_copied(&s, "tool", vec![]);
+    assert!(!s.has_nix_root(&path), "it leads nowhere");
+    let link = s.nix_root_link(&path).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(tmp.path(), &link).unwrap();
+    assert!(s.has_nix_root(&path));
+    s.remove_nix_root(&path).unwrap();
+    assert!(!s.has_nix_root(&path));
+}

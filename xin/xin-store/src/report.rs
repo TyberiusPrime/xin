@@ -197,4 +197,12 @@ mod tests {
         assert_eq!(t.matches("  at xin-store/src/report.rs:").count(), 3, "{t}");
         assert_eq!(t.matches("(passed on)").count(), 2, "{t}");
     }
+
+    #[test]
+    fn a_layer_with_its_own_message_is_shown_with_it() {
+        let r = inner().unwrap_err().change_context(std::fmt::Error);
+        let t = trace(&r);
+        assert_eq!(t.matches("(passed on)").count(), 1, "{t}");
+        assert!(t.contains(&format!("    {}\n", std::fmt::Error)), "{t}");
+    }
 }

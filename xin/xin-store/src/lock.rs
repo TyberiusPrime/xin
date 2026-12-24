@@ -501,4 +501,40 @@ mod tests {
             assert_eq!(l.touched[&key], Touch::Pinned);
         }
     }
+
+    /// D-108: a fork starts with nothing done, so merging it back says only what it did.
+    #[test]
+    fn a_fork_has_done_nothing_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = LockFile::load(&dir.path().join("xin.lock")).unwrap();
+        l.pin(&nix("a"), Value::str("pin-a"), Some("a"));
+        let fork = l.fork();
+        assert!(fork.touched.is_empty() && fork.used().is_empty());
+        assert_eq!(fork.entries, l.entries);
+        // A pin made earlier than ours, for another value, doesn't replace it.
+        let key = LockFile::key(&nix("a"));
+        let mut older = fork.entries[&key].clone();
+        older.pin = Value::str("older");
+        older.first_pinned -= 10;
+        for t in [Touch::Pinned, Touch::Used] {
+            LockFile::apply(&mut l.entries, key, t, Some(older.clone()));
+            assert_eq!(l.entries[&key].pin, Value::str("pin-a"));
+        }
+        let mut newer = older;
+        newer.first_pinned += 20;
+        LockFile::apply(&mut l.entries, key, Touch::Used, Some(newer.clone()));
+        assert_eq!(l.entries[&key].pin, Value::str("pin-a"), "only used there");
+        LockFile::apply(&mut l.entries, key, Touch::Pinned, Some(newer));
+        assert_eq!(l.entries[&key].pin, Value::str("older"));
+    }
+
+    #[test]
+    fn an_unreadable_lock_is_an_error_and_an_entry_says_its_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(LockFile::load(dir.path()).is_err());
+        let mut l = LockFile::load(&dir.path().join("xin.lock")).unwrap();
+        l.pin(&nix("a"), Value::str("pin-a"), None);
+        let text = String::from_utf8(l.render()).unwrap();
+        assert_eq!(text.matches("\"kind\": \"nix\"").count(), 2, "{text}");
+    }
 }

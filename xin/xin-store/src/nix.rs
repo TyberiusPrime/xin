@@ -500,4 +500,26 @@ mod tests {
         let v = Value::decode_canonical(&r.to_value().encode()).unwrap();
         assert_eq!(NixImport::from_value(&v).unwrap(), r);
     }
+
+    /// D-106: a prune keeps the build logs archive records name.
+    #[test]
+    fn the_logs_of_archives_are_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+        assert!(s.nix_archive_logs().unwrap().is_empty());
+        let log = s.put_log(b"building").unwrap();
+        for (name, log) in [("a", Some(log)), ("b", None)] {
+            let path = format!("/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-{name}");
+            s.put_nix_archive(&NixArchive {
+                path: NixPath::new(&path).unwrap(),
+                drv: None,
+                sources: Default::default(),
+                paths: vec![],
+                at_ms: 0,
+                log,
+            })
+            .unwrap();
+        }
+        assert_eq!(s.nix_archive_logs().unwrap(), [log].into());
+    }
 }

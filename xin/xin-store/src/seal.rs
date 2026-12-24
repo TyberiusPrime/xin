@@ -738,4 +738,36 @@ mod tests {
         );
         assert_eq!(res.nix_refs, [p].into());
     }
+
+    #[test]
+    fn an_excerpt_has_some_text_on_each_side() {
+        let spec = ScanSpec {
+            forbidden: vec![Forbidden::new("x", b"/xin".to_vec())],
+            ..Default::default()
+        };
+        let mut res = ScanResult::default();
+        let mut sc = Scanner::new(&spec);
+        let [before, after] = ["b", "a"].map(|c| c.repeat(100));
+        sc.feed(
+            format!("{before}/xin{after}").as_bytes(),
+            Path::new("f"),
+            &mut res,
+        );
+        let c = &res.captures[0];
+        let expected = format!("{}/xin{}", &before[..40], &after[..40]);
+        assert_eq!((c.offset, &c.excerpt), (100, &expected));
+    }
+
+    #[test]
+    fn only_big_files_are_worth_sharing() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("a/b");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("small"), vec![0; 65_535]).unwrap();
+        fs_err::os::unix::fs::symlink("small", sub.join("link")).unwrap();
+        assert!(!has_shareable(dir.path()));
+        fs::write(sub.join("big"), vec![0; 65_536]).unwrap();
+        assert!(has_shareable(dir.path()));
+        assert!(!has_shareable(&dir.path().join("none")));
+    }
 }
