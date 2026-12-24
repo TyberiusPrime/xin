@@ -2204,3 +2204,75 @@ fn a_store_move_that_cant_finish_leaves_it_where_it_was() {
             .has_object(&oh)
     );
 }
+
+/// D-42: whoever returns from `protect` may rely on the object, also if another thread asked
+/// for it first and still waits for the GC that may have missed it.
+#[test]
+fn protect_waits_for_a_gc_another_thread_waits_for() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let oh = commit_with_refs(&shared, "x", &[]);
+    let user = Store::open(shared.root(), None).unwrap();
+    // A GC of another host: it can't be checked, so it counts as running.
+    let gc = shared.root().join(xin_store::gc::GC_LOCK);
+    fs::write(&gc, "{}").unwrap();
+    let written = || {
+        fs::read_dir(shared.root().join("tmp"))
+            .unwrap()
+            .filter_map(|e| fs::read_to_string(e.unwrap().path().join("roots")).ok())
+            .any(|t| t.contains(&oh.to_string()))
+    };
+    let (tx, rx) = mpsc::channel();
+    let (first, second) = std::thread::scope(|s| {
+        let start = || {
+            let (tx, user) = (tx.clone(), &user);
+            s.spawn(move || {
+                user.protect([oh]).unwrap();
+                let _ = tx.send(());
+            });
+        };
+        start();
+        let t0 = Instant::now();
+        while !written() && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let first = rx.recv_timeout(Duration::from_millis(300));
+        start();
+        let second = rx.recv_timeout(Duration::from_millis(600));
+        fs::remove_file(&gc).unwrap();
+        (first, second)
+    });
+    assert!(first.is_err(), "the first waits for the GC");
+    assert!(second.is_err(), "the second returned while the GC runs");
+    // Both waited it out: nothing to wait for any more, also while the next GC runs.
+    fs::write(&gc, "{}").unwrap();
+    user.protect([oh]).unwrap();
+}
+
+/// D-42: an object whose temp root couldn't be written is not protected, the second time either.
+#[test]
+fn protect_fails_again_until_the_root_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let oh = commit_with_refs(&shared, "x", &[]);
+    let user = Store::open(shared.root(), None).unwrap();
+    // Something in the way of the file the roots are written to, in each lease's directory.
+    let ways: Vec<_> = fs::read_dir(shared.root().join("tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("roots"))
+        .filter(|p| !p.exists())
+        .collect();
+    for w in &ways {
+        fs::create_dir(w).unwrap();
+    }
+    assert!(user.protect([oh]).is_err());
+    assert!(user.protect([oh]).is_err(), "it is still not protected");
+    for w in &ways {
+        fs::remove_dir(w).unwrap();
+    }
+    user.protect([oh]).unwrap();
+    let r = shared.gc(&GcOptions::default()).unwrap();
+    assert!(r.deleted.is_empty(), "{:?}", r.deleted);
+}
