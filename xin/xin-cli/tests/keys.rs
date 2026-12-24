@@ -223,3 +223,22 @@ fn an_interrupt_gives_the_terminal_back() {
     t.exit_code();
     assert!(t.cooked());
 }
+
+/// What a terminal sends for an arrow key and the like is skipped, and only that: keys read
+/// together with it count.
+#[test]
+fn keys_next_to_an_escape_sequence_count() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    project(tmp.path(), &[("good", "r2", "echo > f")]);
+    let mut t = Terminal::start(tmp.path(), &["watch"]);
+    t.until("q: finish, then exit");
+    // Up, F5 (longer), Home (as some terminals send it), Alt-f.
+    t.press("y\x1b[A\x1b[15~\x1bOH\x1bfz");
+    t.until("--- key 'y': nothing");
+    t.until("--- key 'z': nothing");
+    assert_eq!(t.seen.matches("--- key").count(), 2, "{}", t.seen);
+    assert!(!t.seen.contains("nothing failed"), "{}", t.seen);
+}
