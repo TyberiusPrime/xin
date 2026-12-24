@@ -1289,7 +1289,14 @@ fn gc_keeps_what_snapshots_need() {
         dry.dead_ingests[0].sources[0].0,
         data.as_os_str().as_encoded_bytes()
     );
-    assert_eq!(dry.kept.len(), 1);
+    let made = s.history().unwrap()[0].time_ms;
+    assert_eq!(
+        dry.kept
+            .iter()
+            .map(|(t, snap, _)| (*t, *snap))
+            .collect::<Vec<_>>(),
+        [(made, snap)]
+    );
     assert!(s.has_object(&old), "a dry run deletes nothing");
 
     let r = s.gc(&GcOptions::default()).unwrap();
@@ -2902,6 +2909,11 @@ fn a_prune_removes_what_only_pruned_snapshots_had() {
             snap
         })
         .collect();
+    // Nothing names it, but it is here: a GC's to remove, not a prune's.
+    let loose = s
+        .commit(&stage_dir(&s, "loose"), &ScanSpec::default())
+        .unwrap()
+        .oh;
     let history = s.history().unwrap();
     let opts = store_prune(jiff::Timestamp::now().as_millisecond() + 60_000);
 
@@ -2938,6 +2950,7 @@ fn a_prune_removes_what_only_pruned_snapshots_had() {
         ]
     );
 
+    assert!(s.manifest(&loose).is_ok());
     assert_eq!(s.history().unwrap(), history[2..]);
     assert!(s.snapshot(&snaps[0]).is_err() && s.snapshot(&snaps[2]).is_ok());
     assert!(s.recipe(&old_job).unwrap().is_none() && s.recipe(&kept_job).unwrap().is_some());
@@ -3118,11 +3131,14 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
             &["build"].into(),
         )
         .unwrap();
-    let c = Store::open(&tmp.path().join("described"), None).unwrap();
+    let described = Store::open(&tmp.path().join("described"), None).unwrap();
     assert_eq!((p.objects, p.left_out), (0, 1));
     assert_eq!((p.bytes, p.left_out_bytes), (0, size(&made)));
-    assert!(!c.has_object(&made));
-    assert_eq!(c.manifest(&made).unwrap(), s.manifest(&made).unwrap());
+    assert!(!described.has_object(&made));
+    assert_eq!(
+        described.manifest(&made).unwrap(),
+        s.manifest(&made).unwrap()
+    );
 
     // In a history: when that says.
     advance(&s, &snap);
@@ -3167,6 +3183,18 @@ fn a_pruned_clone_takes_what_its_jobs_need() {
         clone("c3", &["a", "tool"], &empty, &[&s]).unwrap().objects,
         5
     );
+    let p = empty
+        .pruned_clone(
+            &tmp.path().join("described-again"),
+            &snap,
+            &["b".to_owned()],
+            &["b".to_owned()].into(),
+            &[&described],
+            false,
+            &["build"].into(),
+        )
+        .unwrap();
+    assert_eq!((p.objects, p.left_out), (0, 1));
     fs::remove_file(s.nix_record_path(&lib.0)).unwrap();
     let e = clone("c4", &["a", "tool"], &empty, &[&s]).unwrap_err();
     assert!(

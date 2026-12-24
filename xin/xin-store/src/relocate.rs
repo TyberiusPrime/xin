@@ -333,6 +333,14 @@ mod tests {
             let e = check_copy(&from, &to).unwrap_err().to_string();
             assert!(e.contains(&format!("({at})")), "{at}: {e}");
         };
+        let mode = |mode| {
+            fs::set_permissions(to.join("sub/b"), Permissions::from_mode(mode)).unwrap();
+        };
+        let before = fs::metadata(to.join("sub/b")).unwrap().mode() & 0o7777;
+        mode(before ^ 0o100);
+        differs("sub/b");
+        mode(before);
+        check_copy(&from, &to).unwrap();
         fs::write(to.join("more"), "").unwrap();
         differs("more");
         fs::remove_file(to.join("more")).unwrap();
