@@ -3782,3 +3782,229 @@ fn a_nix_root_is_a_link_to_a_path_that_is_there() {
     s.remove_nix_root(&path).unwrap();
     assert!(!s.has_nix_root(&path));
 }
+
+/// D-10, D-43: a stub is made once, and an object replaced by one is there all the same.
+#[test]
+fn a_stub_replaces_an_object_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("p/.xin/store"), InitOptions::default()).unwrap();
+    let other = Store::init(&tmp.path().join("other"), InitOptions::default()).unwrap();
+    let make = |s: &Store| {
+        s.commit(&stage_dir(s, "x"), &ScanSpec::default())
+            .unwrap()
+            .oh
+    };
+    let oh = make(&shared);
+    assert_eq!((make(&project), make(&other)), (oh, oh));
+    assert!(project.replace_with_glue(&oh, &shared).unwrap());
+    assert!(project.is_glue(&oh) && project.available(&oh));
+    assert_eq!(shared.project_roots().unwrap()[0].objects, [oh].into());
+    assert!(!project.replace_with_glue(&oh, &shared).unwrap(), "it is");
+    // Into another store: that is a change.
+    assert!(project.replace_with_glue(&oh, &other).unwrap());
+    let target = fs::canonicalize(other.object_path(&oh)).unwrap();
+    assert_eq!(fs::read_link(project.object_path(&oh)).unwrap(), target);
+
+    // Making a stub that is there changes nothing; one that can't be made is an error.
+    project.add_glue(&oh, &shared).unwrap();
+    assert_eq!(fs::read_link(project.object_path(&oh)).unwrap(), target);
+    // A manifest that a GC kept goes: the stub reads the other store's.
+    let empty = Store::init(&tmp.path().join("empty"), InitOptions::default()).unwrap();
+    make(&empty);
+    empty.forget(&[oh].into(), false, false).unwrap();
+    assert!(empty.manifest_path(&oh).exists());
+    let shard = empty.object_path(&oh).parent().unwrap().to_owned();
+    fs::set_permissions(&shard, Permissions::from_mode(0o500)).unwrap();
+    assert!(empty.add_glue(&oh, &shared).is_err());
+    fs::set_permissions(&shard, Permissions::from_mode(0o700)).unwrap();
+    empty.add_glue(&oh, &shared).unwrap();
+    assert!(!empty.manifest_path(&oh).exists() && empty.available(&oh));
+
+    // A store without any object has no stubs; one that can't be read is an error.
+    assert_eq!(empty.repoint_glue(&other).unwrap(), 0);
+    fs::remove_dir_all(empty.root().join("o")).unwrap();
+    assert_eq!(empty.object_count(), 0);
+    assert!(empty.stubs_into(&shared).unwrap().is_empty());
+    fs::write(empty.root().join("o"), "").unwrap();
+    assert!(empty.stubs_into(&shared).is_err());
+}
+
+/// D-79: a failed attempt is kept with its logs, and can be changed; a later one adds to it.
+#[test]
+fn a_failed_attempt_is_kept_with_its_logs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let ih = Ih::parse(&format!("ih_{}", "cd".repeat(32))).unwrap();
+    let st = stage_dir(&s, "x");
+    // As a commit that failed leaves it: sealed.
+    for (p, m) in [("sub/run.sh", 0o500), ("data.tsv", 0o400), ("sub", 0o500)] {
+        fs::set_permissions(st.payload().join(p), Permissions::from_mode(m)).unwrap();
+    }
+    let rel = s.keep_failed(st, &ih, "1-x", "out").unwrap();
+    let [stdout, stderr] = ["said", "warned"].map(|t| s.put_log(t.as_bytes()).unwrap());
+    s.link_failed_logs(&rel, &stdout, &stderr).unwrap();
+    let dir = s.root().join(&rel);
+    for (name, log) in [("stdout.log.zst", stdout), ("stderr.log.zst", stderr)] {
+        assert_eq!(
+            fs::canonicalize(dir.join(name)).unwrap(),
+            fs::canonicalize(s.log_path(&log)).unwrap()
+        );
+    }
+    fs::write(dir.join("out/data.tsv"), "changed").unwrap();
+    fs::write(dir.join("out/sub/new"), "").unwrap();
+    assert_eq!(mode(&dir.join("out/sub/run.sh")) & 0o700, 0o700);
+    // A name that is taken by something else is an error, and the stage stays whole.
+    fs::create_dir_all(s.root().join(&rel).join("other/x")).unwrap();
+    assert!(
+        s.keep_failed(stage_dir(&s, "y"), &ih, "1-x", "other")
+            .is_err()
+    );
+
+    assert_eq!(s.gc_failed(true).unwrap(), 1, "a dry run");
+    assert!(dir.exists());
+    assert_eq!(s.gc_failed(false).unwrap(), 1);
+    assert!(!dir.exists());
+}
+
+/// An error that isn't "there already" or "not there" is one, not taken for either.
+#[test]
+fn other_errors_are_not_mistaken_for_there_or_not_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let commit = |s: &Store, marker: &str| {
+        s.commit(&stage_dir(s, marker), &ScanSpec::default())
+            .map(|c| c.oh)
+    };
+    let named = |e: Report<StoreError>, p: &Path| {
+        let e = e.to_string();
+        assert!(e.contains(p.to_str().unwrap()), "{e}");
+    };
+    let set = |p: &Path, mode| fs::set_permissions(p, Permissions::from_mode(mode)).unwrap();
+    let oh = commit(&s, "x").unwrap();
+    let ih = s
+        .put_recipe(&Value::object([("v", Value::Int(1))]))
+        .unwrap();
+
+    // Where an object goes: a directory we can't write to.
+    let shard = s.object_path(&oh).parent().unwrap().to_owned();
+    s.forget(&[oh].into(), false, true).unwrap();
+    set(&shard, 0o500);
+    named(commit(&s, "x").unwrap_err(), &shard);
+    let st = s.stage().unwrap();
+    fs::write(st.payload(), "single").unwrap();
+    let file = xin_store::hash_path(&st.payload()).unwrap().oh();
+    let file_shard = s.object_path(&file).parent().unwrap().to_owned();
+    fs::create_dir_all(&file_shard).unwrap();
+    set(&file_shard, 0o500);
+    named(
+        s.commit(&st, &ScanSpec::default()).map(drop).unwrap_err(),
+        &file_shard,
+    );
+    set(&shard, 0o700);
+    set(&file_shard, 0o700);
+
+    // Objects and manifests that can't be removed.
+    assert_eq!(commit(&s, "x").unwrap(), oh);
+    set(&shard, 0o500);
+    assert!(s.trash(&oh).is_err());
+    set(&shard, 0o700);
+    assert!(s.trash(&oh).unwrap());
+    assert!(!s.trash(&oh).unwrap(), "gone already");
+    let manifests = s.manifest_path(&oh).parent().unwrap().to_owned();
+    set(&manifests, 0o500);
+    assert!(s.trash_with_manifest(&oh).is_err());
+    set(&manifests, 0o700);
+    s.trash_with_manifest(&oh).unwrap();
+    s.trash_with_manifest(&oh).unwrap();
+
+    // Claims and other results.
+    let claim = s
+        .root()
+        .join(format!("r/{}.json", ih.digest.sharded_path()));
+    assert!(s.lookup(&ih).unwrap().is_none());
+    fs::create_dir_all(&claim).unwrap();
+    named(s.lookup(&ih).unwrap_err(), &claim);
+    let alt = claim.with_extension("alt");
+    fs::write(&alt, "").unwrap();
+    named(s.alternates(&ih).unwrap_err(), &alt);
+
+    // A directory of the store that is a file.
+    let logs = s.root().join("l");
+    let _ = fs::remove_dir_all(&logs);
+    fs::write(&logs, "").unwrap();
+    assert!(s.put_log(b"x").is_err());
+
+    // A store below a file, and below a directory we can't write to.
+    fs::write(tmp.path().join("file"), "").unwrap();
+    let init = |p: &str| Store::init(&tmp.path().join(p), InitOptions::default());
+    assert!(init("file/store").is_err());
+    let closed = tmp.path().join("closed");
+    fs::create_dir(&closed).unwrap();
+    set(&closed, 0o500);
+    assert!(init("closed/store").is_err());
+    set(&closed, 0o700);
+}
+
+/// D-94: an upgrade counts what it converts, and an empty store has nothing to convert.
+#[test]
+fn an_upgrade_counts_manifests() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, n) in [("three", 3), ("none", 0)] {
+        let s = Store::init(&tmp.path().join(name), InitOptions::default()).unwrap();
+        for i in 0..n {
+            s.commit(&stage_dir(&s, &i.to_string()), &ScanSpec::default())
+                .unwrap();
+        }
+        assert_eq!(s.object_count(), n);
+        let root = s.root().to_owned();
+        as_format_1(&s);
+        drop(s);
+        if n == 0 {
+            fs::remove_dir_all(root.join("m")).unwrap();
+        }
+        let up = store::upgrade(&root).unwrap();
+        assert_eq!((up.from, up.manifests), (1, n));
+        assert!(Store::open(&root, None).is_ok());
+        assert!(tmp_is_empty(&Store::open(&root, None).unwrap()));
+    }
+    // Manifests that can't be read are an error.
+    let s = Store::init(&tmp.path().join("odd"), InitOptions::default()).unwrap();
+    let root = s.root().to_owned();
+    as_format_1(&s);
+    drop(s);
+    let _ = fs::remove_dir_all(root.join("m"));
+    fs::write(root.join("m"), "").unwrap();
+    assert!(store::upgrade(&root).is_err());
+}
+
+/// D-51: what was received is thrown away on request, and the next one starts anew.
+#[test]
+fn a_bad_partial_is_discarded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let p = s.partial(&Oh::new(Digest::of(b"x"))).unwrap();
+    fs::create_dir(p.payload()).unwrap();
+    fs::write(p.payload().join("f"), "bad").unwrap();
+    p.discard().unwrap();
+    assert!(!p.payload().exists());
+    p.discard().unwrap();
+}
+
+/// D-181: the file of an object as Nix gets it.
+#[test]
+fn a_file_for_nix_has_its_own_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let file = tmp.path().join("f");
+    fs::write(&file, "data").unwrap();
+    let (oh, _) = s.ingest_named(&file, Some("f"), &[]).unwrap();
+    let (path, hash) = s.nix_file(&oh, "f").unwrap().unwrap();
+    assert_eq!(
+        path,
+        fs::canonicalize(s.object_path(&oh).join("f")).unwrap()
+    );
+    assert_eq!(hash, xin_store::nar::nar_hash(&file).unwrap());
+    assert_ne!(hash, s.object_nar_hash(&oh).unwrap());
+    assert_eq!(s.nix_file(&oh, "g").unwrap(), None);
+}
