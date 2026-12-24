@@ -3570,3 +3570,24 @@ fn a_copied_closure_is_counted() {
     assert_eq!(to.copy_closure_from(&s, [top, mid]).unwrap(), 0);
     assert!([top, mid, input, lib.1].iter().all(|oh| to.has_object(oh)));
 }
+
+/// D-51: a download into a shared store that broke off leaves files of the user who ran it.
+/// Others can neither lock nor remove them, and need not.
+#[test]
+fn another_users_partial_is_not_ours() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = shared_store(tmp.path());
+    let oh = Oh::new(Digest::of(b"x"));
+    drop(s.partial(&oh).unwrap());
+    assert_eq!(s.clear_partials().unwrap(), 1, "ours goes");
+    // Root's, and not to be written to.
+    let lock = s
+        .root()
+        .join(format!("cache/partial/{}.lock", oh.digest.to_hex()));
+    symlink("/proc/version", &lock).unwrap();
+    assert_eq!(s.gc(&GcOptions::default()).unwrap().partials_removed, 0);
+    let ours = s.partial(&oh).unwrap();
+    fs::write(ours.payload(), "half").unwrap();
+    ours.finish();
+    assert!(fs::symlink_metadata(&lock).is_ok());
+}
