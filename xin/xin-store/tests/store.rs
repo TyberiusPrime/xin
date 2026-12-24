@@ -2484,3 +2484,51 @@ fn a_gc_lock_has_the_stores_mode() {
         );
     }
 }
+
+/// D-105: what a bookmark names stays, so a bookmark that can't be read stops a prune.
+#[test]
+fn a_prune_stops_at_a_bookmark_it_cannot_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let snaps: Vec<Snap> = (1..=2)
+        .map(|n| {
+            let snap = s
+                .put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(n))]))
+                .unwrap();
+            s.put_snapshot_result(&snap, &Value::object([("jobs", Value::object::<&str>([]))]))
+                .unwrap();
+            s.advance_head(&snap).unwrap();
+            snap
+        })
+        .collect();
+    s.set_bookmark("paper", &snaps[0]).unwrap();
+    let all_but_head = store_prune(jiff::Timestamp::now().as_millisecond() + 60_000);
+
+    let file = s.root().join("refs/bookmarks/paper");
+    fs::write(&file, "snap_").unwrap();
+    let e = s.prune_history(&all_but_head).unwrap_err().to_string();
+    assert!(e.contains("refs/bookmarks/paper"), "{e}");
+    fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+    let e = s.prune_history(&all_but_head).unwrap_err().to_string();
+    assert!(e.contains("refs/bookmarks/paper"), "{e}");
+    assert!(s.snapshot(&snaps[0]).is_ok());
+
+    // Not a bookmark: what a write that was interrupted left.
+    fs::write(s.root().join("refs/bookmarks/.paper.tmp"), "").unwrap();
+    s.set_bookmark("paper", &snaps[0]).unwrap();
+    assert!(s.prune_history(&all_but_head).unwrap().pruned.is_empty());
+    s.delete_bookmark("paper").unwrap();
+    assert_eq!(s.prune_history(&all_but_head).unwrap().pruned.len(), 1);
+    assert!(s.snapshot(&snaps[0]).is_err());
+}
+
+/// Prune all snapshots made before `before_ms`.
+fn store_prune(before_ms: i64) -> PruneOptions {
+    PruneOptions {
+        policy: Policy {
+            before_ms: Some(before_ms),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
