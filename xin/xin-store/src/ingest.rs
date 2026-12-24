@@ -675,3 +675,21 @@ pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stat_has_a_size_and_a_time() {
+        let of = |mtime: &str| FileStat {
+            stat: format!("12 1 2 100644 {mtime} 9.000000000"),
+            blob: Digest::of(b""),
+        };
+        let f = of("3.045999999");
+        assert_eq!((f.size(), f.mtime_ms()), (12, Some(3045)));
+        // Before 1970: -0.5 s.
+        assert_eq!(of("-1.500000000").mtime_ms(), Some(-500));
+        assert_eq!(of("?").mtime_ms(), None);
+    }
+}

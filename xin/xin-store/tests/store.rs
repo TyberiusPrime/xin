@@ -3325,14 +3325,21 @@ fn roots_of_a_shared_store_are_read_or_an_error() {
     }
 
     // The objects another process uses.
+    let processes = || -> Vec<_> {
+        fs::read_dir(s.root().join("tmp"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect()
+    };
+    let before = processes();
     let other = Store::open(s.root(), None).unwrap();
     other.protect([oh]).unwrap();
     assert!(s.gc(&GcOptions::default()).unwrap().deleted.is_empty());
-    let temp = fs::read_dir(s.root().join("tmp"))
+    let temp = processes()
+        .into_iter()
+        .find(|p| !before.contains(p))
         .unwrap()
-        .map(|e| e.unwrap().path().join("roots"))
-        .find(|p| p.exists())
-        .unwrap();
+        .join("roots");
     fs::remove_file(&temp).unwrap();
     fs::create_dir(&temp).unwrap();
     let e = s.gc(&GcOptions::default()).unwrap_err().to_string();
@@ -3431,4 +3438,135 @@ fn alternates_are_the_other_results() {
     assert_eq!(alternates, expected);
     fs::write(base.with_extension("alt").join("x.json"), "{").unwrap();
     assert!(s.alternates(&ih).is_err());
+}
+
+/// D-62: one reference per content; it leads to the data last given, and an object that
+/// stood for a reference goes with it.
+#[test]
+fn references_follow_their_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    assert!(s.references().unwrap().is_empty());
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    fs::write(&a, "data").unwrap();
+    fs::write(&b, "data").unwrap();
+    let (oh, _) = s.reference(&a, None, None).unwrap().unwrap();
+    assert_eq!(s.reference(&b, None, None).unwrap().unwrap().0, oh);
+    assert_eq!(s.reference_path(&oh).unwrap(), b);
+    assert_eq!(s.references().unwrap(), [(oh, b.clone())].into());
+
+    assert!(s.reference_changed(&oh).unwrap().is_none());
+    fs::remove_file(&b).unwrap();
+    let gone = s.reference_changed(&oh).unwrap().unwrap();
+    assert_eq!(gone.describe(), "it is gone");
+    // Not gone, but unreadable.
+    fs::write(&b, "other").unwrap();
+    fs::set_permissions(&b, Permissions::from_mode(0o000)).unwrap();
+    let e = s.reference_changed(&oh).unwrap_err().to_string();
+    assert!(e.contains(b.to_str().unwrap()), "{e}");
+
+    // The record can't be removed: the object stays.
+    let record = s
+        .root()
+        .join(format!("ext/{}.json", oh.digest.sharded_path()));
+    let shard = record.parent().unwrap();
+    fs::set_permissions(shard, Permissions::from_mode(0o500)).unwrap();
+    let e = s.trash(&oh).unwrap_err().to_string();
+    fs::set_permissions(shard, Permissions::from_mode(0o700)).unwrap();
+    assert!(e.contains(record.to_str().unwrap()), "{e}");
+    assert!(s.trash(&oh).unwrap() && !record.exists());
+
+    fs::remove_dir_all(s.root().join("ext")).unwrap();
+    fs::write(s.root().join("ext"), "").unwrap();
+    let e = s.references().unwrap_err().to_string();
+    assert!(e.contains("/ext"), "{e}");
+}
+
+/// Records and headers that can't be read are errors, not missing.
+#[test]
+fn unreadable_records_are_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let ih = s
+        .put_recipe(&Value::object([("v", Value::Int(1))]))
+        .unwrap();
+    let nix = nix_path("x");
+    assert_eq!(s.nix_import(&nix).unwrap(), None);
+    s.remove_nix_root(&nix).unwrap();
+    assert!(s.exec_records(&ih).unwrap().is_empty());
+    let runs = s.root().join("x").join(ih.digest.sharded_path());
+    let link = s.nix_root_link(&nix).unwrap();
+    for dir in [&s.nix_record_path(&nix), &link, &s.recipe_path(&ih)] {
+        let _ = fs::remove_file(dir);
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::create_dir_all(runs.parent().unwrap()).unwrap();
+    fs::write(&runs, "").unwrap();
+    for (r, file) in [
+        (s.nix_import(&nix).map(drop), s.nix_record_path(&nix)),
+        (s.remove_nix_root(&nix), link),
+        (s.recipe(&ih).map(drop), s.recipe_path(&ih)),
+        (s.exec_records(&ih).map(drop), runs),
+    ] {
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains(file.to_str().unwrap()), "{e}");
+    }
+
+    let header = tmp.path().join("no/xin-store.json");
+    fs::create_dir_all(&header).unwrap();
+    let root = header.parent().unwrap();
+    for e in [
+        Store::open(root, None).map(drop),
+        Store::open_unleased(root, None).map(drop),
+        store::upgrade(root).map(drop),
+    ] {
+        let e = e.unwrap_err();
+        assert!(!matches!(e.current_context(), StoreError::NotAStore(_)));
+    }
+    fs::remove_dir(&header).unwrap();
+    for e in [
+        Store::open(root, None).map(drop),
+        Store::open_unleased(root, None).map(drop),
+        store::upgrade(root).map(drop),
+    ] {
+        let e = e.unwrap_err();
+        assert!(matches!(e.current_context(), StoreError::NotAStore(_)));
+    }
+}
+
+/// D-148: in a shared store, only our own failures; they are ours here.
+#[test]
+fn our_failures_in_a_shared_store_are_ours_to_remove() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = shared_store(tmp.path());
+    let ih = Ih::parse(&format!("ih_{}", "ab".repeat(32))).unwrap();
+    s.keep_failed(s.stage().unwrap(), &ih, "1-x", "out")
+        .unwrap();
+    assert_eq!(s.gc_failed(false).unwrap(), 1);
+    assert!(s.list_failed().unwrap().is_empty());
+}
+
+/// D-43: how many objects a copy took, each once.
+#[test]
+fn a_copied_closure_is_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let NixSnapshot { s, input, lib, .. } = nix_snapshot(tmp.path());
+    let refers = |to: &[Oh]| {
+        let st = stage_dir(&s, "refers");
+        for (i, oh) in to.iter().enumerate() {
+            let target = format!("../../{}/data.tsv", oh.digest.sharded_path());
+            symlink(target, st.payload().join(format!("r{i}"))).unwrap();
+        }
+        let scan = ScanSpec {
+            candidates: to.iter().map(|oh| oh.digest).collect(),
+            ..Default::default()
+        };
+        s.commit(&st, &scan).unwrap().oh
+    };
+    let mid = refers(&[input]);
+    let top = refers(&[input, mid, lib.1]);
+    let to = Store::init(&tmp.path().join("to"), InitOptions::default()).unwrap();
+    assert_eq!(to.copy_closure_from(&s, [top, mid]).unwrap(), 4);
+    assert_eq!(to.copy_closure_from(&s, [top, mid]).unwrap(), 0);
+    assert!([top, mid, input, lib.1].iter().all(|oh| to.has_object(oh)));
 }

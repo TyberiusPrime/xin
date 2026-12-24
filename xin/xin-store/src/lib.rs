@@ -80,3 +80,21 @@ pub use store::{
 };
 pub use tree::{Node, TreeError, hash_path};
 pub use units::human;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lexical_paths() {
+        for (path, expected) in [
+            ("/a/./b/../c", "/a/c"),
+            ("/../../a", "/a"),
+            ("../lab/x/..", "../lab"),
+            ("a/../../b", "../b"),
+        ] {
+            assert_eq!(
+                super::lexical(path.as_ref()),
+                std::path::Path::new(expected)
+            );
+        }
+    }
+}

@@ -518,3 +518,35 @@ impl Store {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_so_many_files_are_listed() {
+        let of = |n: usize| {
+            let oh = Oh::new(Digest::of(b"x"));
+            let added = (0..n).map(|i| format!("f{i}").into_bytes()).collect();
+            RefChanged {
+                path: "/data".into(),
+                pinned: oh,
+                now: oh,
+                changed: vec![],
+                added,
+                removed: vec![],
+                old: BTreeMap::new(),
+                new: BTreeMap::new(),
+            }
+        };
+        // After the path and the hashes.
+        let files = |n| of(n).details()[2..].to_vec();
+        assert_eq!(files(MAX_LISTED).len(), MAX_LISTED);
+        let more = files(MAX_LISTED + 2);
+        assert_eq!(more.len(), MAX_LISTED + 1);
+        assert_eq!(more[MAX_LISTED], "  … and 2 more file(s)");
+        assert_eq!(of(1).describe(), "1 file (added: f0)");
+        assert_eq!(of(5).describe(), "5 files (added: f0, f1, f2, f3, f4)");
+        assert!(of(7).describe().ends_with("f4, … 2 more)"));
+    }
+}

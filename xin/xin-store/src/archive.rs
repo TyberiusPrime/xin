@@ -570,6 +570,45 @@ mod tests {
         root
     }
 
+    /// D-52: a tree sent by its shape alone comes out the same.
+    #[test]
+    fn a_layout_makes_the_same_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = sample(tmp.path());
+        // Executable for the group only: not for a store.
+        fs::set_permissions(src.join("a"), Permissions::from_mode(0o654)).unwrap();
+        let layout = Layout::of(&src).unwrap();
+        let back = Layout::from_value(&layout.to_value()).unwrap();
+        assert_eq!(back, layout);
+        assert_eq!(layout.total_size(), 5 + 100_000 + 10);
+        let exec: Vec<_> = layout.files().into_iter().filter(|f| f.exec).collect();
+        assert_eq!(exec.len(), 1);
+        assert_eq!(exec[0].rel, Path::new("run"));
+        let dest = tmp.path().join("copy");
+        let mut u = Unpacker::of_layout(&dest, &back).unwrap();
+        let mut all = Vec::new();
+        ContentReader::of_layout(&src, &layout)
+            .read_to_end(&mut all)
+            .unwrap();
+        u.write(&all).unwrap();
+        assert!(u.done());
+        assert_eq!(
+            crate::tree::hash_path(&dest).unwrap().oh(),
+            crate::tree::hash_path(&src).unwrap().oh()
+        );
+        for name in ["", ".", "..", "a/b"] {
+            let file = TreeRec::File {
+                x: false,
+                size: 0,
+                h: None,
+            };
+            let dir = TreeRec::Dir {
+                e: [(name.as_bytes().to_vec(), file)].into_iter().collect(),
+            };
+            assert!(dir.into_layout().is_err(), "{name:?}");
+        }
+    }
+
     #[test]
     fn stream_round_trip_with_resume() {
         let tmp = tempfile::tempdir().unwrap();
@@ -634,6 +673,18 @@ mod tests {
         let mut u = Unpacker::new(&tmp.path().join("bad"), &back).unwrap();
         let e = u.write(&all).unwrap_err().to_string();
         assert!(e.contains("b/c/d: content does not match"), "{e}");
+
+        // Complete already: nothing is left to ask for.
+        let done = tmp.path().join("later");
+        fs::write(done.join("a"), "first").unwrap();
+        let u = Unpacker::resume(&done, &back).unwrap();
+        assert!(u.done());
+        assert_eq!(u.offset(), node.total_size());
+        // Not where another thing is than a directory.
+        fs::write(tmp.path().join("file"), "").unwrap();
+        fs::write(tmp.path().join("file2"), "").unwrap();
+        assert!(Unpacker::new(&tmp.path().join("file"), &back).is_err());
+        assert!(Unpacker::resume(&tmp.path().join("file2/x"), &back).is_err());
 
         // A single-file object.
         let one = tmp.path().join("one");

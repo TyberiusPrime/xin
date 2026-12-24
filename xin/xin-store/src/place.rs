@@ -142,6 +142,10 @@ mod tests {
     fn overwrite_and_first_wins() {
         let d = tempfile::tempdir().unwrap();
         let dst = d.path().join("f");
+        // What is there already is kept; anything else that goes wrong is an error.
+        let nowhere = d.path().join("none/f");
+        let e = place_atomically_first_wins(&sibling_tmp(&dst), &nowhere, "a", Opts::mode(0o640));
+        assert_eq!(e.unwrap_err().kind(), io::ErrorKind::NotFound);
         place_atomically_overwrite(&sibling_tmp(&dst), &dst, "a", Opts::mode(0o640)).unwrap();
         place_atomically_overwrite(&sibling_tmp(&dst), &dst, "b", Opts::mode(0o640)).unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"b");
