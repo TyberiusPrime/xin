@@ -124,3 +124,104 @@ fn lookups_are_signed_trusted_and_survive_a_dead_server() {
         "no network while marked"
     );
 }
+
+/// D-48, D-49: what the server says to requests it can't answer, and to those at the limits.
+#[test]
+fn requests_at_and_over_the_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
+    let [oh, other] = ["hello\n", "other\n"].map(|text| {
+        fs::write(tmp.path().join("data"), text).unwrap();
+        store.ingest_from(&tmp.path().join("data"), &[]).unwrap().0
+    });
+    for (job, oh) in [("fine", oh), ("two", oh), ("two", other)] {
+        store
+            .claim(&ih(job), &[("out".to_owned(), oh)].into(), None)
+            .unwrap();
+    }
+    let key = SecretKey::generate("lab-1").unwrap();
+    let public = key.public();
+    let server = Arc::new(Server::bind("127.0.0.1:0", store, key, 2).unwrap());
+    let url = format!("http://{}", server.addr().unwrap());
+    std::thread::spawn({
+        let s = server.clone();
+        move || s.run()
+    });
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let read = |r: Result<ureq::http::Response<ureq::Body>, ureq::Error>| {
+        let mut r = r.unwrap();
+        let text = r.body_mut().read_to_vec().unwrap();
+        (r.status().as_u16(), String::from_utf8(text).unwrap())
+    };
+    let get = |path: &str| read(agent.get(&format!("{url}{path}")).call());
+    let post = |path: &str, body: &str| read(agent.post(&format!("{url}{path}")).send(body));
+
+    let content = format!("/v1/o/{oh}");
+    assert_eq!(get(&content), (200, "hello\n".into()));
+    assert_eq!(get(&format!("{content}?offset=4")), (200, "o\n".into()));
+    assert_eq!(get(&format!("{content}?offset=6")), (200, String::new()));
+    let fails = |(status, text): (u16, String), expected: u16, why: &str| {
+        assert!(status == expected && text.contains(why), "{status} {text}");
+    };
+    fails(
+        get(&format!("{content}?offset=7")),
+        416,
+        "beyond the end (6)",
+    );
+    fails(get(&format!("{content}?offset=x")), 400, "bad offset");
+    fails(get(&format!("{content}?from=1")), 400, "unknown parameter");
+    fails(get("/v1/o/x"), 400, "error");
+    fails(
+        get(&format!("/v1/m/{}", Oh::new(Digest::of(b"no")))),
+        404,
+        "no object",
+    );
+    fails(post(&content, ""), 405, "method not allowed");
+    fails(get("/v1/lookup"), 405, "method not allowed");
+    fails(post("/v1/info", ""), 405, "method not allowed");
+    fails(get("/v2"), 404, "no such endpoint");
+
+    let ask = |n: usize| {
+        let ihs = vec![Value::id(ih("fine")); n];
+        let v = Value::object([("v", Value::Int(1)), ("ihs", Value::Array(ihs))]);
+        post("/v1/lookup", &String::from_utf8(v.pretty()).unwrap())
+    };
+    assert_eq!(ask(10_000).0, 200);
+    fails(ask(10_001), 400, "at most 10000 ihs");
+    fails(post("/v1/lookup", "[]"), 400, "expected an object");
+    fails(
+        post("/v1/lookup", "{}"),
+        400,
+        "unsupported protocol version",
+    );
+
+    // A job with two results says so.
+    let marks = tmp.path().join("marks");
+    let remote = Remote::new("lab", &url, vec![public], &marks);
+    let hits = remote.lookup_many(&[ih("fine"), ih("two")]).hits;
+    assert_eq!(
+        (hits[&ih("fine")].conflicted, hits[&ih("two")].conflicted),
+        (false, true)
+    );
+
+    // The server's reason is in the client's.
+    let wrong = Remote::new("lab", &format!("{url}/v2"), vec![], &marks);
+    let down = wrong.lookup_many(&[ih("fine")]).down.unwrap();
+    assert!(
+        down.ends_with("status 404 no such endpoint: /v2/v1/lookup"),
+        "{down}"
+    );
+    // A mark without a reason, or with an odd one, counts too.
+    let until = Value::Int(jiff::Timestamp::now().as_second() + 60);
+    for why in [None, Some(Value::Int(1))] {
+        let mut m = BTreeMap::from([("until".to_owned(), until.clone())]);
+        m.extend(why.map(|w| ("why".to_owned(), w)));
+        fs::write(remote.mark_path(), Value::Object(m).pretty()).unwrap();
+        let down = remote.down().unwrap();
+        assert!(down.starts_with("unknown (marked down for"), "{down}");
+    }
+    server.stop();
+}

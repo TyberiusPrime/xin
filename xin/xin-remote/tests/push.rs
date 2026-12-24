@@ -193,3 +193,176 @@ fn push_copies_the_closure_nix_paths_and_claims() {
     assert_eq!(l.hits[&ih].outputs, outputs);
     srv.stop();
 }
+
+fn message(v: &Value) -> Vec<u8> {
+    let b = v.pretty();
+    [&u32::try_from(b.len()).unwrap().to_be_bytes()[..], &b].concat()
+}
+
+fn obj<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::object(fields)
+}
+
+/// Why the receiver stops at this input; it tells the sender the same.
+fn refused(to: &Store, input: &[u8]) -> String {
+    let mut out = Vec::new();
+    let e = receive(to, input, &mut out).unwrap_err().to_string();
+    let said = message(&obj([("error", Value::str(&e))]));
+    assert!(out.ends_with(&said), "{e}");
+    e
+}
+
+/// D-52: the receiver checks everything it is sent.
+#[test]
+fn a_receiver_stops_at_what_is_wrong() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = |name: &str| Store::init(&tmp.path().join(name), InitOptions::default()).unwrap();
+    let (from, to) = (init("from"), init("to"));
+    let ingest = |s: &Store, text: &str| {
+        fs::write(tmp.path().join("data"), text).unwrap();
+        s.ingest_from(&tmp.path().join("data"), &[]).unwrap().0
+    };
+    let (new, there) = (ingest(&from, "new"), ingest(&to, "there"));
+    let manifest = |oh: &Oh| Value::Object(from.wire_manifest(oh).unwrap());
+
+    let hello = message(&obj([("xin-push", Value::Int(1))]));
+    let nix = "/nix/store/00000000000000000000000000000000-none";
+    let have = message(&obj([(
+        "have?",
+        obj([
+            (
+                "objects",
+                Value::Array(vec![Value::id(new), Value::id(there)]),
+            ),
+            ("nix", Value::Array(vec![Value::str(nix)])),
+        ]),
+    )]));
+    let start = [&hello[..], &have].concat();
+    let then = |v: &Value| refused(&to, &[&start[..], &message(v)].concat());
+
+    // Framing.
+    snap!(refused(&to, b""), @"push protocol: the sender hung up");
+    snap!(refused(&to, &hello[..10]), @"failed to fill whole buffer");
+    snap!(refused(&to, &0x4000_0001_u32.to_be_bytes()), @"push protocol: a message of 1073741825 bytes");
+    snap!(refused(&to, &message(&Value::Null)), @"push protocol: a message that is not an object");
+    assert!(refused(&to, b"\0\0\0\x01{").contains("unreadable message"));
+    snap!(refused(&to, &message(&obj([("xin-push", Value::Int(2))]))), @"push protocol: not a version 1 push");
+    snap!(refused(&to, &[&hello[..], &hello].concat()), @"push protocol: expected `have?`");
+
+    // Objects.
+    snap!(then(&obj([("x", Value::Null)])), @r#"push protocol: unknown message with ["x"]"#);
+    snap!(then(&obj([("object", Value::Null)])), @"push protocol: expected an id");
+    snap!(then(&obj([("object", Value::id(there))])), @"push protocol: oh_[hash] was not asked for");
+    snap!(then(&obj([("object", Value::id(new))])), @"push protocol: expected a manifest");
+    let other = ingest(&from, "other");
+    snap!(then(&obj([("object", Value::id(new)), ("manifest", manifest(&other))])), @"push protocol: the manifest sent for oh_[hash] describes oh_[hash]");
+    let whole = obj([("object", Value::id(new)), ("manifest", manifest(&new))]);
+    let content = |data: &[u8]| refused(&to, &[&start[..], &message(&whole), data].concat());
+    assert!(content(b"old").contains("does not match the manifest"));
+    snap!(content(b"ne"), @"failed to fill whole buffer");
+    assert!(!to.has_object(&new));
+
+    // Nix paths.
+    let rec = |path: &str| {
+        NixImport {
+            path: NixPath::new(path).unwrap(),
+            nar_hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            nar_size: 1,
+            refs: vec![],
+            sigs: vec![],
+            mode: ImportMode::Rooted,
+        }
+        .to_value()
+    };
+    let unasked = nix.replace("none", "other");
+    assert!(then(&obj([("nix", rec(&unasked))])).ends_with("-other was not asked for"));
+    assert!(then(&obj([("nix", rec(nix))])).ends_with("expected a manifest or a layout"));
+    let both = [
+        ("nix", rec(nix)),
+        ("manifest", manifest(&new)),
+        ("layout", Value::Null),
+    ];
+    assert!(then(&obj(both)).ends_with("expected a manifest or a layout"));
+
+    // Claims.
+    let ih = Ih::new(Digest::of(b"job"));
+    let claim = |oh: Oh, recipe: Value| {
+        let c = [
+            ("ih", Value::id(ih)),
+            ("outputs", obj([("out", Value::id(oh))])),
+            ("recipe", recipe),
+        ];
+        obj([("claim", obj(c))])
+    };
+    snap!(then(&claim(new, Value::Null)), @"push protocol: claim of ih_[hash]: output oh_[hash] is not here");
+    snap!(then(&claim(there, obj([("v", Value::Int(1))]))), @"push protocol: the recipe sent for ih_[hash] hashes differently");
+    assert!(to.lookup(&ih).unwrap().is_none());
+    // Without a recipe or a record it is one.
+    let done = message(&obj([("done", Value::Bool(true))]));
+    let input = [&start[..], &message(&claim(there, Value::Null)), &done].concat();
+    receive(&to, &input[..], std::io::sink()).unwrap();
+    assert_eq!(to.lookup(&ih).unwrap().unwrap().outputs["out"], there);
+}
+
+/// D-52: a path the sender has as a copy goes as one; a receiver that stops says why, also
+/// when the sender only notices that it is gone.
+#[test]
+fn a_copied_nix_path_is_pushed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = |name: &str| Store::init(&tmp.path().join(name), InitOptions::default()).unwrap();
+    let (from, to) = (init("from"), init("to"));
+    let dir = tmp.path().join("dir");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("f"), "from Nix").unwrap();
+    let path = NixPath::new("/nix/store/00000000000000000000000000000000-copied").unwrap();
+    let copy = from.ingest_from(&dir, &[]).unwrap().0;
+    from.put_nix_import(&NixImport {
+        path: path.clone(),
+        nar_hash: from.object_nar_hash(&copy).unwrap(),
+        nar_size: 1,
+        refs: vec![],
+        sigs: vec![],
+        mode: ImportMode::Copied(copy),
+    })
+    .unwrap();
+    let st = from.stage().unwrap();
+    fs::write(st.payload(), format!("uses {path}\n")).unwrap();
+    let scan = ScanSpec {
+        nix: [(path.hash_part(), path.clone())].into_iter().collect(),
+        ..Default::default()
+    };
+    let oh = from.commit(&st, &scan).unwrap().oh;
+    let job = |job: &str| PushJob {
+        job: job.into(),
+        ih: Ih::new(Digest::of(job.as_bytes())),
+        outputs: [("out".to_owned(), oh)].into(),
+    };
+    let before = jiff::Timestamp::now().as_millisecond();
+    let pushed = push(&from, &to, &[job("a"), job("b")]);
+    assert_eq!((pushed.objects, pushed.nix), (1, 1));
+    let size = from.tree(&oh).unwrap().total_size() + "from Nix".len() as u64;
+    assert_eq!(pushed.bytes, size);
+    assert_eq!(pushed.claims.len(), 2);
+    assert_eq!(
+        to.nix_import(&path).unwrap().unwrap().mode,
+        ImportMode::Copied(copy)
+    );
+    let (_, record) = from.exec_records(&job("a").ih).unwrap().remove(0);
+    let Value::Object(record) = record else {
+        panic!()
+    };
+    let Value::Int(start) = record["start_ms"] else {
+        panic!()
+    };
+    assert!(start >= before && start <= jiff::Timestamp::now().as_millisecond());
+
+    // The pipe to the receiver is closed, but it left a message.
+    let (r, w) = std::io::pipe().unwrap();
+    drop(r);
+    let why = message(&obj([("error", Value::str("the disk is full"))]));
+    let e = send(&from, &[job("a")], "lab", &why[..], w).unwrap_err();
+    snap!(e.to_string(), @"the receiving store: the disk is full");
+    // Any other problem of ours stays ours.
+    let e = send(&from, &[job("a")], "lab", &why[..0], std::io::sink()).unwrap_err();
+    snap!(e.to_string(), @"push protocol: the receiver hung up");
+}
