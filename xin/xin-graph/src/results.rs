@@ -735,6 +735,81 @@ mod tests {
         assert_eq!(again.fixed, 0);
     }
 
+    /// A view made in a directory that has another one: what was a link is now a directory, or
+    /// the other way round. Nothing is made inside the object the old link led to.
+    #[test]
+    fn a_view_replaces_another_of_a_different_shape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = fs::canonicalize(tmp.path()).unwrap();
+        let store = Store::init(&t.join(".xin/store"), Default::default()).unwrap();
+        let object = |name: &str| {
+            let p = t.join(name);
+            fs::create_dir(&p).unwrap();
+            fs::write(p.join("text"), name).unwrap();
+            store.ingest_from(&p, &[]).unwrap().0
+        };
+        let (x, y) = (object("x"), object("y"));
+        let job = |id: &str, output: &str, oh| {
+            let outputs = BTreeMap::from([(output.to_owned(), oh)]);
+            BTreeMap::from([(id.to_owned(), outputs)])
+        };
+        let read = |p: PathBuf| fs::read_to_string(p.join("text")).unwrap();
+        let (flat, deep) = (job("a", "b", x), job("a/b", "out", y));
+
+        let dir = t.join("by-job");
+        view(&dir, &store, &flat).unwrap();
+        assert_eq!(read(dir.join("a/b")), "x");
+        let upd = view(&dir, &store, &deep).unwrap();
+        assert_eq!((upd.linked, upd.removed), (1, 1));
+        assert_eq!(read(dir.join("a/b/out")), "y");
+        assert_eq!(view(&dir, &store, &flat).unwrap().linked, 1);
+        assert_eq!(read(dir.join("a/b")), "x");
+
+        let dir = t.join("by-leaf");
+        let show = |jobs: &BTreeMap<String, BTreeMap<String, Oh>>, at: &str| {
+            let (id, outputs) = jobs.first_key_value().unwrap();
+            let leaf = Leaf {
+                at: at.into(),
+                job: id.clone(),
+                output: outputs.keys().next().unwrap().clone(),
+            };
+            let values = BTreeMap::from([(id.clone(), Ok(JobValue::Outputs(outputs.clone())))]);
+            assemble(&dir, &store, &[leaf], &values)
+        };
+        show(&flat, "qc").unwrap();
+        show(&deep, "qc/plots").unwrap();
+        assert_eq!(read(dir.join("qc/plots")), "y");
+        show(&flat, "qc").unwrap();
+        assert_eq!(read(dir.join("qc")), "x");
+
+        // An old link to referenced data (the user's own directory): nothing is put in there.
+        let data = t.join("data");
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("text"), "data").unwrap();
+        let Ok((reference, _)) = store.reference(&data, None, None).unwrap() else {
+            panic!()
+        };
+        show(&job("a", "b", reference), "qc").unwrap();
+        assert_eq!(read(dir.join("qc")), "data");
+        show(&deep, "qc/plots").unwrap();
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+        assert_eq!(read(dir.join("qc/plots")), "y");
+        show(&flat, "qc").unwrap();
+
+        // Both at once can't be: the second is refused.
+        let both = flat.iter().chain(&deep);
+        let both = both.map(|(k, v)| (k.clone(), v.clone())).collect();
+        let e = view(&t.join("both"), &store, &both).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+
+        // Someone's file is never replaced, and what is around it stays.
+        fs::remove_file(dir.join("qc")).unwrap();
+        fs::create_dir(dir.join("qc")).unwrap();
+        fs::write(dir.join("qc/notes"), "mine").unwrap();
+        assert!(show(&flat, "qc").is_err());
+        assert_eq!(fs::read_to_string(dir.join("qc/notes")).unwrap(), "mine");
+    }
+
     #[test]
     fn relative_paths() {
         let r = relative_to(
