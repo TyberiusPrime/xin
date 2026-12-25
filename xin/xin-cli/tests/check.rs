@@ -881,3 +881,53 @@ fn job_diff_shows_how_a_job_changed() {
         .status()
         .unwrap();
 }
+
+/// D-93: a job that differs sends the rest of its group to the end, and what was never built is
+/// not built by a check, also as an input of a job to check.
+#[test]
+fn a_check_leaves_what_likely_differs_for_last_and_builds_no_new_input() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let noise = "cat $in_r > f; head -c 8 /dev/urandom | od -x >> f";
+    // The `det` jobs are slower, so that a `rand` one is checked first.
+    let det = "sleep 0.2; cat $in_r > f";
+    project(
+        dir,
+        &[
+            ("rand/s1", &[("r", "r1")], noise, ""),
+            ("rand/s2", &[("r", "r2")], noise, ""),
+            ("rand/s3", &[("r", "r3")], noise, ""),
+            ("det/s1", &[("r", "r1")], det, ""),
+            ("det/s2", &[("r", "r2")], det, ""),
+            ("det/s3", &[("r", "r3")], det, ""),
+            ("sum", &[("d", "det/s1")], "cat $in_d/f > f", ""),
+        ],
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    let o = xin(dir, &["check", "-j", "1", "rand/*", "det/*"]);
+    let out = text(&o);
+    assert!(out.contains("3 same, 3 differ"), "{out}");
+    let found = |what: &str| -> Vec<usize> { out.match_indices(what).map(|(i, _)| i).collect() };
+    let (rand, det) = (found("DIFFERS   rand/s"), found("same      det/s"));
+    assert!(
+        rand.len() == 3 && det.len() == 3 && rand[0] < det[0] && det[2] < rand[1],
+        "one rand job, the det jobs, the other rand jobs: {out}"
+    );
+
+    fs::write(dir.join("r1"), "changed").unwrap();
+    let built = || -> usize {
+        let runs = fs::read_dir(dir.join(".xin/store/r")).unwrap();
+        runs.map(|sh| fs::read_dir(sh.unwrap().path()).unwrap().count())
+            .sum()
+    };
+    let before = built();
+    let o = xin(dir, &["check", "sum"]);
+    let out = text(&o);
+    assert!(out.contains("skipped   sum"), "{out}");
+    assert_eq!(built(), before, "{out}");
+}
