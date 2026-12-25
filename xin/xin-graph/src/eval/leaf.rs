@@ -646,6 +646,63 @@ fn write_literal(
 mod tests {
     use super::*;
 
+    /// A `nix` node that selects several outputs: each by the name that picks it, also where
+    /// `out` isn't among them (nixpkgs' openssl installs `bin` and `man`).
+    #[test]
+    fn several_outputs_by_name() {
+        use xin_sandbox::Select;
+        let paths = |names: &[&str]| -> Vec<NixPath> {
+            names
+                .iter()
+                .map(|n| NixPath::from_basename(&format!("{}-{n}", "a".repeat(32))).unwrap())
+                .collect()
+        };
+        let attr = |a: Option<&str>| Select::Attr(a.map(str::to_owned));
+        // What it says: the first line, and the outputs' names.
+        let said = |select: &Select, names: &[&str]| {
+            let text = several_outputs(select, &paths(names));
+            let mut lines = text.lines();
+            let first = lines.next().unwrap().to_owned();
+            let outputs: Vec<String> = lines
+                .map(|l| l.split_whitespace().next().unwrap().to_owned())
+                .collect();
+            (first, outputs.join(" "))
+        };
+        assert_eq!(
+            said(&attr(Some("perl")), &["perl-5.40.0-man", "perl-5.40.0"]),
+            (
+                "selects 2 outputs of perl-5.40.0; pick one with `attr: \"perl^out\"`:".into(),
+                "man out".into()
+            )
+        );
+        assert_eq!(
+            said(&attr(None), &["x", "x-dev"]).0,
+            "selects 2 outputs of x; pick one with `attr: \"default^out\"`:"
+        );
+        assert_eq!(
+            said(
+                &attr(Some("openssl^bin,man")),
+                &["openssl-3.0.15-bin", "openssl-3.0.15-man"]
+            ),
+            (
+                "selects 2 outputs of openssl-3.0.15; pick one with `attr: \"openssl^bin\"`:"
+                    .into(),
+                "bin man".into()
+            )
+        );
+        // Names that begin alike.
+        assert_eq!(
+            said(
+                &Select::Expr("e".into()),
+                &["zlib-1.3-doc", "zlib-1.3-dev", "zlib-1.3-devdoc"]
+            ),
+            (
+                "selects 3 outputs of zlib-1.3; pick one in the expression, e.g. `(…).doc`:".into(),
+                "doc dev devdoc".into()
+            )
+        );
+    }
+
     #[test]
     fn a_literal_is_hashed_as_it_would_be_committed() {
         // D-147: a dry run hashes a literal instead of writing it.
