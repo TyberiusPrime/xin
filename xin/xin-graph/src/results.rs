@@ -112,8 +112,7 @@ fn resolve(
 /// Make the link of `leaf` in `dir` point at `to` (a relative link if it is in the store).
 fn link_leaf(dir: &Path, leaf: &Leaf, to: &Path, in_store: bool) -> io::Result<()> {
     let link = dir.join(&leaf.at);
-    let parent = link.parent().expect("below dir");
-    fs::create_dir_all(parent)?;
+    let parent = &parent_of(dir, &link)?;
     let target = if in_store {
         relative_to(to, &fs::canonicalize(parent)?)
     } else {
@@ -124,6 +123,40 @@ fn link_leaf(dir: &Path, leaf: &Leaf, to: &Path, in_store: bool) -> io::Result<(
         fs_err::os::unix::fs::symlink(&target, &link)?;
     }
     Ok(())
+}
+
+/// Make the directory `link` (below `dir`) goes in, and return it. Below `dir`, no symlink is
+/// followed: it leads into an object, or to the user's referenced data.
+fn parent_of(dir: &Path, link: &Path) -> io::Result<PathBuf> {
+    let parent = link.parent().expect("below dir");
+    for p in parent.ancestors().take_while(|p| *p != dir) {
+        if fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{}: a link; it can't also be the directory of {}",
+                    p.display(),
+                    link.display()
+                ),
+            ));
+        }
+    }
+    fs::create_dir_all(parent)?;
+    Ok(parent.to_owned())
+}
+
+/// Remove the links below `dir` that aren't in `keep`, and the directories without files:
+/// before new links are made, as a new one may need a directory where a link was, or the other
+/// way round. Returns how many links were removed.
+fn clear(dir: &Path, keep: &BTreeSet<PathBuf>) -> io::Result<usize> {
+    let mut links = Vec::new();
+    collect_links(dir, &mut links)?;
+    links.retain(|l| !keep.contains(l));
+    for l in &links {
+        remove_link(l)?;
+    }
+    remove_empty_below(dir)?;
+    Ok(links.len())
 }
 
 /// The outcome of assembling a view.
@@ -156,7 +189,7 @@ pub fn assemble(
         dir: dir.to_owned(),
         ..Default::default()
     };
-    let mut keep = BTreeSet::new();
+    let mut links = Vec::new();
     for leaf in leaves {
         let value = |id: &str| {
             values
@@ -165,23 +198,15 @@ pub fn assemble(
                 .unwrap_or_else(|| Err("not evaluated".into()))
         };
         match resolve(store, leaf, value) {
-            Ok((to, in_store)) => {
-                link_leaf(dir, leaf, &to, in_store)?;
-                keep.insert(dir.join(&leaf.at));
-                out.linked += 1;
-            }
-            Err(why) => {
-                remove_link(&dir.join(&leaf.at))?;
-                out.missing.push((leaf.at.clone(), why));
-            }
+            Ok((to, in_store)) => links.push((leaf, to, in_store)),
+            Err(why) => out.missing.push((leaf.at.clone(), why)),
         }
     }
-    let mut links = Vec::new();
-    collect_links(dir, &mut links)?;
-    for l in links.into_iter().filter(|l| !keep.contains(l)) {
-        remove_link(&l)?;
+    clear(dir, &links.iter().map(|(l, ..)| dir.join(&l.at)).collect())?;
+    for (leaf, to, in_store) in links {
+        link_leaf(dir, leaf, &to, in_store)?;
+        out.linked += 1;
     }
-    remove_empty_below(dir)?;
     Ok(out)
 }
 
@@ -311,37 +336,6 @@ fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Link `outputs` of job `id` (those in the store), adding the links to `keep`.
-fn link_outputs(
-    dir: &Path,
-    store: &Store,
-    id: &str,
-    outputs: &BTreeMap<String, Oh>,
-    upd: &mut ResultsUpdate,
-    keep: &mut BTreeSet<PathBuf>,
-) -> io::Result<()> {
-    for (name, oh) in outputs {
-        if !store.available(oh) {
-            upd.absent += 1;
-            upd.missing.push(format!("{id}/{name}"));
-            continue;
-        }
-        let link = dir.join(id).join(name);
-        fs::create_dir_all(link.parent().expect("has parent"))?;
-        let target = relative_to(
-            &store.link_target(oh)?,
-            &fs::canonicalize(link.parent().expect("parent"))?,
-        );
-        if fs::read_link(&link).ok().as_deref() != Some(&target) {
-            remove_link(&link)?;
-            fs_err::os::unix::fs::symlink(&target, &link)?;
-        }
-        upd.linked += 1;
-        keep.insert(link);
-    }
-    Ok(())
-}
-
 fn remove_link(link: &Path) -> io::Result<()> {
     match fs::symlink_metadata(link) {
         Ok(m) if m.file_type().is_symlink() => fs::remove_file(link),
@@ -362,16 +356,28 @@ pub fn view(
     jobs: &BTreeMap<String, BTreeMap<String, Oh>>,
 ) -> io::Result<ResultsUpdate> {
     let mut upd = ResultsUpdate::default();
-    let mut keep = BTreeSet::new();
-    fs::create_dir_all(dir)?;
+    let mut leaves = Vec::new();
     for (id, outputs) in jobs {
-        link_outputs(dir, store, id, outputs, &mut upd, &mut keep)?;
+        for (name, oh) in outputs {
+            let at = format!("{id}/{name}");
+            if !store.available(oh) {
+                upd.absent += 1;
+                upd.missing.push(at);
+                continue;
+            }
+            let leaf = Leaf {
+                at,
+                job: id.clone(),
+                output: name.clone(),
+            };
+            leaves.push((leaf, store.link_target(oh)?));
+        }
     }
-    let mut links = Vec::new();
-    collect_links(dir, &mut links)?;
-    for l in links.into_iter().filter(|l| !keep.contains(l)) {
-        remove_link(&l)?;
-        upd.removed += 1;
+    fs::create_dir_all(dir)?;
+    upd.removed = clear(dir, &leaves.iter().map(|(l, _)| dir.join(&l.at)).collect())?;
+    for (leaf, to) in &leaves {
+        link_leaf(dir, leaf, to, true)?;
+        upd.linked += 1;
     }
     remove_empty_dirs(dir)?;
     Ok(upd)
