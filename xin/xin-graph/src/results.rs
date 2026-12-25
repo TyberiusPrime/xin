@@ -816,6 +816,51 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("qc/notes")).unwrap(), "mine");
     }
 
+    /// An error other than "not there" is one; a view that isn't there is empty.
+    #[test]
+    fn a_view_that_cant_be_read_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        assert_eq!(remove_view(&t.join("none")).unwrap(), 0);
+        fs::write(t.join("file"), "").unwrap();
+        assert!(remove_view(&t.join("file")).is_err());
+        assert!(remove_view(&t.join("file/below")).is_err());
+        assert!(remove_link(&t.join("file/below")).is_err());
+        assert!(remove_link(&t.join("file")).is_err());
+        assert!(remove_link(&t.join("none")).is_ok());
+        assert!(remove_empty_below(&t.join("file")).is_err());
+        assert!(remove_empty_below(&t.join("none")).is_ok());
+        assert!(remove_empty_dirs(&t.join("file")).is_err());
+        assert!(view_dirs(&t.join("file")).is_err());
+        assert!(view_dirs(&t.join("none")).unwrap().is_empty());
+        fs::create_dir(t.join("from")).unwrap();
+        assert!(install(&t.join("from"), &t.join("file/below")).is_err());
+        // Empty directories go, files and what they are in stay, and so does the directory.
+        fs::create_dir_all(t.join("view/a/b")).unwrap();
+        fs::create_dir_all(t.join("view/c")).unwrap();
+        fs::write(t.join("view/c/mine"), "").unwrap();
+        remove_empty_below(&t.join("view")).unwrap();
+        assert!(!t.join("view/a").exists() && t.join("view/c/mine").exists());
+    }
+
+    #[test]
+    fn the_object_of_a_path() {
+        let hex = "ab".repeat(32);
+        let oh = Some(Oh::new(Digest::from_hex(&hex).unwrap()));
+        let of = |p: String| object_of(Path::new(&p));
+        assert_eq!(of(format!("../.xin/store/o/ab/{hex}")), oh);
+        assert_eq!(of(format!("/o/x/o/ab/{hex}/sub/file")), oh);
+        for no in [
+            format!("/s/o/cd/{hex}"),
+            format!("/s/m/ab/{hex}"),
+            "/s/o/ab/abc".into(),
+            "/s/o/ab".into(),
+            String::new(),
+        ] {
+            assert_eq!(of(no.clone()), None, "{no}");
+        }
+    }
+
     #[test]
     fn relative_paths() {
         let r = relative_to(

@@ -2406,6 +2406,49 @@ fn jobs_with_a_prelude_share_a_host() {
         "cold: it was the last job of its host to run"
     );
     assert!(events.lock().unwrap().is_empty());
+
+    // An idle host's memory goes to a job that needs it: `big` fits beside `slow` only without
+    // the host, and `slow` runs until `big` is done.
+    let third = "import sys\nopen('f', 'w').write(INDEX + '-' + open(sys.argv[1] + '/d').read())\n";
+    let mut g = graph([third; 3]);
+    let more = parse(
+        r#"{"xin": 1, "nodes": {
+        "base": {"kind": "ingest", "drv": {"path": "base"}},
+        "job1": {"kind": "ingest", "drv": {"path": "base"}},
+        "job2": {"kind": "ingest", "drv": {"path": "base"}},
+        "job3": {"kind": "ingest", "drv": {"path": "base"}},
+        "slow": {"kind": "build", "drv": {"base": "base", "script": "sleep 30; echo > f"},
+                 "meta": {"resources": {"memory": "1G"}}},
+        "big": {"kind": "build", "drv": {"base": "base", "script": "echo > f",
+                 "inputs": {"a": "job1", "b": "job2", "c": "job3"}},
+                 "meta": {"resources": {"memory": "7G"}}}}}"#,
+    )
+    .unwrap();
+    for id in ["slow", "big"] {
+        g.nodes.insert(id.into(), more.nodes[id].clone());
+    }
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let cx = Context {
+        interrupt: Some(&stop),
+        ..cx
+    };
+    let budget = Budget {
+        cpus: vec![0, 1, 2],
+        memory_bytes: 8 << 30,
+    };
+    *last.borrow_mut() = evaluate_with(&cx, &g, &[], budget, &mut |id, _| {
+        if id == "big" {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    })
+    .unwrap();
+    assert_eq!(fork_of("job3"), "forked");
+    assert_eq!(kind(&status_of("big")), "built");
+    assert!(
+        matches!(status_of("slow"), Status::Superseded { .. }),
+        "big ran only after slow: {:?}",
+        status_of("slow")
+    );
 }
 
 #[test]
@@ -2683,4 +2726,35 @@ fn a_failed_remake_fails_later_users_too() {
         );
     }
     assert_eq!(kind(status(&e, "slow")), "built");
+}
+
+/// §5.2: an output that holds the project's path is refused, as it wouldn't mean the same
+/// elsewhere. And what a dry run says a job takes is what it took (D-147).
+#[test]
+fn the_projects_path_is_not_for_outputs() {
+    if !scoped("the_projects_path_is_not_for_outputs") {
+        return;
+    }
+    let p = project();
+    let graph = |script: &str| {
+        format!(
+            r#"{{"xin": 1, "nodes": {{
+            "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+            "a": {{"kind": "build", "drv": {{"base": "base", "script": "{script}"}}}}}}}}"#
+        )
+    };
+    let root = fs::canonicalize(&p.root).unwrap();
+    let e = p.eval(&graph(&format!("echo {}/data > f", root.display())), &[]);
+    let Status::Failed { why, .. } = status(&e, "a") else {
+        panic!("{:?}", status(&e, "a"))
+    };
+    assert!(why.contains("project root"), "{why}");
+
+    let fine = graph("sleep 0.3; echo data > f");
+    assert!(p.eval(&fine, &[]).ok());
+    let g = parse(&fine).unwrap();
+    let ids: Vec<String> = g.nodes.keys().cloned().collect();
+    let walls = xin_graph::eval::expected_walls(&p.store, &g, &ids);
+    assert_eq!(walls.keys().collect::<Vec<_>>(), ["a"]);
+    assert!((300..60_000).contains(&walls["a"]), "{walls:?}");
 }

@@ -280,6 +280,28 @@ mod tests {
     }
 
     #[test]
+    fn the_machine_is_measured_and_a_thread_pinned() {
+        let b = Budget::detect();
+        let kib = |field: &str| -> u64 {
+            let m = fs_err::read_to_string("/proc/meminfo").unwrap();
+            let l = m.lines().find(|l| l.starts_with(field)).unwrap().to_owned();
+            l.split_whitespace().nth(1).unwrap().parse().unwrap()
+        };
+        let total = kib("MemTotal:") * 1024;
+        assert!(b.memory_bytes > total / 1000 && b.memory_bytes <= total / 10 * 9);
+        let n = std::thread::available_parallelism().unwrap().get();
+        assert!(!b.cpus.is_empty() && b.cpus.len() >= n);
+        assert!(b.cpus.is_sorted());
+        std::thread::spawn(move || {
+            let last = *b.cpus.last().unwrap();
+            pin_thread(&[last, libc::CPU_SETSIZE as usize]);
+            assert_eq!(allowed_cpus(), [last]);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn limits() {
         let b = Budget {
             cpus: vec![0, 1, 2, 3],

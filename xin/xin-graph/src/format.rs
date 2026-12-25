@@ -3388,10 +3388,145 @@ mod tests {
     #[test]
     fn sizes_and_durations() {
         assert_eq!(parse_size("512M"), Some(512 << 20));
+        for (unit, bits) in [("K", 10), ("k", 10), ("m", 20), ("G", 30), (" T", 40)] {
+            assert_eq!(parse_size(&format!("3{unit}")), Some(3 << bits), "{unit}");
+        }
+        for bad in ["0", "0G", "G", "", "-1G", "1.5G", "99999999999T"] {
+            assert_eq!(parse_size(bad), None, "{bad}");
+        }
+        for (unit, secs) in [("s", 1), ("m", 60), ("h", 3600), ("d", 86400)] {
+            let want = Duration::from_secs(2 * secs);
+            assert_eq!(parse_duration(&format!("2{unit}")), Some(want), "{unit}");
+        }
+        assert_eq!(parse_duration("0s"), None);
         assert_eq!(parse_size("1000"), Some(1000));
         assert_eq!(parse_size("1X"), None);
         assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
         assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86400)));
         assert_eq!(parse_duration("3"), None);
+    }
+
+    /// The limits of values: the last that is right, and the first that isn't.
+    #[test]
+    fn values_at_their_limits() {
+        let build = |drv: &str, meta: &str| {
+            format!(
+                r#"{{"xin":1,"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},
+                "a":{{"kind":"build","drv":{{"base":"b"{drv}}},"meta":{{{meta}}}}}}}}}"#
+            )
+        };
+        let resources = |r: &str| build(r#","script":"x""#, &format!(r#""resources":{{{r}}}"#));
+        let node = |g: &str| match parse(g).unwrap().nodes.remove("a") {
+            Some(Node::Build(b)) => b,
+            _ => panic!(),
+        };
+        let r = node(&resources(r#""cpus":1,"memory":1,"timeout":1,"pids":1"#)).resources;
+        assert_eq!(
+            (r.cpus, r.memory_bytes, r.timeout, r.pids),
+            (
+                Cpus::Count(1),
+                Some(1),
+                Some(Duration::from_secs(1)),
+                Some(1)
+            )
+        );
+        let input = r#","script":"x","inputs":{"i":"b","l":["b","b"]}"#;
+        let args = |a: &str| build(&format!(r#"{input},"args":[{a}]"#), "");
+        // Several paths are several arguments: alone, not as a part of one.
+        assert_eq!(node(&args(r#"[{"input":"l"}]"#)).args.len(), 1);
+        node(&args(r#"["--in=",{"input":"i","path":"a/b"}]"#));
+        let argv = |a: &str| build(&format!(r#","argv":{a}"#), "");
+        assert_eq!(node(&argv(r#"["x"]"#)).argv, [b"x".to_vec()]);
+
+        let tar = |n: u32| {
+            format!(
+                r#"{{"xin":1,"nodes":{{"f":{{"kind":"fetch","drv":{{"url":"https://a/x","unpack":"tar","strip":{n}}}}}}}}}"#
+            )
+        };
+        parse(&tar(99)).unwrap();
+        let flake = |path: &str| {
+            format!(
+                r#"{{"xin":1,"nodes":{{"n":{{"kind":"nix","drv":{{"flake":"f","attr":"a","override_inputs":{{"{path}":"g"}}}}}}}}}}"#
+            )
+        };
+        for path in ["nixpkgs", "my-utils/nix_pkgs2"] {
+            parse(&flake(path)).unwrap();
+        }
+        let store = |name: &str| {
+            format!(r#"{{"xin":1,"stores":[{{"name":"{name}","path":"/l"}}],"nodes":{{}}}}"#)
+        };
+        parse(&store("a.B_c-1")).unwrap();
+        // The same id twice is no contradiction.
+        parse(
+            r#"{"xin":1,"stores":[{"name":"a","path":"/l","id":"x"},{"name":"b","path":"/l","id":"x"}],"nodes":{}}"#,
+        )
+        .unwrap();
+        let errors = [
+            resources(r#""memory":0"#),
+            resources(r#""timeout":0"#),
+            resources(r#""pids":0"#),
+            args(r#"["--in=",{"input":"l"}]"#),
+            args(r#"{"input":"i","path":""}"#),
+            args(r#"{"input":"i","path":"/a"}"#),
+            args(r#"{"input":"i","path":"a/../.."}"#),
+            argv("[]"),
+            build(r#","script":"x","argv":["x"]"#, ""),
+            build(r#","script":"x","outputs":["a","a"]"#, ""),
+            build(r#","script":"x","outputs":["a/b"]"#, ""),
+            tar(100),
+            flake("a//b"),
+            flake("a b"),
+            store(""),
+            store("a/b"),
+            r#"{"xin":1,"retention":{"last_per_target":0},"nodes":{}}"#.into(),
+            // Refused although no build is involved: a Nix node's inputs.
+            r#"{"xin":1,"nodes":{"n":{"kind":"nix","drv":{"flake":"f","expr":"x","inputs":{"i":"nope"}}}}}"#
+                .into(),
+            r#"{"xin":1,"nodes":{"n":{"kind":"build","drv":{"base":"n","script":"x"}}}}"#.into(),
+        ]
+        .map(|g| err(&g));
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        a.meta.resources.memory: expected bytes or a size like "8G"
+        a.meta.resources.timeout: expected seconds or a duration like "2h"
+        a.meta.resources.pids: expected a positive integer
+        a.drv.args[0]: "l" has several paths, which are several arguments, not part of one
+        a.drv.args[0]: "": a path inside the input is relative, without `..`
+        a.drv.args[0]: "/a": a path inside the input is relative, without `..`
+        a.drv.args[0]: "a/../..": a path inside the input is relative, without `..`
+        a.drv: needs `script` or a non-empty `argv`
+        a.drv: `script` and `argv` are mutually exclusive
+        a.drv.outputs: invalid or duplicate output "a"
+        a.drv.outputs: invalid or duplicate output "a/b"
+        f.drv.strip: expected a small integer
+        n.drv.override_inputs.a//b: an input path is `/`-separated input names (letters, digits, _ and -): `nixpkgs`, `utils/nixpkgs`
+        n.drv.override_inputs.a b: an input path is `/`-separated input names (letters, digits, _ and -): `nixpkgs`, `utils/nixpkgs`
+        stores[0].name: expected [A-Za-z0-9._-]+
+        stores[0].name: expected [A-Za-z0-9._-]+
+        retention.last_per_target: expected a whole number of at least 1, or null
+        n.drv.inputs.i: no node "nope"
+        n: dependency cycle: n -> n
+        "#);
+    }
+
+    #[test]
+    fn what_a_node_is_for_others() {
+        let g = parse(
+            r#"{"xin":1,"nodes":{
+            "raw/f":{"kind":"fetch","drv":{"url":"https://a/x"}},
+            "raw/g":{"kind":"fetch","drv":{"url":"https://a/x"},"meta":{"ephemeral":true}},
+            "raw/h":{"kind":"fetch","drv":{"url":"https://a/y"}},
+            "i":{"kind":"ingest","drv":{"path":"x"}},
+            "abs":{"kind":"nix","drv":{"flake":"/p/flake","attr":"a"}},
+            "rel":{"kind":"nix","drv":{"flake":"path:./flake","attr":"a"}},
+            "hub":{"kind":"nix","drv":{"flake":"github:a/b","attr":"a"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(g.group_of("raw/f"), "raw/*fetch");
+        assert_eq!(g.group_of("i"), "*leaf");
+        let n = |id: &str| &g.nodes[id];
+        assert!(n("raw/f").same_recipe(n("raw/g")) && !n("raw/f").same_recipe(n("raw/h")));
+        assert_eq!(n("abs").local_flake(), Some("/p/flake"));
+        assert_eq!(n("rel").local_flake(), Some("./flake"));
+        assert_eq!((n("hub").local_flake(), n("i").local_flake()), (None, None));
     }
 }
