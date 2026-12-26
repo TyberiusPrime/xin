@@ -2758,3 +2758,73 @@ fn the_projects_path_is_not_for_outputs() {
     assert_eq!(walls.keys().collect::<Vec<_>>(), ["a"]);
     assert!((300..60_000).contains(&walls["a"]), "{walls:?}");
 }
+
+/// What runs again to bring back collected bytes (D-115, D-146) is running or fetching like
+/// any other work: not a cancelled job of an earlier version.
+#[test]
+fn work_done_again_is_shown_as_running() {
+    if !scoped("work_done_again_is_shown_as_running") {
+        return;
+    }
+    let p = project();
+    let upstream = p.root.join("upstream.txt");
+    fs::write(&upstream, "data\n").unwrap();
+    let graph = |v: &str| {
+        format!(
+            r#"{{"xin": 1, "nodes": {{
+  "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+  "dl": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}},
+  "mid": {{"kind": "build", "drv": {{"base": "base", "script": "sleep 0.3; echo m > f"}}, "meta": {{"ephemeral": true}}}},
+  "top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"d": "dl", "m": "mid"}}, "script": "cat $in_d $in_m/f > f; echo {v} >> f"}}}}
+}}}}"#,
+            upstream.display()
+        )
+    };
+    let e = p.eval(&graph("v1"), &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    let Status::Built { outputs, .. } = status(&e, "mid") else {
+        panic!("{:?}", status(&e, "mid"))
+    };
+    let Status::Fetched { oh, .. } = status(&e, "dl") else {
+        panic!("{:?}", status(&e, "dl"))
+    };
+    for oh in outputs.values().chain([oh]) {
+        assert!(p.store.trash(oh).unwrap());
+    }
+
+    let seen = std::sync::Mutex::new(vec![]);
+    let load = |l: &xin_graph::eval::Load| seen.lock().unwrap().push(l.clone());
+    let g = parse(&graph("v2")).unwrap();
+    let cx = Context {
+        store: &p.store,
+        sup: &p.sup,
+        root: &p.root,
+        lock: &p.root.join("xin.lock"),
+        attached: &p.attached,
+        remotes: &[],
+        hosts: None,
+        check: None,
+        load: Some(&load),
+        interrupt: None,
+        drain: None,
+        exit: None,
+        plan: None,
+    };
+    let e = evaluate_with(&cx, &g, &[], Budget::detect(), &mut |_, _| {}).unwrap();
+    assert!(e.ok(), "{:?}", e.nodes);
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.iter().all(|l| l.stopping == 0), "{seen:?}");
+    let task = |id: &str| {
+        seen.iter()
+            .find_map(|l| Some((l, l.jobs.iter().find(|t| t.id == id)?)))
+            .unwrap_or_else(|| panic!("{id} never ran: {seen:?}"))
+    };
+    let (l, mid) = task("mid");
+    assert!(l.running > 0 && !mid.network, "{l:?}");
+    // As long as its last run.
+    let expected = mid.expected.unwrap().as_millis();
+    assert!((300..60_000).contains(&expected), "{expected}");
+    let (l, dl) = task("dl");
+    assert!(l.fetching > 0 && dl.network, "{l:?}");
+    assert_eq!(dl.expected, None);
+}
