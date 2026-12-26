@@ -182,7 +182,7 @@ pub(super) struct Engine<'a, 'f> {
     task_started: HashMap<u64, Instant>,
     next_task: u64,
     cancels: HashMap<u64, Arc<AtomicBool>>,
-    /// Running remakes (D-146): not a version's tasks. Like downloads they serve whoever
+    /// Running remakes, jobs and fetches (D-115, D-146): not a version's tasks. Like downloads they serve whoever
     /// waits for their objects, so a new version neither cancels nor takes them over.
     remakes: HashMap<u64, String>,
     /// Stops starting new work; running jobs finish, then it is returned.
@@ -721,7 +721,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             let task = self.new_task();
             self.hold_hosts(task, hosts);
             // Not the version's: like a remake, it reports to whoever waits then.
-            if remake_of(&id).is_none() {
+            if remake_of(&id).is_some() {
+                self.remakes.insert(task, job.clone());
+            } else {
                 self.run.tasks.insert(task, id.clone());
             }
             self.spawn(scope, move || {
@@ -1299,6 +1301,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.lock.merge(lock);
                 if let Some(job) = remake_of(&id) {
                     let job = job.to_owned();
+                    self.remakes.remove(&task);
                     return self.refetched(&job, result);
                 }
                 let Some(result) = self.ours(task, result) else {
@@ -1584,12 +1587,13 @@ impl<'a, 'f> Engine<'a, 'f> {
         let is_fetch = |id: &String| matches!(graph.nodes.get(id), Some(Node::Fetch { .. }));
         let is_netbuild =
             |id: &String| matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.net);
-        let fetching = run.tasks.values().filter(|id| is_fetch(id)).count();
-        let netbuilding = run.tasks.values().filter(|id| is_netbuild(id)).count();
-        let running = run.tasks.len() - fetching - netbuilding;
-        let mut jobs: Vec<Task> = run
-            .tasks
-            .iter()
+        // Remakes too: they work for this version, or for whoever needs their outputs next.
+        let tasks = || run.tasks.iter().chain(&self.remakes);
+        let fetching = tasks().filter(|(_, id)| is_fetch(id)).count();
+        let netbuilding = tasks().filter(|(_, id)| is_netbuild(id)).count();
+        let live = tasks().count();
+        let running = live - fetching - netbuilding;
+        let mut jobs: Vec<Task> = tasks()
             .filter_map(|(task, id)| {
                 Some(Task {
                     id: id.clone(),
@@ -1628,7 +1632,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             downloading: self.transfers.waiting(),
             fetching: fetching + self.fetches.len(),
             netbuilding,
-            stopping: self.in_flight.saturating_sub(run.tasks.len()),
+            stopping: self.in_flight.saturating_sub(live),
             draining: self.draining(),
             jobs,
         });

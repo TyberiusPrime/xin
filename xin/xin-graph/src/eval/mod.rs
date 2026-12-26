@@ -389,7 +389,8 @@ pub struct Context<'a> {
 }
 
 /// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current
-/// version's nodes, but for `stopping`.
+/// version's nodes, but for `stopping`. A job or fetch done again for its collected outputs
+/// counts as running or fetching, also if its node is done.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Load {
     /// Nodes of the version.
