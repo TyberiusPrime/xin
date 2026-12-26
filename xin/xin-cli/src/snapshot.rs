@@ -1307,11 +1307,14 @@ const STATES: [&str; 9] = [
 /// The states of inputs (leaves): `xin snapshot list` counts those that changed, not all of them.
 const LEAVES: [&str; 5] = ["ingested", "referenced", "written", "fetched", "resolved"];
 
-/// Input (leaf) job id → its outputs, in a snapshot.
-fn inputs(jobs: &Jobs) -> BTreeMap<String, Value> {
+/// Input (leaf) job id → what it is in a snapshot: its outputs, a Nix node's store path.
+fn inputs(jobs: &Jobs) -> BTreeMap<String, (Option<Value>, Option<Value>)> {
     jobs.iter()
         .filter(|(_, j)| LEAVES.contains(&s(j, "state")))
-        .map(|(id, j)| (id.clone(), j.get("outputs").cloned().unwrap_or(Value::Null)))
+        .map(|(id, j)| {
+            let what = (j.get("outputs").cloned(), j.get("nix_path").cloned());
+            (id.clone(), what)
+        })
         .collect()
 }
 
