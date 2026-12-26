@@ -334,6 +334,70 @@ mod tests {
     use crate::exec::{Input, Ref};
     use xin_store::Oh;
 
+    /// A message arrives with its descriptors, after each other in order; then the end.
+    #[test]
+    fn messages_with_descriptors() {
+        use std::io::{Seek, Write};
+        use std::os::fd::{AsFd, FromRawFd};
+        let (mut xin, host) = Conn::pair().unwrap();
+        let files: Vec<std::fs::File> = ["one", "two", "three"]
+            .iter()
+            .map(|text| {
+                let mut f = tempfile::tempfile().unwrap();
+                f.write_all(text.as_bytes()).unwrap();
+                f.rewind().unwrap();
+                f
+            })
+            .collect();
+        let fds: Vec<BorrowedFd> = files.iter().map(|f| f.as_fd()).collect();
+        let long = Value::str("x".repeat(10_000));
+        xin.send(&long, &fds).unwrap();
+        xin.send(&Value::Int(2), &[]).unwrap();
+
+        // The first bytes, as the host reads them: with recvmsg(2).
+        let mut head = [0u8; 8];
+        let mut control = [0u64; 16];
+        let mut iov = libc::iovec {
+            iov_base: head.as_mut_ptr().cast(),
+            iov_len: head.len(),
+        };
+        // SAFETY: `hdr` points at live buffers; the descriptors received are ours.
+        let got: Vec<String> = unsafe {
+            let mut hdr: libc::msghdr = std::mem::zeroed();
+            hdr.msg_iov = &mut iov;
+            hdr.msg_iovlen = 1;
+            hdr.msg_control = control.as_mut_ptr().cast();
+            hdr.msg_controllen = std::mem::size_of_val(&control) as _;
+            assert_eq!(libc::recvmsg(host.as_raw_fd(), &mut hdr, 0), 8);
+            assert_eq!(hdr.msg_flags & libc::MSG_CTRUNC, 0);
+            let c = libc::CMSG_FIRSTHDR(&hdr);
+            assert_eq!((*c).cmsg_type, libc::SCM_RIGHTS);
+            assert_eq!((*c).cmsg_len as u32, libc::CMSG_LEN(3 * 4));
+            let data = libc::CMSG_DATA(c).cast::<RawFd>();
+            (0..3)
+                .map(|i| std::fs::File::from_raw_fd(data.add(i).read_unaligned()))
+                .map(|f| std::io::read_to_string(f).unwrap())
+                .collect()
+        };
+        assert_eq!(got, ["one", "two", "three"]);
+        let mut host = Conn { sock: host.into() };
+        let mut body = vec![0u8; u64::from_le_bytes(head) as usize];
+        host.sock.read_exact(&mut body).unwrap();
+        assert_eq!(Value::decode_lenient(&body).unwrap(), long);
+        assert_eq!(host.recv().unwrap(), Some(Value::Int(2)));
+        // And back; closed, both see the end.
+        host.send(&Value::Int(3), &[]).unwrap();
+        assert_eq!(xin.recv().unwrap(), Some(Value::Int(3)));
+        xin.shutdown().unwrap();
+        assert_eq!(host.recv().unwrap(), None);
+        assert_eq!(xin.recv().unwrap(), None);
+        assert!(host.send(&Value::Int(4), &[]).is_err());
+        // Another failure than the end is an error.
+        let (mut open, _host) = Conn::pair().unwrap();
+        open.sock.set_nonblocking(true).unwrap();
+        assert_eq!(open.recv().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
     fn fork() -> Fork {
         Fork {
             host: "align/prelude".into(),

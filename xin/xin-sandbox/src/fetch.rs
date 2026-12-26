@@ -1256,6 +1256,7 @@ mod tests {
             ("ssh://git@github.com:22/o/r", Some("github.com")),
             ("git@github.com:o/r.git", Some("github.com")),
             ("file:///srv/a.tar.gz", None),
+            ("FILE://localhost/srv/a.tar.gz", None),
             ("/srv/repo", None),
             ("~/repo", None),
             ("./repo:x", None),
@@ -1272,7 +1273,35 @@ mod tests {
             normalize_sha256("sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=").unwrap(),
             hex
         );
-        assert!(normalize_sha256("md5-abc").is_err());
+        for bad in [
+            "md5-abc",
+            &hex[1..],
+            &hex.replace('e', "g"),
+            "sha256-47DEQpj8",
+        ] {
+            assert!(normalize_sha256(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A whole commit (SHA-1 or SHA-256) pins itself; a branch, a tag or a part of one doesn't.
+    #[test]
+    fn a_commit_is_its_own_pin() {
+        let pin = |rev: &str| {
+            let spec = FetchSpec::Git {
+                url: "https://a/r".into(),
+                rev: Some(rev.into()),
+                submodules: false,
+                http: Http::default(),
+            };
+            spec.explicit_pin().unwrap()
+        };
+        for n in [40, 64] {
+            assert_eq!(pin(&"AB".repeat(n / 2)), Some("ab".repeat(n / 2)));
+            assert_eq!(pin(&"xy".repeat(n / 2)), None);
+        }
+        for other in ["main", "abcdef0", &"ab".repeat(21)] {
+            assert_eq!(pin(other), None);
+        }
     }
 
     #[test]

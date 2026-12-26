@@ -498,6 +498,7 @@ mod tests {
             ("[a]\n", "exactly one"),
             ("[a]\nurl = \"x\"\n", "unknown key"),
             ("[a]\ncommand = \"pass show a\"\n", "list of arguments"),
+            ("[a]\ncommand = []\n", "list of arguments"),
             ("[a]\nvalue = 123456\n", "want a string"),
             ("[a]\nvalue = \"hunter22\"\nenv = \"A\"\n", "exactly one"),
             ("a = 1\n", "want a table"),
@@ -509,6 +510,36 @@ mod tests {
                 "{text:?}: {e}"
             );
         }
+    }
+
+    /// Too short to keep out of logs: refused. In a process of its own, for its environment.
+    #[test]
+    fn a_short_secret_is_refused() {
+        if std::env::var_os("XIN_TEST_SECRETS").is_some() {
+            let e = resolve("short").unwrap_err().to_string();
+            assert!(e.contains("shorter than 6 bytes"), "{e}");
+            assert!(!e.contains("12345"), "{e}");
+            assert_eq!(resolve("enough").unwrap().value(), b"123456");
+            assert!(matches!(
+                resolve("other").unwrap_err().current_context(),
+                SecretError::Missing { .. }
+            ));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("secrets.toml");
+        let text = "[short]\nvalue = \"12345\"\n[enough]\nvalue = \"123456\"\n";
+        fs::write(&p, text).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "secrets::tests::a_short_secret_is_refused"])
+            .env(SECRETS_FILE, &p)
+            .env("XIN_TEST_SECRETS", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
     }
 
     #[test]

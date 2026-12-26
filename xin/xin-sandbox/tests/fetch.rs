@@ -681,6 +681,36 @@ fn downloads_with_user_agent_and_headers() {
     assert_eq!(fetch(&s, &mut lock, &plain, None).unwrap().oh, f.oh);
 }
 
+/// git is told the same (D-120).
+#[test]
+fn git_with_user_agent_and_headers() {
+    let agent = format!("xin/{}", env!("CARGO_PKG_VERSION"));
+    let own = Http {
+        user_agent: Some("Mozilla/5.0".into()),
+        headers: [("Referer".into(), "https://example.org/".into())].into(),
+    };
+    for (http, agent, referer) in [
+        (Http::default(), agent.as_str(), &[][..]),
+        (own, "Mozilla/5.0", &["https://example.org/"][..]),
+    ] {
+        let (url, server) = one_request();
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path(), "store");
+        let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+        let spec = FetchSpec::Git {
+            url,
+            rev: None,
+            submodules: false,
+            http,
+        };
+        // No repository: what it asked for is all there is to see.
+        assert!(fetch(&s, &mut lock, &spec, None).is_err());
+        let headers = server.join().unwrap();
+        assert_eq!(header(&headers, "user-agent"), [agent]);
+        assert_eq!(header(&headers, "referer"), referer);
+    }
+}
+
 /// D-182: a file fetched under a name is alone in a directory. The pin is the download's; the
 /// file under another name, or bare from before it had one, isn't downloaded again.
 #[test]
