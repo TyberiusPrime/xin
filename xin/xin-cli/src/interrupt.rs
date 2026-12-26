@@ -31,6 +31,31 @@ pub fn install() {
     }
 }
 
+/// Handle Ctrl-Z and `fg` from now on: while xin is stopped the shell has the terminal as it
+/// was. For whoever takes the terminal (the status line, and the keys, which come with it).
+pub fn stoppable() {
+    // SAFETY: installing handlers that only make async-signal-safe calls.
+    unsafe {
+        libc::signal(libc::SIGTSTP, on_stop as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGCONT,
+            on_continue as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+extern "C" fn on_stop(_: libc::c_int) {
+    crate::statusbar::suspend();
+    crate::keys::restore();
+    // SAFETY: raise(3) is async-signal-safe.
+    unsafe { libc::raise(libc::SIGSTOP) };
+}
+
+extern "C" fn on_continue(_: libc::c_int) {
+    crate::keys::resume();
+    crate::statusbar::resume();
+}
+
 extern "C" fn on_interrupt(sig: libc::c_int) {
     if INTERRUPTED.swap(true, Ordering::SeqCst) {
         deadly(sig);

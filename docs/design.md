@@ -3469,7 +3469,9 @@ started on a program that didn't run yet.
 - **A scroll region keeps the row free**: everything else, also the output of child processes
   (the graph program, IFD rounds), scrolls above it. The line is drawn with the cursor saved
   and restored, so it never splits a line of output. It is taken away when xin ends, also on
-  Ctrl-C (a signal handler writes the reset, then re-raises). Only when stdout is a terminal
+  Ctrl-C (a signal handler writes the reset, then re-raises), and while xin is stopped by Ctrl-Z
+  or runs on in the background (`bg`): drawn again on `fg` (`stoppable` in
+  `xin-cli/src/interrupt.rs`). Only when stdout is a terminal
   (not `TERM=dumb`); `--no-status` turns it off; the `xin build` of an IFD round runs with it,
   so that there is one line.
 - **The evaluator reports `Load`** (`Context::load`) whenever it may have changed: counts of

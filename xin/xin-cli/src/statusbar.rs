@@ -602,6 +602,7 @@ impl Bar {
         if !enabled || !tty {
             return None;
         }
+        crate::interrupt::stoppable();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (status, stop) = (status.clone(), stop.clone());
@@ -637,6 +638,10 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
     let mut seen = u64::MAX;
     let started = Instant::now();
     while !stop.load(Ordering::Relaxed) {
+        if SUSPENDED.load(Ordering::SeqCst) {
+            std::thread::sleep(SUSPENDED_POLL);
+            continue;
+        }
         let Some((rows, cols)) = term_size() else {
             std::thread::sleep(IDLE);
             continue;
@@ -668,7 +673,11 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         let text = fit(&status.parts(usage.as_deref(), cols, turn), cols);
         {
             let mut o = out.lock();
-            if rows_set != Some(rows) {
+            if SUSPENDED.load(Ordering::SeqCst) {
+                continue;
+            }
+            // Also after Ctrl-Z, which gave the row back.
+            if rows_set != Some(rows) || !ON_SCREEN.load(Ordering::SeqCst) {
                 let _ = o.write_all(style::bar_reserve(rows).as_bytes());
                 rows_set = Some(rows);
                 ON_SCREEN.store(true, Ordering::SeqCst);
@@ -734,6 +743,26 @@ fn term_size() -> Option<(u16, u16)> {
 
 /// The status line holds the terminal's last row (read from signal handlers).
 static ON_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Stopped by Ctrl-Z, or continued in the background: the terminal is the shell's, nothing is
+/// drawn.
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// How often the drawing thread looks whether it may draw again.
+const SUSPENDED_POLL: Duration = Duration::from_millis(200);
+
+/// Leave the terminal to the shell, until [`resume`]. Async-signal-safe.
+pub fn suspend() {
+    SUSPENDED.store(true, Ordering::SeqCst);
+    release_terminal();
+}
+
+/// Continued: draw again, if we are in the foreground (`fg`, not `bg`). Async-signal-safe.
+pub fn resume() {
+    // SAFETY: tcgetpgrp(3) and getpgrp(2) are async-signal-safe.
+    if unsafe { libc::tcgetpgrp(libc::STDOUT_FILENO) == libc::getpgrp() } {
+        SUSPENDED.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Give the terminal its last row back, if the status line has it. Async-signal-safe.
 pub fn release_terminal() {

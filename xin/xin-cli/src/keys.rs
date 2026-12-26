@@ -50,11 +50,6 @@ impl Keys {
             if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &ours) != 0 {
                 return None;
             }
-            libc::signal(libc::SIGTSTP, on_stop as *const () as libc::sighandler_t);
-            libc::signal(
-                libc::SIGCONT,
-                on_continue as *const () as libc::sighandler_t,
-            );
         }
         let status = status.clone();
         // Blocked in read(2) until a key comes; left behind when xin ends.
@@ -209,15 +204,9 @@ pub fn restore() {
     }
 }
 
-/// Ctrl-Z: the shell gets the terminal as it was, then we stop.
-extern "C" fn on_stop(_: libc::c_int) {
-    restore();
-    // SAFETY: raise(3) is async-signal-safe.
-    unsafe { libc::raise(libc::SIGSTOP) };
-}
-
-/// Back in the foreground: our settings again.
-extern "C" fn on_continue(_: libc::c_int) {
+/// Continued after a stop ([`crate::interrupt::stoppable`]): our settings again, if we are in
+/// the foreground. Async-signal-safe.
+pub fn resume() {
     // SAFETY: as in `restore`. In the background (`bg`), tcgetpgrp tells, and nothing is done.
     unsafe {
         if libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp()

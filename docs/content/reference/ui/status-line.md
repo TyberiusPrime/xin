@@ -133,4 +133,4 @@ key acts as soon as it's pressed.
 | Ctrl-C | Stops: running jobs are stopped cleanly. A second Ctrl-C kills them. |
 
 Ctrl-Z and `fg` work as usual: the terminal gets its normal settings back while xin is
-stopped.
+stopped, and the status line is gone until xin is in the foreground again.
