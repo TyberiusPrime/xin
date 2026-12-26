@@ -1089,3 +1089,25 @@ fn snapshots_are_named_shown_linked_and_compared() {
         "{out}"
     );
 }
+
+/// The command a history suggests for the rest of it works pasted into a shell, where `*` is
+/// the shell's.
+#[test]
+fn a_history_of_a_glob_suggests_it_quoted() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for script in ["echo 1 > f", "echo 2 > f"] {
+        project(dir, &[("j/a", "r1", script), ("j/b", "r1", "echo > f")]);
+        assert!(xin(dir, &["build"]).status.success());
+    }
+    let o = xin(dir, &["job", "history", "j/*", "-n", "1"]);
+    let out = text(&o);
+    assert!(
+        out.contains("1 older snapshot(s) not shown: `xin job history 'j/*' -n 2`"),
+        "{out}"
+    );
+    assert_eq!(out.matches("\tj/").count(), 2, "{out}");
+}
