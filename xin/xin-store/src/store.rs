@@ -1238,21 +1238,27 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(passed(e)),
         };
-        // `<unix-ts>-<rand>.json`: numeric order of the timestamp is chronological.
-        names.sort_by_key(|n| {
-            (
-                n.split('-').next().and_then(|t| t.parse::<u64>().ok()),
-                n.clone(),
-            )
-        });
-        names
+        names.sort();
+        let mut records = names
             .into_iter()
             .map(|n| {
                 let rel = format!("{rel_dir}/{n}");
                 let v = Value::decode_lenient(&fs::read(self.root.join(&rel)).pass()?).pass()?;
-                Ok((rel, v))
+                // `<unix-ts>-<rand>.json`: the second it was recorded in; within one, the
+                // runs go by when they started.
+                let second = n.split('-').next().and_then(|t| t.parse::<u64>().ok());
+                let start_ms = match &v {
+                    Value::Object(m) => match m.get("start_ms") {
+                        Some(Value::Int(ms)) => *ms,
+                        _ => 0,
+                    },
+                    _ => 0,
+                };
+                Ok(((second, start_ms), (rel, v)))
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        records.sort_by_key(|(at, _)| *at);
+        Ok(records.into_iter().map(|(_, r)| r).collect())
     }
 
     /// Where a log (`log_…`) is stored.

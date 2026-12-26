@@ -1365,7 +1365,7 @@ fn show_hosts(store: &Store, host: &str, ids: &[Ih], how: ShowAs) -> Res<()> {
             Some(Value::Int(n)) => *n,
             _ => 0,
         };
-        // Its starts, in the order the store lists them.
+        // Its starts, oldest first.
         let runs: Vec<Entry> = store
             .exec_records(ih)
             .pass()?
