@@ -1512,6 +1512,25 @@ fn a_pinned_fetch_comes_from_our_remote_before_upstream() {
         "from upstream\nfrom upstream\n"
     );
 
+    // Here now, and known here: with the remote away too, what uses it still runs.
+    let remotes = std::mem::take(&mut b.remotes);
+    let e = b.eval(&graph.replace("cat $in_d > f", "cat $in_d > g"), &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(b.result("use", "g"), "from upstream\n");
+    assert!(
+        matches!(
+            status(&e, "dl"),
+            Status::Fetched {
+                from: None,
+                download: None,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&e, "dl")
+    );
+    b.remotes = remotes;
+
     // Named since (D-182): the remote has only the bare file, which is stored under the name.
     let mut d = project();
     fs::copy(a.root.join("xin.lock"), d.root.join("xin.lock")).unwrap();
