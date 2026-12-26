@@ -615,7 +615,7 @@ Options:
 
       --snap <SNAP>
           Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
-          latest]
+          latest with a result]
           
           [alias: --snapshot]
 
@@ -702,7 +702,7 @@ Options:
           [possible values: auto, always, never]
 
       --snap <SNAP>
-          `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest]
+          `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest with a result]
           
           [alias: --snapshot]
 
@@ -1363,10 +1363,10 @@ Their manifests stay, so builds still know what the outputs referred to; --inclu
 them too (also of outputs already gone).
 
 Takes exports (their jobs, not what they need) and globs over job ids as `xin build` does
-(`'align/*'`, `'qc/**'`): build jobs only, from the latest build (or --snap). And what `xin job log`
-takes: a job id (all its outputs), `job:output`, a path in the result view, a hash prefix. An object
-that another object staying in the store refers to is kept (that one would break); ones given
-together go together.
+(`'align/*'`, `'qc/**'`): build jobs only, from the latest build with a result (or --snap). And what
+`xin job log` takes: a job id (all its outputs), `job:output`, a path in the result view, a hash
+prefix. An object that another object staying in the store refers to is kept (that one would break);
+ones given together go together.
 
 Usage: xin store forget [OPTIONS] <WHAT>...
 
@@ -1389,7 +1389,7 @@ Options:
           [possible values: auto, always, never]
 
       --snap <SNAP>
-          Resolve exports and globs in this snapshot instead of the latest build
+          Resolve exports and globs in this snapshot instead of the latest build with a result
           
           [alias: --snapshot]
 
@@ -1518,11 +1518,11 @@ Options:
 ```text
 Make a new store with only what building some targets needs, as of one snapshot.
 
-The snapshot is the latest build, or any other with --snap. For each job those targets need: its
-recipe, realisation, the attempt that made it (record and logs), its outputs and what its recipe
-reads, with their closure (Nix imports too). Plus the snapshot itself (graph, lock, source files) as
-HEAD. Nothing else: no other snapshots, bookmarks, failed attempts or caches. Every object is hashed
-again as it is copied. Every job needed must have a result in that snapshot.
+The snapshot is the latest build with a result, or any other with --snap. For each job those targets
+need: its recipe, realisation, the attempt that made it (record and logs), its outputs and what its
+recipe reads, with their closure (Nix imports too). Plus the snapshot itself (graph, lock, source
+files) as HEAD. Nothing else: no other snapshots, bookmarks, failed attempts or caches. Every object
+is hashed again as it is copied. Every job needed must have a result in that snapshot.
 
 Usage: xin store pruned-clone [OPTIONS] <DIR> [TARGETS]...
 
@@ -1536,7 +1536,7 @@ Arguments:
 
 Options:
       --snap <SNAP>
-          Clone from this snapshot instead of the latest build
+          Clone from this snapshot instead of the latest build with a result
           
           [alias: --snapshot]
 

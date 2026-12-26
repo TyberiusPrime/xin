@@ -38,7 +38,7 @@ pub(crate) struct CheckArgs {
     #[arg(long)]
     deps: bool,
     /// Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
-    /// latest].
+    /// latest with a result].
     #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
     snap: Option<String>,
     /// How many times each result must have been reproduced.
@@ -101,7 +101,8 @@ pub(crate) enum CheckCmd {
         /// The jobs the targets need too, as for `xin check --deps`.
         #[arg(long)]
         deps: bool,
-        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest].
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
+        /// latest with a result].
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// As JSON.
@@ -467,7 +468,7 @@ pub(crate) fn snapshot_graph(
 }
 
 /// `targets` (as `xin build` takes them; what they need only with `deps`) in snapshot `given`
-/// (default: the latest build); without targets, every job that build evaluated. Only jobs of
+/// (default: the latest build with a result); without targets, every job that build evaluated. Only jobs of
 /// `kinds`.
 fn scope(
     store: &Store,
@@ -479,14 +480,11 @@ fn scope(
 ) -> Res<Scope> {
     let snap = match given {
         Some(s) => *s,
-        None => store
-            .history()
-            .pass()?
-            .last()
-            .map(|e| e.snap)
-            .context("nothing built yet: no snapshot to check")?,
+        None => crate::snapshot::latest_with_result(store)?
+            .context("nothing to check: no build has a result yet")?,
     };
     let (m, entries) = jobs(store, &snap)?;
+    crate::snapshot::need_result(&snap, &m)?;
     let graph = snapshot_graph(store, &snap, &m)?;
     let lock = ["config_after", "config_before"]
         .iter()

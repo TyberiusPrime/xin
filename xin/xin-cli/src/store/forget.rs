@@ -17,7 +17,7 @@ use crate::log::{Target, find};
 use crate::snapshot::{jobs, parse_id};
 
 /// Each of `what`: an export (its jobs), a glob over job ids (`'align/*'`, `qc/**`): build jobs
-/// only, in snapshot `snap` (default: the latest build). Otherwise what `xin job log` takes: a
+/// only, in snapshot `snap` (default: the latest build with a result). Otherwise what `xin job log` takes: a
 /// job id (all its outputs), `job:output`, a path in the result view, a hash prefix.
 pub fn forget(
     store: &Store,
@@ -28,12 +28,13 @@ pub fn forget(
 ) -> Res<ExitCode> {
     let snap = match given {
         Some(s) => Some(*s),
-        None => store.history().pass()?.last().map(|e| e.snap),
+        None => crate::snapshot::latest_with_result(store)?,
     };
     // The snapshot's graph and job entries, for exports and globs.
     let (graph, entries) = match &snap {
         Some(s) => {
             let (m, entries) = jobs(store, s)?;
+            crate::snapshot::need_result(s, &m)?;
             let graph = match m.get("graph") {
                 Some(Value::Str(g)) => {
                     let oh = Oh::parse(g).pass()?;

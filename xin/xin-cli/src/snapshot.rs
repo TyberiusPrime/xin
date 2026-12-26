@@ -401,6 +401,28 @@ fn has_result(m: &BTreeMap<String, Value>) -> bool {
     m.get("finished") == Some(&Value::Bool(true))
 }
 
+/// The latest build that has a result: what a command works on when it isn't told which build.
+/// Of one still running, or killed, no jobs are known.
+pub fn latest_with_result(store: &Store) -> Res<Option<Snap>> {
+    for e in store.history().pass()?.iter().rev() {
+        if store.snapshot_result(&e.snap).pass()?.is_some() {
+            return Ok(Some(e.snap));
+        }
+    }
+    Ok(None)
+}
+
+/// An error if `snap` (its record: `m`) has no result.
+pub fn need_result(snap: &Snap, m: &BTreeMap<String, Value>) -> Res<()> {
+    match has_result(m) {
+        true => Ok(()),
+        false => Err(err!(
+            "snapshot {} has no result (xin was killed, or is still running)",
+            snap8(snap)
+        )),
+    }
+}
+
 /// The lock file's object as far as it is known: after the run, or, without a result, before it.
 fn lock_of(m: &BTreeMap<String, Value>) -> &str {
     s(
@@ -423,12 +445,7 @@ pub fn view(
     per_job: bool,
 ) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
-    if !has_result(&m) {
-        return Err(err!(
-            "snapshot {} has no result (xin was killed, or is still running)",
-            snap8(snap)
-        ));
-    }
+    need_result(snap, &m)?;
     let target = match per_job {
         true => None,
         false => Some(snapshot_target(store, &m).wrap(|e| {
@@ -2075,11 +2092,11 @@ impl<'s> Before<'s> {
 }
 
 /// For a message saying `job` is not a job: the job ids of snapshot `snap` (default: the
-/// latest build) that look like it, as `"\n  did you mean: …?"`, or nothing.
+/// latest build with a result) that look like it, as `"\n  did you mean: …?"`, or nothing.
 pub fn did_you_mean(store: &Store, job: &str, snap: Option<&Snap>) -> String {
     let snap = match snap {
         Some(s) => Some(*s),
-        None => store.history().ok().and_then(|h| h.last().map(|e| e.snap)),
+        None => latest_with_result(store).ok().flatten(),
     };
     let Some((_, jobs)) = snap.and_then(|s| jobs(store, &s).ok()) else {
         return String::new();
@@ -2175,14 +2192,14 @@ pub fn parse_id<K: TypedId>(s: &str) -> Option<K> {
     s.parse().ok()
 }
 
-/// The fork hosts (D-91) with id `host` in snapshot `snap` (default: the latest build): the
-/// identities its jobs' latest runs name (one per CPU count). `None`: no job of that
+/// The fork hosts (D-91) with id `host` in snapshot `snap` (default: the latest build
+/// with a result): the identities its jobs' latest runs name (one per CPU count). `None`: no job of that
 /// snapshot's graph has a host of that id.
 pub fn hosts(store: &Store, host: &str, snap: Option<&Snap>) -> Res<Option<Vec<Ih>>> {
     let snap = match snap {
         Some(s) => *s,
-        None => match store.history().pass()?.last() {
-            Some(e) => e.snap,
+        None => match latest_with_result(store)? {
+            Some(s) => s,
             None => return Ok(None),
         },
     };

@@ -43,7 +43,7 @@ impl LeaveOut {
 }
 
 /// Clone into `dest` what building `targets` (as `xin build` takes them; none: what a plain
-/// build builds) needs in snapshot `given` (default: the latest build).
+/// build builds) needs in snapshot `given` (default: the latest build with a result).
 pub fn pruned_clone(
     store: &Store,
     store_path: &Path,
@@ -61,14 +61,11 @@ pub fn pruned_clone(
     let leave_out: BTreeSet<&str> = leave_out.iter().map(|k| k.kind()).collect();
     let snap = match given {
         Some(s) => *s,
-        None => store
-            .history()
-            .pass()?
-            .last()
-            .map(|e| e.snap)
-            .context("no build yet: nothing to clone")?,
+        None => crate::snapshot::latest_with_result(store)?
+            .context("nothing to clone: no build has a result yet")?,
     };
     let (m, _) = jobs(store, &snap)?;
+    crate::snapshot::need_result(&snap, &m)?;
     let graph = match m.get("graph") {
         Some(Value::Str(g)) => {
             let text = fs::read_to_string(store.object_path(&Oh::parse(g).pass()?)).pass()?;

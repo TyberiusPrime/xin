@@ -45,9 +45,9 @@ fn candidate(value: &str, help: &str) -> CompletionCandidate {
     CompletionCandidate::new(value).help((!help.is_empty()).then(|| help.to_owned().into()))
 }
 
-/// The jobs of the latest build, each with its state there.
+/// The jobs of the latest build with a result, each with its state there.
 fn latest_jobs(s: &Store) -> BTreeMap<String, BTreeMap<String, Value>> {
-    let Some(head) = s.history().ok().and_then(|h| h.last().map(|e| e.snap)) else {
+    let Ok(Some(head)) = crate::snapshot::latest_with_result(s) else {
         return BTreeMap::new();
     };
     crate::snapshot::jobs(s, &head)

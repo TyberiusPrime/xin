@@ -62,8 +62,8 @@ pub(crate) enum StoreCmd {
     /// --include-manifests removes them too (also of outputs already gone).
     ///
     /// Takes exports (their jobs, not what they need) and globs over job ids as `xin build`
-    /// does (`'align/*'`, `'qc/**'`): build jobs only, from the latest build (or --snap). And
-    /// what `xin job log` takes: a job id (all its outputs), `job:output`, a path in the
+    /// does (`'align/*'`, `'qc/**'`): build jobs only, from the latest build with a
+    /// result (or --snap). And what `xin job log` takes: a job id (all its outputs), `job:output`, a path in the
     /// result view, a hash prefix. An object that another object staying in the store refers
     /// to is kept (that one would break); ones given together go together.
     Forget {
@@ -72,7 +72,7 @@ pub(crate) enum StoreCmd {
         /// Only say what would be removed.
         #[arg(short = 'n', long)]
         dry_run: bool,
-        /// Resolve exports and globs in this snapshot instead of the latest build.
+        /// Resolve exports and globs in this snapshot instead of the latest build with a result.
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// Remove the outputs' manifests too.
@@ -112,7 +112,7 @@ pub(crate) enum StoreCmd {
     // D-100
     /// Make a new store with only what building some targets needs, as of one snapshot.
     ///
-    /// The snapshot is the latest build, or any other with --snap. For each job those targets
+    /// The snapshot is the latest build with a result, or any other with --snap. For each job those targets
     /// need: its recipe, realisation, the attempt that made it (record and logs), its outputs and
     /// what its recipe reads, with their closure (Nix imports too). Plus the snapshot itself
     /// (graph, lock, source files) as HEAD. Nothing else: no other snapshots, bookmarks, failed
@@ -125,7 +125,7 @@ pub(crate) enum StoreCmd {
         /// `xin build` builds.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         targets: Vec<String>,
-        /// Clone from this snapshot instead of the latest build.
+        /// Clone from this snapshot instead of the latest build with a result.
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// Copy the data of references into the new store, as ingested inputs: the store holds

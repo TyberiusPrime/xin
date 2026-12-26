@@ -5263,6 +5263,10 @@ version): what had failed in a build still running could not be asked for at all
   `a_build_without_a_result_changed_nothing`): `xin snapshot show` gives the lock from before the
   run and says that there is no result, `xin snapshot diff` compares the graph and the lock but
   no jobs, and the `INPUTS` of `xin snapshot list` count against the last build with a result.
+  A command that works on "the latest build" takes the latest with a result
+  (`latest_with_result`; the test `the_latest_build_is_one_with_a_result`): `xin check`,
+  `xin store forget` and `pruned-clone`, completion, "did you mean". `HEAD` stays the latest
+  build of all; a command that needs a result says so when given one without.
 
 **D-171. A job's own estimate is read when it is queued, not when the graph arrives**
 (implemented: `learn`, `Estimates::load_job` in `xin-graph/src/eval/estimates.rs`,
