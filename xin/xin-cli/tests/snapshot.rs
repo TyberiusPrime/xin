@@ -1249,3 +1249,79 @@ fn a_build_without_a_result_changed_nothing() {
         assert_eq!((row[2], row[5]), ("HEAD", "0"), "{out}");
     }
 }
+
+/// Write `fields` (`"sources": …`) into the project's `xin.json`.
+fn with_fields(dir: &Path, fields: &str) {
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let rest = graph.strip_prefix("{\"xin\": 1,").unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        format!("{{\"xin\": 1, {fields},{rest}"),
+    )
+    .unwrap();
+}
+
+/// A clone says which of the snapshot's sources it doesn't have, and only those.
+#[test]
+fn a_clone_says_what_it_left_out() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("a.py"), "a").unwrap();
+    fs::write(tmp.path().join("outside.py"), "o").unwrap();
+    let clone = |sources: &str, to: &str| {
+        project(&dir, &[("j", "r1", "cat $in_r > f")]);
+        with_fields(&dir, &format!("\"sources\": {sources}"));
+        let o = xin(&dir, &["build"]);
+        assert!(o.status.success(), "{}", text(&o));
+        let o = xin(&dir, &["snapshot", "clone", "HEAD", to]);
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let out = clone(
+        r#"["a.py", "gone.py", "../outside.py", "xin.json", "xin.lock"]"#,
+        "../all",
+    );
+    assert!(
+        out.contains(": 1 source file(s), xin.json, xin.lock, 2 ingested input(s) linked\n")
+            && out.contains("gone when the snapshot was made: gone.py\n")
+            && out.contains("left out (not a path inside the project): ../outside.py\n")
+            && !out.contains("no sources recorded")
+            // Nothing used it.
+            && out.contains("not ingested by that build (a build there does, if it's there): r2\n")
+            && !out.contains("no longer in the store"),
+        "{out}"
+    );
+    let all = tmp.path().join("all");
+    assert_eq!(fs::read(all.join("a.py")).unwrap(), b"a");
+    assert_eq!(
+        fs::read(all.join("xin.json")).unwrap(),
+        fs::read(dir.join("xin.json")).unwrap()
+    );
+    assert_eq!(fs::read(all.join("results/j/f")).unwrap(), b"one");
+    // The snapshot is in two histories now.
+    let o = xin(&dir, &["snapshot", "diff", "HEAD", "HEAD"]);
+    assert!(text(&o).contains(" UTC, 2 builds)  HEAD\n"), "{}", text(&o));
+
+    for (i, sources) in [r#"["xin.json"]"#, r#"["../outside.py"]"#, r#"["gone.py"]"#]
+        .iter()
+        .enumerate()
+    {
+        let out = clone(sources, &format!("../clone{i}"));
+        assert!(!out.contains("no sources recorded"), "{sources}: {out}");
+    }
+    let out = clone("[]", "../none");
+    assert!(
+        out.contains("no sources recorded") && !out.contains("left out"),
+        "{out}"
+    );
+    let o = xin(&dir, &["snapshot", "clone", "HEAD", "../none"]);
+    assert!(
+        !o.status.success() && text(&o).contains("only makes a new directory"),
+        "{}",
+        text(&o)
+    );
+}
