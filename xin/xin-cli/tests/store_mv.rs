@@ -181,3 +181,104 @@ fn a_shared_store_moves_and_its_projects_follow() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(ok(&t, &["store", "roots", "--store", moved_s]).contains("no project roots"));
 }
+
+/// A project of a job `e` that writes `text`, and `j`, which uses it.
+fn graph(p: &std::path::Path, text: &str) {
+    common::project(p, &[]);
+    fs::write(
+        p.join("xin.json"),
+        format!(
+            r#"{{"xin": 1, "nodes": {{"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+"e": {{"kind": "build", "drv": {{"base": "base", "script": "echo {text} > f"}}}},
+"j": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"e": "e"}}, "script": "(echo of; cat $in_e/f) > f"}}}}}}}}"#
+        ),
+    )
+    .unwrap();
+}
+
+/// What `xin store gc --before` takes: a time after every build so far.
+fn cut() -> String {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+/// Result links keep what they lead to: in a project whose store was moved, too. A clone can't
+/// tell where that project is, and collects nothing.
+#[test]
+fn a_collection_after_a_move_keeps_what_is_linked() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let p = &tmp.path().join("p");
+    fs::create_dir(p).unwrap();
+    let ok = |dir: &std::path::Path, args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    graph(p, "one");
+    ok(p, &["build"]);
+    ok(p, &["store", "mv", "../big"]);
+    // Newer builds, of something else: `results/` is still the first one's.
+    graph(p, "two");
+    ok(p, &["build", "e"]);
+    let before = cut();
+    graph(p, "three");
+    ok(p, &["build", "e"]);
+    let linked = || fs::read_to_string(p.join("results/j/f")).ok();
+    assert_eq!(linked().as_deref(), Some("of\none\n"));
+
+    let gc = ["store", "gc", "--trim", "--before", &before, "--yes"];
+    let out = ok(p, &gc);
+    assert_eq!(linked().as_deref(), Some("of\none\n"), "{out}");
+    assert!(!out.contains("not a project store"), "{out}");
+
+    ok(p, &["snapshot", "clone", "HEAD", "../clone"]);
+    let o = xin(&tmp.path().join("clone"), &gc);
+    assert_eq!(linked().as_deref(), Some("of\none\n"), "{}", text(&o));
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("run it in the project"), "{}", text(&o));
+}
+
+/// A snapshot that a view in the project is named after stays, also when a clone prunes.
+#[test]
+fn a_clone_keeps_the_snapshots_the_project_looks_at() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let p = &tmp.path().join("p");
+    fs::create_dir(p).unwrap();
+    let ok = |dir: &std::path::Path, args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    graph(p, "zero");
+    ok(p, &["build"]);
+    let clone = tmp.path().join("clone");
+    ok(p, &["snapshot", "clone", "HEAD", "../clone"]);
+    graph(p, "one");
+    ok(p, &["build"]);
+
+    // A view named after a snapshot keeps it.
+    ok(p, &["snapshot", "link", "HEAD"]);
+    let view = fs::read_dir(p)
+        .unwrap()
+        .map(|d| d.unwrap().file_name().into_string().unwrap())
+        .find(|n| n.starts_with("results@"))
+        .unwrap();
+    let before = cut();
+    graph(p, "two");
+    ok(p, &["build"]);
+    ok(
+        &clone,
+        &["store", "gc", "--prune", "--before", &before, "--yes"],
+    );
+    let snap = view.strip_prefix("results@").unwrap();
+    let list = ok(p, &["snapshot", "list"]);
+    assert!(list.contains(snap), "{snap} in {list}");
+}
