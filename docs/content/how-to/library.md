@@ -79,12 +79,39 @@ with xin.under("qc/a", base=base):
 ## Change a library's jobs from the project
 
 ```python
-xin.tree["qc/*/count"].set(cpus=2)                      # every match, also ones declared later
-xin.node("qc/b/summary").set(memory="2G", override=True)
+xin.tree["qc/*/count"].set(cpus=2)              # every match, also ones declared later
+xin.node("qc/b/summary").set(memory="2G")       # one job
 ```
 
-`set` takes the arguments of `build`. A field the library already gave can only be changed
-with `override=True`: the error names both places.
+`set` takes the arguments of `build`. What you set replaces what the library gave, whole: after
+`set(env={"X": "1"})` the job has only `X`. To change a part, give a function; it gets the old
+value and returns the new one:
+
+```python
+count = xin.node("qc/a/count")
+count.set(env=lambda old: old | {"X": "1"})             # one more variable
+count.set(path=lambda old: [*old, pigz])                # one more tool
+xin.tree["qc/**"].set(cpus=lambda old: (old or 1) * 2)  # None: the library didn't say
+```
+
+`env`, `inputs` and `path` are a dict or a list, empty if the job has none. What the script
+itself brings in (`{reads}`) isn't in them: change that with `replace`, below.
+
+If several change the same field, it doesn't matter who came first:
+
+1. any `set` wins over what the job was declared with;
+2. your `xinfile.py` wins over a library, and a library over the ones it uses. A module of your
+   own that you load with `xin.use` counts as a library;
+3. from the same place, a job named by its id wins over a pattern.
+
+Two different values that are still equal in rank are an error naming both lines. Functions
+don't compete: each gets what the one before returned. `xin job show` says which lines changed
+a job:
+
+```console
+changed  cpus  xinfile.py:12
+         env   qc.py:9, xinfile.py:14
+```
 
 ### Use another tool, only here
 

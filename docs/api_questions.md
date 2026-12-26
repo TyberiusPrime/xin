@@ -481,7 +481,7 @@ Format per entry:
     stay on the module.
   - The library's jobs get the base the library chose, wherever it is used. There is no
     project-wide default (D-16): it would silently swap a library's base. A caller can still
-    change it explicitly: `xin.tree["qc/**"].set(base=…, override=True)`.
+    change it explicitly: `xin.tree["qc/**"].set(base=…)`.
   - A build without a base is an error that names the job and where it was declared.
   - To bind other settings as well (`cpus=`, `path=`, `store=`), use
     `functools.partial(sh.build, cpus=4)`. Pyright checks calls through `partial`, but ty
@@ -609,7 +609,7 @@ Format per entry:
     - `xin.tree[pat].set(**fields)` changes every matching node (the fields of `build`);
     - `xin.export(name, xin.tree[pat])` exports their `out`.
   - **Two `set`s that match the same node** may not both set one field to different values
-    (rule 2): mark the one that should win with `override=True`.
+    unless one wins: the project over a library, a job's id over a pattern (D-189).
 
   ```python
   xin.tree["align/*"].set(cpus=8, memory="32G")       # every sample's alignment
@@ -623,7 +623,7 @@ Format per entry:
 - **Q:** speaking of tree, where can it be used? Obviously in export, but otherwise?
 - **A:** In two places only:
   - **`xin.tree[pat].set(**fields)`** changes every matching node: resources, `store`,
-    `base`, `script`, any field of `build`. A field that is already set needs `override=True`.
+    `base`, `script`, any field of `build`. It wins over what the job was declared with (D-189).
   - **`xin.export(name, xin.tree[pat])`** adds their `out` to an export (D-61).
 
   A selection is not a list: you can't iterate over it, take its `len`, use it as a build's

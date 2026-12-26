@@ -89,7 +89,7 @@ to `default`, `False` nothing. The node, for chaining:
 ### `Node.set` {#Node.set}
 
 ```python
-def Node.set(*, override: bool = False, **options) -> Node
+def Node.set(**options) -> Node
 ```
 
 `**options`: the [job options](job-options.md).
@@ -97,9 +97,20 @@ def Node.set(*, override: bool = False, **options) -> Node
 Change fields of this node; takes the keyword arguments of `build` (of a fetch:
 `ephemeral` and `store`).
 
-A field that was already given (in `build` or another `set`) can only be changed with
-`override=True`; otherwise it is an error naming both lines. A node whose output was
-`read` can't have its recipe changed any more (resources and placement still can).
+```python
+count.set(memory="8G", env=lambda old: old | {"LC_ALL": "C"})
+```
+
+A value may be a function, which gets the field as it is and returns the new one: `env`,
+`inputs` and `path` as a dict or list (empty if the job has none), without what the script
+itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+The change wins over what the job was declared with. Of several, the project's
+(`xinfile.py`) wins over a library's, and a job named by its id over a pattern;
+otherwise two different values are an error naming both lines.
+
+A node whose output was `read` can't have its recipe changed any more (resources and
+placement still can). The node, for chaining.
 
 ### `Node.replace` {#Node.replace}
 

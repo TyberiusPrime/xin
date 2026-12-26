@@ -20,8 +20,8 @@ for name in ["a", "b"]:
 
 # Applies to what matches when the tree is resolved, so a later `under` would be included too.
 xin.tree["qc/*/count"].set(cpus=2)
-# The library set memory for its subtree; changing it again needs override (rule 2).
-xin.tree["qc/b/summary"].set(memory="2G", override=True)
+# The library set memory for its subtree; what the project says wins.
+xin.tree["qc/b/summary"].set(memory="2G")
 
 # What `xin build` builds and shows: the report, and each sample's summary, in
 # results/ at their job ids. `xin build counts` builds just the counts.

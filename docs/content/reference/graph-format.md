@@ -82,6 +82,7 @@ result: resources, placement). Editing `meta` never causes a rebuild, except swi
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` |
 | `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` |
 | `sources` | optional | the files the graph was made from (relative to the project root, or absolute): each snapshot keeps them (`xin snapshot show --source <path>`). Not part of any recipe |
+| `changes` | optional | job id → field → the lines (`"xinfile.py:12"`) that gave the field its value after the job was declared: `xin job show` shows them. Not part of any recipe |
 | `fetch` | optional | how fetches (and netbuilds with `meta.hosts`) ask servers: `{"hosts": {"example.org": {"concurrent": 2, "delay": "2s"}}}`, each optional. `concurrent`: how many one host gets at once (default 1; at most 4 fetches run in all); `delay`: each starts that long after the last one to the host started and ended (default none). A host as its URLs name it: lowercase, no port |
 | `retention` | optional | which snapshots `xin store gc --trim` keeps the results of and `--prune` keeps: `{"days": 30, "last": 10, "last_per_target": 3, "prune_pins": true}`, each optional; `days: null` turns the activity window off. Read from HEAD's graph |
 | `locations` | optional | job id → where the node was declared, `"<file>:<line>"` each, outermost call first: messages about the node name them. Not part of any recipe |

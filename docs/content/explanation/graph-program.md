@@ -67,8 +67,13 @@ be called from anywhere, and a tool used in ten places is one node.
 
 A project often needs to adjust what a library declared: more memory here, a tracing switch
 there. `set` changes fields of a node or of every node a pattern matches, whenever they're
-declared. To keep that from turning into action at a distance, a field that was already given
-can only be changed with `override=True`, and an error names both places.
+declared.
+
+Who wins follows from who asks, not from the order or a flag: a change wins over the
+declaration, the project over its libraries, one named job over a pattern. Whoever uses the
+code has the last word, because only they know what it is used for. Where that doesn't settle
+it, xin asks: two different values are an error that names both places. And because a change
+far away is hard to see, `xin job show` names the line behind every changed field.
 
 `replace` swaps a node for another one in the jobs it is called on, and only there. xin never
 copies a job to do that: a shared environment with the old tool inside stays as it is, and a

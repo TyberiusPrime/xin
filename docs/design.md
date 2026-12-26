@@ -5495,9 +5495,10 @@ a dict of nodes and a list of `.path()`s, but not `{s: n / "Log.final.out" for s
   job whose script has `{samtools}` from `old/samtools`, replaced the script's input without a word, also
   where the job was declared. The second is now `samtools_2`. Only such jobs get another recipe.
 
-**D-189. Changing what is there: `replace`, `clone`, `set` with a function; no `override=`** (decided;
-`replace` is implemented: `ReplaceOp`, `State.replaced`, `keeps` and `replace_warnings` in
-`xin-py/py/xin/_core.py`, the test `replace`; the rest isn't; replaces rule 2 of D-59, refines D-99). D-99 says a project can change any of a library's
+**D-189. Changing what is there: `replace`, `clone`, `set` with a function; no `override=`** (implemented but for
+`clone`: `SetOp`, `State.settle`, `State.assemble`, `code_level`, `ReplaceOp`, `State.replaced`, `keeps`
+and `replace_warnings` in `xin-py/py/xin/_core.py`, `_task` in `_run.py`, `Graph::changes`; the tests
+`replace` and `set_functions_and_who_wins`; replaces rule 2 of D-59, refines D-99). D-99 says a project can change any of a library's
 jobs. It can overwrite fields, but swapping one tool in one place means restating all of `inputs` by
 generated names, `set(env={"X": "1"})` drops the library's `LC_ALL`, and a library's `override=True`
 can't be overridden.
@@ -5521,7 +5522,7 @@ unasked.
 - Paths inside a node stay (`old / "bin/x"` is then `new`'s), but for the file an ingest or a fetch is
   of (D-181), which becomes the new one's.
 - **Of two replacements of one reference,** a job by its id wins over a glob, then an output over its whole
-  node; else two different ones are an error. The levels below come with the rest.
+  node; else two different ones are an error. Before all that, the levels below.
 - Errors: no matched job uses `old`; a matched job was read already (rule 3 of D-59).
 
 *`clone(id)`*, of a node: `count.clone("count_old")`; of a subtree: `xin.tree["qc/a/**"].clone("qc/a_old")`.
@@ -5536,12 +5537,17 @@ unasked.
 - With a function that declares the jobs, calling it again under another prefix is as good.
 
 *`set` with a function:* `job.set(env=lambda old: old | {"X": "1"})`.
-- It gets the value so far and returns the new one; run when the graph is resolved. `None`: not given.
+- It gets the value so far and returns the new one; run when the graph is resolved, maybe more than once.
+  Not given: an empty `env`, `inputs` or `path`, `None` for others. Returning `None` for a value is an error:
+  `old.update(…)` without a `return` would drop them all, what functions are there to prevent.
+- It may declare nodes (a catalog's `tool("pigz")`; absolute ids, as no `under` is around it any more), but
+  not `set` or `replace`.
+- Nodes are equal if their ids are, so that `[t for t in old if t != samtools]` works.
 - `old` is what a declaration would take, not what the graph has: nodes, not reference strings; without the
   inputs and variables made from the script, and without the builder's own tools.
 - Not for `script` and `args`: they are rendered from templates. `replace` changes the nodes in them.
 - A plain `set(inputs=…)` or `set(env=…)` replaces what `inputs=` or `env=` gave, and also leaves alone what
-  the script and `path=` brought in.
+  the script and `path=` brought in. An input or variable under a name the script uses takes its place.
 
 *Who wins,* field by field, without `override=`. It asked "are you sure?" of a `set` that is already
 explicit, and gave the project no way past a library's. From weak to strong:
@@ -5551,15 +5557,18 @@ explicit, and gave the project no way past a library's. From weak to strong:
 
 - **The level** is how many times the call stack crosses into `xin.use`d code. The project's own helper
   modules count as libraries: a `set` in `xinfile.py` beats one in `lib/setup.py`. A task (`gather`) has lost
-  its caller's stack, so it carries the level it was started at.
+  its caller's stack, so it carries where it was started (a task factory). The code that counts is the one
+  with the `set` in it: a function of `xinfile.py` called by a library is the project's.
+- **A value drops what weaker functions made.** `args` go with the script they came with: a stronger
+  `set(script=…)` drops a weaker one's `args`.
 - **A tie of two different values is an error with both lines,** unless something stronger decides.
 - **Functions** run on the value so far, those of a level and kind after its plain values, in the order
   called. That order isn't fixed between tasks, whose reads are answered as jobs finish (D-139): if two from
   different tasks change the same field, both orders must give the same, else it is an error. So the graph
   never depends on timing, which was rule 2's point.
-- Two `replace`s of the same `old` follow the same order (the levels: not yet).
+- Two `replace`s of the same `old` follow the same order.
 - **The cost:** a project can change what a library set on purpose, without being told. `xin job show` names the
-  line that gave each changed field.
+  lines that gave each changed field (`changed`), from the graph's `changes`: not part of any recipe.
 - `override=` becomes an error that says it isn't needed.
 
 **Not:** numeric priorities or a module system (Nix's `mkForce`, `mkOrder`). Functions and dataclasses

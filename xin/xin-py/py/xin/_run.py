@@ -530,6 +530,19 @@ def _locals(scope: dict[str, object]) -> list[str]:
     return ["    locals:"] + out if out else []
 
 
+def _task(loop: Any, coro: Any, *, context: Any = None, **kwargs: Any) -> Any:
+    """A task that remembers whose code started it (D-189): its own stack begins with it."""
+    import asyncio
+    import contextvars
+
+    from . import _core
+
+    chain = _core.code_chain()
+    context = contextvars.copy_context() if context is None else context
+    context.run(_core._caller.set, chain)  # pyright: ignore[reportPrivateUsage]
+    return asyncio.Task(coro, loop=loop, context=context, **kwargs)
+
+
 def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
     """Run the graph program `program` (`xinfile.py`, D-74) and send the graph to the parent.
     `stubs`: send the stubs too (`.xin/py/xin/__init__.pyi`). `profile`: under cProfile, and
@@ -540,7 +553,7 @@ def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
 
     from . import _core
 
-    _core.PROJECT = project
+    _core.PROJECT, _core.PROGRAM = project, program
     sys.stdout, sys.stderr = _Lines("stdout"), _Lines("stderr")
     prof = None
     if profile:
@@ -570,6 +583,7 @@ def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
             import asyncio
 
             loop = asyncio.new_event_loop()
+            loop.set_task_factory(_task)
             try:
                 loop.run_until_complete(fn())
             finally:

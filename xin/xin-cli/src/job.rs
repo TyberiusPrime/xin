@@ -800,6 +800,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     let nix_path = s(j, "nix_path");
     let declared = crate::snapshot::declared_stack(store, snap, job);
     let graph = graph_of(store, snap);
+    let changes = changes_of(graph.as_ref(), job);
     let exports = exports_of(graph.as_ref(), job);
     let ephemeral = is_ephemeral(graph.as_ref(), job);
     let placed = Placed::of(store, graph.as_ref(), j);
@@ -817,6 +818,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         }
         put("snapshot", Value::str(snap.to_string()));
         put("declared", strs(&declared));
+        put("changed", changes_json(&changes));
         put("exports", strs(&exports));
         put("ephemeral", Value::Bool(ephemeral));
         put("ih", ih.map_or(Value::Null, Value::id));
@@ -844,6 +846,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     for l in xin_graph::format::trace_lines(&trace) {
         col.line("trace", &style::trace(&l));
     }
+    print_changes(&changes);
     if !exports.is_empty() {
         row("exports", &exports.join(", "));
     }
@@ -880,6 +883,30 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         );
     }
     Ok(())
+}
+
+/// What changed `job` after it was declared (D-189): field → the lines.
+fn changes_of(graph: Option<&xin_graph::Graph>, job: &str) -> BTreeMap<String, Vec<String>> {
+    graph
+        .and_then(|g| g.changes.get(job).cloned())
+        .unwrap_or_default()
+}
+
+fn changes_json(changes: &BTreeMap<String, Vec<String>>) -> Value {
+    Value::object(changes.iter().map(|(field, by)| {
+        let by = by.iter().map(Value::str).collect();
+        (field.clone(), Value::Array(by))
+    }))
+}
+
+/// `changed  cpus  xinfile.py:12`, a line per field.
+fn print_changes(changes: &BTreeMap<String, Vec<String>>) {
+    let mut col = Column::new();
+    let width = changes.keys().map(String::len).max().unwrap_or(0);
+    for (field, by) in changes {
+        let by = by.iter().map(|l| style::trace(l)).collect::<Vec<_>>();
+        col.line("changed", &format!("{field:<width$}  {}", by.join(", ")));
+    }
 }
 
 /// `label  value` lines, in the column `xin job show` uses.
@@ -994,6 +1021,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         None => BTreeMap::new(),
     };
     let graph = snap.and_then(|snap| graph_of(store, snap));
+    let changes = changes_of(graph.as_ref(), job);
     let exports = exports_of(graph.as_ref(), job);
     let ephemeral = is_ephemeral(graph.as_ref(), job);
     let placed = Placed::of(store, graph.as_ref(), j);
@@ -1025,6 +1053,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
             snap.map_or(Value::Null, |s| Value::str(s.to_string())),
         );
         put("declared", strs(&declared));
+        put("changed", changes_json(&changes));
         put("exports", strs(&exports));
         put("ephemeral", Value::Bool(ephemeral));
         put("ih", Value::id(ih));
@@ -1129,6 +1158,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
     for l in xin_graph::format::trace_lines(&trace) {
         col.line("trace", &style::trace(&l));
     }
+    print_changes(&changes);
     if !exports.is_empty() {
         row("exports", &exports.join(", "));
     }

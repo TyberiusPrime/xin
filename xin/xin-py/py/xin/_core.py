@@ -213,6 +213,54 @@ def user_stack() -> Stack:
     return tuple(reversed(out))
 
 
+PROGRAM = ""
+"""The graph program's file (`xinfile.py`), set by `_run.main`."""
+
+_caller: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("xin_caller", default=())
+"""In an asyncio task: `code_chain` where it was started, which its own stack doesn't show."""
+
+
+def code_chain() -> tuple[str, ...]:
+    """Whose code is running, from the program (`""`) inwards: the modules loaded with `xin.use` the
+    call goes through. Coming back to one is being there again."""
+    chain = list(_caller.get())
+    for f in user_stack():
+        unit = _unit(f.filename)
+        if unit in chain:
+            del chain[chain.index(unit) + 1 :]
+        else:
+            chain.append(unit)
+    return tuple(chain)
+
+
+def _unit(filename: str) -> str:
+    if filename == PROGRAM:
+        return ""
+    locs = [loc for loc in STATE.modules.values() if filename == loc or filename.startswith(loc + "/")]
+    return max(locs, key=len, default=filename)
+
+
+def code_level() -> int:
+    """How far from the program the running code is: 0 is the program itself, 1 a library it uses,
+    2 one which that library uses. The smaller wins (D-189)."""
+    return sum(unit != "" for unit in code_chain())
+
+
+def current_task() -> object:
+    """The running asyncio task, if any (asyncio is only imported when the program has a `main`)."""
+    if (asyncio_ := sys.modules.get("asyncio")) is None:
+        return None
+    try:
+        return asyncio_.current_task()
+    except RuntimeError:  # no loop runs
+        return None
+
+
+def place(stack: Stack) -> str:
+    """The line itself, without its callers: `lib/qc.py:12`."""
+    return f"{show_path(stack[-1].filename)}:{stack[-1].lineno}" if stack else "?"
+
+
 def where(stack: Stack, title: str) -> str:
     if not stack:
         return f"  {title}: (no user code)"
@@ -290,15 +338,26 @@ class Node:
         `tool = nixpkgs.pkg("samtools").export()`."""
         return export_as(self, export)
 
-    def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
+    def set(self, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build` (of a fetch:
         `ephemeral` and `store`).
 
-        A field that was already given (in `build` or another `set`) can only be changed with
-        `override=True`; otherwise it is an error naming both lines. A node whose output was
-        `read` can't have its recipe changed any more (resources and placement still can).
+        ```python
+        count.set(memory="8G", env=lambda old: old | {"LC_ALL": "C"})
+        ```
+
+        A value may be a function, which gets the field as it is and returns the new one: `env`,
+        `inputs` and `path` as a dict or list (empty if the job has none), without what the script
+        itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+        The change wins over what the job was declared with. Of several, the project's
+        (`xinfile.py`) wins over a library's, and a job named by its id over a pattern;
+        otherwise two different values are an error naming both lines.
+
+        A node whose output was `read` can't have its recipe changed any more (resources and
+        placement still can). The node, for chaining.
         """
-        STATE.add_set(self.id, dict(fields), override, user_stack(), exact=True)
+        STATE.add_set(self.id, dict(fields), user_stack(), exact=True)
         return self
 
     def replace(self, old: Ref, new: Ref) -> Node:
@@ -318,6 +377,13 @@ class Node:
         """
         STATE.add_replace(self.id, old, new, user_stack(), exact=True)
         return self
+
+    def __eq__(self, other: object) -> bool:
+        """Two references to the same job are equal: `[t for t in path if t != samtools]`."""
+        return self.id == other.id if isinstance(other, Node) else NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self.id)
 
     def __repr__(self) -> str:
         return f"Node({self.id!r})"
@@ -360,6 +426,12 @@ class Output:
         nothing; see `Node.export`."""
         export_as(self, export)
         return self
+
+    def __eq__(self, other: object) -> bool:
+        return (self.id, self.name) == (other.id, other.name) if isinstance(other, Output) else NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self.id, self.name))
 
     def __repr__(self) -> str:
         return f"Output({self.id!r}, {self.name!r})"
@@ -1111,17 +1183,18 @@ REDECLARED = 5
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack", "tools")
+    __slots__ = ("also", "builder", "caller", "fields", "given", "group", "id", "kind", "prefixed", "script_env", "script_inputs", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
         self.group = group  # the generator's automatic group (from a template's shape)
         self.also: list[Stack] = []  # further, identical declarations
-        # For a build: its builder (D-63), and the inputs and env names its script made, which
-        # a `set(script=…)` replaces.
+        # For a build: its builder (D-63); `inputs`, `env` and `path` as they were given, and the
+        # inputs and variables its script uses: `fields` has them together, `set` apart (D-189).
         self.builder: Builder | None = None
-        self.derived: set[str] = set()
-        self.tools: set[str] = set()  # the inputs only `path=` brought in: a `set(path=…)` replaces them
+        self.given: dict[str, Any] = {}
+        self.script_inputs: dict[str, Any] = {}
+        self.script_env: dict[str, str] = {}
         self.prefixed = False  # a relative id under a `under` prefix
         self.caller = False  # from a `xin.CALLER` builder: takes the base of `under(base=)` (D-65)
 
@@ -1150,12 +1223,20 @@ def _short(v: object) -> str:
 
 
 class SetOp:
-    __slots__ = ("fields", "override", "pattern", "rx", "stack", "used")
+    """`set(…)` of the jobs `pattern` matches (D-189)."""
 
-    def __init__(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack) -> None:
-        self.pattern, self.fields, self.override, self.stack = pattern, fields, override, stack
+    __slots__ = ("exact", "fields", "functions", "level", "pattern", "rx", "stack", "task", "used")
+
+    def __init__(self, pattern: str, fields: dict[str, Any], functions: dict[str, Callable[[Any], Any]], stack: Stack, *, exact: bool) -> None:
+        self.pattern, self.fields, self.functions, self.stack, self.exact = pattern, fields, functions, stack, exact
+        self.level, self.task = code_level(), current_task()
         self.rx = _glob(pattern)
         self.used = False
+
+    @property
+    def rank(self) -> tuple[int, bool]:
+        """Who wins: the greater."""
+        return -self.level, self.exact
 
 
 class RefParts(NamedTuple):
@@ -1178,15 +1259,20 @@ def _split_ref(ref: str) -> RefParts:
 class ReplaceOp:
     """`replace(old, new)` of the jobs `pattern` matches (D-189)."""
 
-    __slots__ = ("exact", "new", "new_any", "old", "old_any", "pattern", "rx", "stack", "used")
+    __slots__ = ("exact", "level", "new", "new_any", "old", "old_any", "pattern", "rx", "stack", "used")
 
     def __init__(self, pattern: str, old: Ref, new: Ref, stack: Stack, *, exact: bool) -> None:
-        self.pattern, self.stack, self.exact = pattern, stack, exact
+        self.pattern, self.stack, self.exact, self.level = pattern, stack, exact, code_level()
         self.old = _split_ref(_ref(old, f"{pattern}: replace: old"))
         self.new = _split_ref(_ref(new, f"{pattern}: replace: new"))
         self.old_any, self.new_any = isinstance(old, Node), isinstance(new, Node)  # any output
         self.rx = _glob(pattern)
         self.used = False
+
+    @property
+    def rank(self) -> tuple[int, bool, bool]:
+        """Who wins: the greater. After the caller and the pattern, one output over a whole node."""
+        return -self.level, self.exact, not self.old_any
 
     def takes(self, r: RefParts) -> bool:
         return r.job == self.old.job and (self.old_any or r.output == self.old.output)
@@ -1216,7 +1302,7 @@ class ReplaceOp:
         return r.job if r.output == "out" else f"{r.job}:{r.output}"
 
 
-def _map_refs(v: Any, fn: Callable[[str], str]) -> Any:
+def _map_refs(v: Any, fn: Callable[[str], Any]) -> Any:
     if isinstance(v, str):
         return fn(v)
     if isinstance(v, list):
@@ -1264,6 +1350,8 @@ class State:
         self.replaces: list[ReplaceOp] = []  # D-189
         self.set_cache: dict[str, dict[str, Any]] = {}  # fields after `set`, before `replace`
         self.keeps_cache: dict[int, set[str]] = {}  # `keeps`, by the op's place in `replaces`
+        self.changes: dict[str, dict[str, list[Stack]]] = {}  # job → field → what changed it last
+        self.calling: SetOp | None = None  # whose function runs
         self.frozen: dict[str, tuple[Any, Stack]] = {}
         self.pending: list[tuple[str, str, str, str, asyncio.Future[Any]]] = []  # job, output, path, mode
         self.waiting: dict[int, asyncio.Future[Any]] = {}  # D-139: reads sent, by id, not yet answered
@@ -1509,7 +1597,17 @@ class State:
             if len(ids) > 1 and any(self.nodes[i].prefixed for i in ids)
         ]
 
-    def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
+    def not_in_a_function(self, what: str, stack: Stack) -> None:
+        if self.calling is not None:
+            raise XinError(f"{what} inside a function given to `set`: it runs when the graph is written\n{where(stack, 'called')}")
+
+    def add_set(self, pattern: str, fields: dict[str, Any], stack: Stack, *, exact: bool) -> None:
+        self.not_in_a_function("set", stack)
+        if "override" in fields:
+            raise XinError(
+                f"{pattern}: set has no override= any more: a change wins over the declaration, the project's over a "
+                f"library's, and a job's by its id over a pattern's. Leave it out\n{where(stack, 'set')}"
+            )
         for k, v in fields.items():
             try:
                 unawaited(v, f"{pattern}: {k}")
@@ -1520,9 +1618,17 @@ class State:
                 f"{pattern}: base=xin.CALLER is a builder's (xin.with_base(xin.CALLER)), taken where a job is declared; "
                 f"set a base itself\n{where(stack, 'set')}"
             )
-        conv = convert_fields(fields, f"{pattern}: ")
-        op = SetOp(pattern, conv, override, stack)
-        recipe = [k for k in conv if k in DRV + NET_DRV or ((n := self.nodes.get(pattern)) is not None and n.kind not in BUILDS and k not in KIND_META[n.kind])]
+        functions = {k: v for k, v in fields.items() if callable(v)}
+        for k in ("script", "args"):
+            if k in functions:
+                raise XinError(
+                    f"{pattern}: {k}= can't be a function: scripts are rendered from templates. Give the whole {k}, or "
+                    f"swap a node in it with `replace(old, new)`\n{where(stack, 'set')}"
+                )
+        conv = convert_fields({k: v for k, v in fields.items() if k not in functions}, f"{pattern}: ")
+        op = SetOp(pattern, conv, functions, stack, exact=exact)
+        n = self.nodes.get(pattern)
+        recipe = [k for k in (*conv, *functions) if k in DRV + NET_DRV or (n is not None and n.kind not in BUILDS and k not in KIND_META[n.kind])]
         if exact and pattern in self.frozen and recipe:
             raise XinError(
                 f"{pattern} can't be changed: the program read it before, and what it read came from the recipe as it was\n"
@@ -1532,6 +1638,7 @@ class State:
         self.changed()
 
     def add_replace(self, pattern: str, old: Ref, new: Ref, stack: Stack, *, exact: bool) -> None:
+        self.not_in_a_function("replace", stack)
         try:
             for what, v in (("old", old), ("new", new)):
                 unawaited(v, f"{pattern}: replace: {what}")
@@ -1554,7 +1661,9 @@ class State:
         """The fields of a node after every `set`, then every `replace`."""
         if (hit := self.cache.get(n.id)) is not None:
             return hit
-        vals = self.replaced(n, self.after_sets(n)) if self.replaces else self.after_sets(n)
+        vals = self.after_sets(n)
+        if self.replaces:
+            vals = self.replaced(n, vals)
         self.cache[n.id] = vals
         return vals
 
@@ -1570,6 +1679,7 @@ class State:
         if not ops:
             return vals
         done: list[ReplaceOp] = []
+        changes = dict(self.changes.get(n.id, {}))
 
         def fn(ref: str) -> str:
             r = _split_ref(ref)
@@ -1578,8 +1688,8 @@ class State:
                 return ref
             for op in hits:
                 op.used = True
-            best = max((op.exact, not op.old_any) for op in hits)  # a job by id, then one output
-            hits = [op for op in hits if (op.exact, not op.old_any) == best]
+            best = max(op.rank for op in hits)
+            hits = [op for op in hits if op.rank == best]
             new = hits[0].apply(ref, n.id)
             for op in hits[1:]:
                 if (other := op.apply(ref, n.id)) != new:
@@ -1590,7 +1700,12 @@ class State:
             done.append(hits[0])
             return new
 
-        vals = vals | {f: _map_refs(vals[f], fn) for f in fields}
+        for f in fields:
+            before = len(done)
+            vals = vals | {f: _map_refs(vals[f], fn)}
+            if len(done) > before:
+                changes[f] = [*changes.get(f, []), *dict.fromkeys(op.stack for op in done[before:])]
+        self.changes[n.id] = changes
         if done:
             self.check(n, vals, [op for op in ops if op in done])
         return vals
@@ -1684,56 +1799,131 @@ class State:
     def after_sets(self, n: NodeDef) -> dict[str, Any]:
         if (hit := self.set_cache.get(n.id)) is not None:
             return hit
-        vals = dict(n.fields)
-        prov: dict[str, tuple[bool, Stack]] = {k: (False, n.stack) for k in vals}  # first declaration
-        ops = [op for op in self.sets if op.rx.fullmatch(n.id)]
-        for op in ops:
-            op.used = True
-            for k, v in op.fields.items():
-                if k not in prov:
-                    vals[k], prov[k] = v, (op.override, op.stack)
-                    continue
-                pover, pstack = prov[k]
-                if vals[k] == v:
-                    if op.override:
-                        prov[k] = (True, op.stack)
-                elif op.override and not pover:
-                    vals[k], prov[k] = v, (True, op.stack)
-                elif pover and not op.override:
-                    pass
-                else:
-                    raise XinError(
-                        f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
-                        f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
-                    )
-        retool = n.kind in BUILDS and "path" in vals and vals["path"] is not n.fields.get("path")
-        if retool and isinstance(vals["path"], str):
-            vals["path"] = [vals["path"]]
-        if retool and "inputs" in vals and prov["inputs"][1] is n.stack:
-            # The declared path's tools go, before a new script names its inputs (D-188).
-            vals["inputs"] = {k: v for k, v in vals["inputs"].items() if k not in n.tools or k in vals["path"]}
-        if n.kind in BUILDS and (
-            isinstance(vals.get("script"), (Template, Plain, Node, Output, Code))
-            or ("args" in vals and not isinstance(vals["args"], RenderedArgs))
-        ):
-            vals = rerender(n, vals, [op.stack for op in ops])
-        if retool:
-            inputs = dict(vals.get("inputs", {}))
-            vals["path"], _ = place_tools(vals["path"], n.builder, inputs)
-            if inputs:
-                vals["inputs"] = inputs
-            else:
-                vals.pop("inputs", None)
+        ops = sorted((op for op in self.sets if op.rx.fullmatch(n.id)), key=lambda op: op.rank)  # stable: then as called
+        vals, won = dict(n.fields), dict[str, Any]()
+        self.changes[n.id] = changes = dict[str, list[Stack]]()
+        if ops:
+            known = self.known_fields(n)
+            by_field: dict[str, list[SetOp]] = {}
+            for op in ops:
+                op.used = True
+                for k in (*op.fields, *op.functions):
+                    if k not in known:
+                        self.check(n, vals | {k: None}, [op])
+                    by_field.setdefault(k, []).append(op)
+            if "script" in by_field and "args" in by_field:
+                # The args a weaker `set` gave with its script go with it.
+                best = max(op.rank for op in by_field["script"])
+                by_field["args"] = [op for op in by_field["args"] if op.rank >= best]
+            for k, field_ops in by_field.items():
+                if field_ops:
+                    won[k], changes[k] = self.settle(n, k, field_ops)
+            vals |= won
+        if n.kind in BUILDS and won.keys() & {"script", "args", "inputs", "env", "path"}:
+            self.assemble(n, vals, won, [op.stack for op in ops])
+        vals = {k: v for k, v in vals.items() if v is not None}
         if ops:
             self.check(n, vals, ops)
         self.set_cache[n.id] = vals
         return vals
 
-    def check(self, n: NodeDef, vals: dict[str, Any], ops: Sequence[SetOp | ReplaceOp]) -> None:
-        if n.kind in BUILDS:
-            bad = [k for k in vals if k not in _drv(n.kind) + RESOURCES + META]
+    def settle(self, n: NodeDef, k: str, ops: list[SetOp]) -> tuple[Any, list[Stack]]:
+        """The field `k` of `n` after `ops`, weakest first (D-189), and the lines that made it."""
+        plain = [op for op in ops if k in op.fields]
+        start: Any = None
+        by: list[Stack] = []
+        if plain:
+            plain = [op for op in plain if op.rank == plain[-1].rank]
+            for op in plain[1:]:
+                if op.fields[k] != plain[0].fields[k]:
+                    raise XinError(
+                        f"{n.id}: {k} is set twice, differently, and neither wins (the project wins over a library, "
+                        "a job by its id over a pattern)\n"
+                        f"{where(plain[0].stack, f'{k} = {_short(plain[0].fields[k])}')}\n{where(op.stack, f'{k} = {_short(op.fields[k])}')}"
+                    )
+            start, by = plain[0].fields[k], [plain[0].stack]
+        elif n.kind in BUILDS and k in ("inputs", "env", "path"):
+            start = n.given.get(k)
         else:
-            bad = [k for k in vals if k not in KIND_FIELDS[n.kind] + KIND_META[n.kind]]
+            start = n.fields.get(k)
+        fns = [op for op in ops if k in op.functions and (not plain or op.rank >= plain[0].rank)]
+        out = start
+        for op in fns:
+            out = self.call(op, n, k, out)
+        if len({id(op.task) for op in fns if op.task is not None}) > 1:
+            # Tasks take turns as their reads are answered (D-139): the order must not matter.
+            tasks = list(dict.fromkeys(id(op.task) for op in fns))
+            other = start
+            for op in sorted(fns, key=lambda op: (op.rank, -tasks.index(id(op.task)))):
+                other = self.call(op, n, k, other)
+            if other != out:
+                places = "\n".join(where(op.stack, "set") for op in fns)
+                raise XinError(
+                    f"{n.id}: {k} is changed by functions in several tasks, and what comes out depends on which task is "
+                    f"first ({_short(out)} or {_short(other)}): change it in one place\n{places}"
+                )
+        return out, by + [op.stack for op in fns]
+
+    def call(self, op: SetOp, n: NodeDef, k: str, value: Any) -> Any:
+        """The function `op` gives for `k`, on `value` as the graph has it."""
+        old = _as_given(k, value)
+        self.calling = op
+        try:
+            new = op.functions[k](old)
+        except XinError as e:
+            raise XinError(f"{n.id}: {k}: in the function given to `set`: {e}\n{where(op.stack, 'set')}") from None
+        except Exception as e:
+            raise XinError(
+                f"{n.id}: {k}: the function given to `set` failed on {_short(old)}: {type(e).__name__}: {e}\n{where(op.stack, 'set')}"
+            ) from e
+        finally:
+            self.calling = None
+        if new is None:
+            if old is None:
+                return None
+            raise XinError(f"{n.id}: {k}: the function given to `set` returned None for {_short(old)}: does it `return`?\n{where(op.stack, 'set')}")
+        try:
+            unawaited(new, f"{n.id}: {k}")
+            return convert_fields({k: new}, f"{n.id}: ")[k]
+        except (XinError, TypeError, AttributeError) as e:
+            raise XinError(f"{e}\n{where(op.stack, 'set')}") from None
+
+    def assemble(self, n: NodeDef, vals: dict[str, Any], won: dict[str, Any], stacks: list[Stack]) -> None:
+        """Put a build's inputs and variables together again after `set`: those given, those its
+        script uses and the tools on its `path`. A new script is rendered (in the node's
+        language, D-63)."""
+        inputs = Named((won["inputs"] if "inputs" in won else n.given.get("inputs")) or {})
+        env = Named((won["env"] if "env" in won else n.given.get("env")) or {})
+        if "script" in won:
+            conv = {k: won[k] for k in ("script", "args") if k in won} | {"list_env": vals.get("list_env", True)}
+            rendered = _script(conv, n.builder, inputs, env, stacks[-1])
+            assert rendered is not None
+            # The args rendered for the declared script go with it (D-134).
+            vals["script"], _, vals["fork"], vals["args"] = rendered
+        elif "args" in won:
+            changed = "\n".join(where(st, "changed") for st in stacks)
+            raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
+        else:
+            for into, used in ((inputs, n.script_inputs), (env, n.script_env)):
+                for name, v in used.items():
+                    into.setdefault(name, v)  # one given under the script's name takes its place
+        path = won["path"] if "path" in won else n.given.get("path")
+        if path is not None or n.builder is not None:
+            for name in [path] if isinstance(path, str) else path or []:
+                if isinstance(name, str) and name in (had := n.fields.get("inputs", {})):
+                    inputs.setdefault(name, had[name])  # a name the declared `path=` made
+            vals["path"] = place_tools(path or [], n.builder, inputs)
+        vals["inputs"], vals["env"] = dict(inputs) or None, dict(env) or None
+
+    @staticmethod
+    def known_fields(n: NodeDef) -> tuple[str, ...]:
+        if n.kind in BUILDS:
+            return _drv(n.kind) + RESOURCES + META
+        return KIND_FIELDS[n.kind] + KIND_META[n.kind]
+
+    def check(self, n: NodeDef, vals: dict[str, Any], ops: Sequence[SetOp | ReplaceOp]) -> None:
+        known = self.known_fields(n)
+        bad = [k for k in vals if k not in known]
         try:
             if bad:
                 raise ValueError(f"unknown field {bad[0]!r} for a node of kind {n.kind}")
@@ -1796,6 +1986,11 @@ class State:
             if name not in self.flakes:
                 known = ", ".join(sorted(self.flakes)) or "none"
                 raise XinError(f"xin.project.follow({name!r}): no flake has this name (declared: {known})\n{where(stack, 'followed')}")
+        declared = -1
+        while declared != len(self.nodes):  # a function given to `set` may declare what it adds
+            declared = len(self.nodes)
+            for n in list(self.nodes.values()):
+                self.after_sets(n)
         self.closure(sorted(self.nodes))  # every reference must name a declared node
         g = self.graph()
         for name, ops in self.unexports.items():
@@ -1819,6 +2014,13 @@ class State:
             for id in sorted(self.nodes)
             if self.nodes[id].stack
         }
+        # And what changed it since: by field, the lines whose value it has.
+        if changes := {
+            id: {k: list(dict.fromkeys(map(place, by))) for k, by in sorted(fields.items())}
+            for id, fields in sorted(self.changes.items())
+            if fields
+        }:
+            g["changes"] = changes
         return g
 
 
@@ -2041,16 +2243,28 @@ class Selection:
     def __init__(self, pattern: str) -> None:
         self.pattern = pattern
 
-    def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> None:
+    def set(self, **fields: Unpack[Fields]) -> None:
         """Change fields of every matching node; takes the keyword arguments of `build` (of a
         fetch: `ephemeral` and `store`).
 
+        ```python
+        xin.tree["align/*"].set(cpus=8)
+        xin.tree["qc/**"].set(path=lambda old: [*old, pigz])
+        ```
+
+        A value may be a function, which gets the field as it is and returns the new one: `env`,
+        `inputs` and `path` as a dict or list (empty if the job has none), without what the script
+        itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+        The change wins over what the job was declared with. Of several, the project's
+        (`xinfile.py`) wins over a library's, and a job named by its id over a pattern;
+        otherwise two different values are an error naming both lines.
+
         The pattern is matched when the graph is written, so nodes declared later are included.
-        A pattern that matches nothing is an error. As for `Node.set`, changing a field that is
-        already given needs `override=True`.
+        A pattern that matches nothing is an error.
         """
         exact = not any(c in self.pattern for c in "*?")
-        STATE.add_set(self.pattern, dict(fields), override, user_stack(), exact=exact)
+        STATE.add_set(self.pattern, dict(fields), user_stack(), exact=exact)
 
     def replace(self, old: Ref, new: Ref) -> None:
         """Make every matching job use `new` wherever it uses `old`: in its script, `args`, `path`,
@@ -2730,15 +2944,14 @@ class Tool(NamedTuple):
     ref: str
 
 
-def place_tools(path: str | list[Any], builder: Builder | None, inputs: dict[str, Any]) -> tuple[list[str], set[str]]:
-    """A build's `path=` as the graph has it, names of inputs, and which of them it added to
+def place_tools(path: str | list[Any], builder: Builder | None, inputs: dict[str, Any]) -> list[str]:
+    """A build's `path=` as the graph has it, names of inputs: those it lacks are added to
     `inputs`. A builder's own tools come first."""
     items: list[str | Tool] = [path] if isinstance(path, str) else list(path)  # one tool needs no list
     if builder is not None:
         assert builder.program is not None
         items.insert(0, Tool(_ref(builder.program.of)))
     names: list[str] = []
-    added: set[str] = set()
     for p in items:
         if isinstance(p, str):
             names.append(p)
@@ -2750,9 +2963,48 @@ def place_tools(path: str | list[Any], builder: Builder | None, inputs: dict[str
             while name in inputs:  # another node whose id ends the same (D-188)
                 name, i = f"{base}_{i}", i + 1
             inputs[name] = p.ref
-            added.add(name)
         names.append(name)
-    return names, added
+    return names
+
+
+class Named(dict[str, Any]):
+    """A job's inputs or variables by name, while its script is rendered: `used` has those the
+    script uses, also when they were there before (`render` assigns them all)."""
+
+    def __init__(self, given: Mapping[str, Any]) -> None:
+        super().__init__(given)
+        self.used: dict[str, Any] = {}
+
+    def __setitem__(self, name: str, v: Any) -> None:
+        super().__setitem__(name, v)
+        self.used[name] = v
+
+
+def _as_given(k: str, v: Any) -> Any:
+    """A field as the graph has it → as a program gives it, for a function given to `set`: a copy,
+    with nodes for references."""
+
+    def node(ref: str) -> Node | Output | str:
+        if _job_of(ref) is None:
+            return ref
+        r = _split_ref(ref)
+        return Node(r.job) if r.output == "out" else Output(r.job, r.output)
+
+    match k:
+        case "inputs":
+            return {name: _map_refs(x, node) for name, x in (v or {}).items()}
+        case "path":
+            return [node(x.ref) if isinstance(x, Tool) else x for x in ([v] if isinstance(v, str) else v or [])]
+        case "env":
+            return dict(v or {})
+        case "outputs":
+            return list(v or ["out"])
+        case "secrets":
+            return list(v or [])
+        case "base":
+            return node(v) if isinstance(v, str) else v
+        case _:
+            return list(v) if isinstance(v, list) else v  # pyright: ignore[reportUnknownArgumentType]
 
 
 SCRIPT_LITERAL = 1024
@@ -2891,37 +3143,6 @@ def _fork_script(
     return _xin.fork_script(interpreter, prelude, body, rendered is not None), "\x01".join(shapes), fork, rendered
 
 
-def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str, Any]:
-    """`set(script=…)` on a build: render the new script (in the node's language, D-63) in place
-    of the declared one, whose inputs and environment go."""
-    vals = dict(vals)
-    if not isinstance(vals.get("script"), (Template, Plain, Node, Output, Code)):
-        changed = "\n".join(where(st, "changed") for st in stacks)
-        raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
-    # What `path=` names stays, whatever the script.
-    inputs = {k: v for k, v in vals.get("inputs", {}).items() if k not in n.derived or k in vals.get("path", ())}
-    env = {k: v for k, v in vals.get("env", {}).items() if k not in n.derived}
-    # The args rendered for the declared script go with it (D-134).
-    conv = {"script": vals["script"], "args": vals.pop("args", None)}
-    if conv["args"] is None or isinstance(conv["args"], RenderedArgs):
-        del conv["args"]
-    rendered = _script(conv, n.builder, inputs, env, stacks[-1] if stacks else n.stack)
-    assert rendered is not None
-    vals["script"] = rendered[0]
-    if rendered[2] is None:
-        vals.pop("fork", None)
-    else:
-        vals["fork"] = rendered[2]
-    if rendered[3] is not None:
-        vals["args"] = rendered[3]
-    for k, v in (("inputs", inputs), ("env", env)):
-        if v:
-            vals[k] = v
-        else:
-            vals.pop(k, None)
-    return vals
-
-
 # Linux's limit for one environment variable (MAX_ARG_STRLEN), and what a path costs in
 # `$in_<name>`: an object is `../../<2 hex>/<64 hex>` (73 bytes), plus a space.
 _MAX_VAR = 128 * 1024
@@ -2962,12 +3183,10 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         conv["secrets"] = sorted(secrets)
     else:
         conv.pop("secrets", None)
-    inputs: dict[str, Any] = dict(conv.get("inputs", {}))
-    env: dict[str, str] = dict(conv.get("env", {}))
+    given = {k: conv[k] for k in ("inputs", "env", "path") if k in conv}
+    inputs, env = Named(given.get("inputs", {})), Named(given.get("env", {}))
     group = None
     rendered = _script(conv, builder, inputs, env, stack)
-    # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.
-    derived = (set(inputs) - set(conv.get("inputs", {}))) | (set(env) - set(conv.get("env", {})))
     if rendered is not None:
         script, shape, fork, args = rendered
         conv["script"] = script
@@ -2982,20 +3201,21 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         parent = rel.rsplit("/", 1)[0] if "/" in rel else "t"
         h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]
         group = f"{parent}/t-{h}"
-    tools: set[str] = set()
+    script_inputs, script_env = inputs.used, env.used
     if "path" in conv or builder is not None:
-        conv["path"], tools = place_tools(conv.get("path", []), builder, inputs)
+        inputs = dict(inputs)
+        conv["path"] = place_tools(conv.get("path", []), builder, inputs)
     if inputs:
-        conv["inputs"] = inputs
+        conv["inputs"] = dict(inputs)
         if conv.get("list_env", True) is not False:
             check_list_env(id, inputs, stack)
     if env:
-        conv["env"] = env
+        conv["env"] = dict(env)
     if conv.get("list_env") is True:
         del conv["list_env"]  # the default: not written, so the graph doesn't change
     node = STATE.declare(id, kind, conv, stack, group=group)
     nd = STATE.nodes[node.id]
-    nd.builder, nd.derived, nd.tools = builder, derived, tools
+    nd.builder, nd.given, nd.script_inputs, nd.script_env = builder, given, script_inputs, script_env
     return node
 
 

@@ -103,7 +103,11 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ),
     (
         "conflict",
-        Some(&["a/one: cpus is set twice", "xinfile.py:3", "xinfile.py:4"]),
+        Some(&[
+            "a/one: cpus is set twice, differently, and neither wins",
+            "xinfile.py:4",
+            "xinfile.py:5",
+        ]),
     ),
     (
         "dangling",
@@ -2209,7 +2213,7 @@ sh.build("awk", script="  awk '{ print $1 }' $in_d > out.txt", inputs={"d": data
 py = sh.builder(xin.ingest("base"), "bin/python3")
 py.build("py", script="print({1: 2})")
 sh.build("later", script=t"echo {data}")
-xin.tree["later"].set(script="echo set", override=True)
+xin.tree["later"].set(script="echo set")
 "#,
     )
     .unwrap();
@@ -2255,18 +2259,18 @@ old, new, other = (xin.ingest(f"{v}/tool", "base") for v in ("old", "new", "othe
 one, two = xin.ingest("one", "base"), xin.ingest("two", "base")
 py = sh.builder(xin.ingest("python", "base"), "bin/python3")
 
-sh.build("list", script=t"true", path=[one]).set(path=[two, one], override=True)
-sh.build("single", script=t"true", path=one).set(path=two, override=True)
+sh.build("list", script=t"true", path=[one]).set(path=[two, one])
+sh.build("single", script=t"true", path=one).set(path=two)
 sh.build("none-before", script=t"true").set(path=[two])
-sh.build("name", script=t"true", path=[one, two]).set(path="two", override=True)
-sh.build("in-script", script=t"{one}/bin/x", path=[one]).set(path=[two], override=True)
-sh.build("explicit", script=t"true", inputs={"x": one}, path=[one]).set(path=[two], override=True)
-sh.build("with-script", script=t"{one}/bin/x", path=[one]).set(script=t"{two}/bin/y", path=[two], override=True)
-py.build("python-job", script=t"1", path=[one]).set(path=[two], override=True)
-py.build("python-script", script=t"1", path=[one]).set(script=t"{one}", path=[two], override=True)
+sh.build("name", script=t"true", path=[one, two]).set(path="two")
+sh.build("in-script", script=t"{one}/bin/x", path=[one]).set(path=[two])
+sh.build("explicit", script=t"true", inputs={"x": one}, path=[one]).set(path=[two])
+sh.build("with-script", script=t"{one}/bin/x", path=[one]).set(script=t"{two}/bin/y", path=[two])
+py.build("python-job", script=t"1", path=[one]).set(path=[two])
+py.build("python-script", script=t"1", path=[one]).set(script=t"{one}", path=[two])
 
 # Two nodes whose ids end the same are two inputs, not one.
-sh.build("same-name", script=t"{old}/bin/x", path=[one]).set(path=[new, other], override=True)
+sh.build("same-name", script=t"{old}/bin/x", path=[one]).set(path=[new, other])
 tool = old
 sh.build("same-name-declared", script=t"{tool}/bin/x", path=[new])
 "#,
@@ -2304,7 +2308,8 @@ sh.build("same-name-declared", script=t"{tool}/bin/x", path=[new])
             r#"["tool_2"]"#,
         ),
     ] {
-        let node = &graph[graph.find(&format!(r#""{id}": {{"#)).unwrap()..];
+        let node = &graph[graph.find("\n  \"nodes\"").unwrap()..];
+        let node = &node[node.find(&format!("\n    \"{id}\": {{")).unwrap() + 5..];
         let node = &node[..node.find("\n    },").unwrap_or(node.len())];
         let compact: String = node.split_whitespace().collect();
         assert!(
@@ -2325,6 +2330,249 @@ sh.build("same-name-declared", script=t"{tool}/bin/x", path=[new])
         "{}",
         text(&o)
     );
+}
+
+/// `set` with functions, and who wins without `override=` (D-189).
+#[test]
+fn set_functions_and_who_wins() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("inner.py"),
+        r#"import xin
+
+
+def tune(at):
+    xin.node(at).set(cpus=2, memory="2G", env=lambda old: old | {"BY": old.get("BY", "") + "inner "})
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("lib.py"),
+        r#"import inner
+import xin
+
+
+def tune(at, env=True):
+    inner.tune(at)
+    xin.tree[at.rsplit("/", 1)[0] + "/*"].set(cpus=3)
+    if env:
+        xin.node(at).set(env=lambda old: old | {"BY": old.get("BY", "") + "lib "})
+
+
+def call(fn):
+    fn()
+
+
+def swap(at, old, new):
+    xin.node(at).replace(old, new)
+
+
+async def later(at):
+    await xin.read(xin.ingest("r", "a.txt"))
+    xin.node(at).set(cpus=5)
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("a.txt"), "x\n").unwrap();
+    let head = r#"import asyncio
+
+import xin
+
+xin.use("inner.py")
+xin.use("lib.py")
+import lib
+
+sh = xin.with_base(xin.ingest("base"))
+one, two, three = (xin.ingest(n, "base") for n in ("one", "two", "three"))
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let compact = |id: &str, at: &str| {
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let section = &graph[graph.find(&format!("\n  \"{at}\": {{")).unwrap()..];
+        let node = &section[section.find(&format!("\n    \"{id}\": {{")).unwrap() + 5..];
+        let node = &node[..node.find("\n    }").unwrap_or(node.len())];
+        node.split_whitespace().collect::<String>()
+    };
+
+    let (ok, out) = eval(
+        r#"
+job = sh.build("env", script=t"echo {'x':env}", env={"LC_ALL": "C"})
+job.set(env=lambda old: old | {"X": "1"})
+sh.build("no-env", script=t"true")
+xin.tree["*env"].set(env=lambda old: {**old, "Y": "2"})
+sh.build("plain-env", script=t"echo {'x':env}", env={"LC_ALL": "C"}).set(env={"X": "1"})
+
+# The script's inputs and the builder's tools are not the function's business; nodes are nodes.
+py = sh.builder(three, "bin/python3")
+py.build("python", script=t"{one}", path=[one], inputs={"d": two}).set(
+    path=lambda old: [t for t in old if t != one] + [two],
+    inputs=lambda old: {"e": old["d"]} if list(old) == ["d"] else old["wrong"],
+)
+sh.build("inputs", script=t"{one}", path=[two], inputs={"d": two}).set(inputs={"e": three})
+sh.build("same-name", script=t"{one}", inputs={"one": one}).set(inputs={})
+sh.build("swap", script=t"{one}").set(inputs={"one": two})
+# Declared by the function itself.
+sh.build("new-node", script=t"true").set(path=lambda old: [xin.ingest("made/late", "base")])
+sh.build("scalars", script=t"true", cpus=2).set(cpus=lambda old: old * 2, memory=lambda old: old or "1G")
+sh.build("base-fn", script=t"true").set(base=lambda old: two if old == xin.node("base") else 1)
+
+# Library against library against project, whatever the order.
+for at in ["lib/a", "lib/b", "lib/c"]:
+    sh.build(at, script=t"true", cpus=1)
+xin.tree["lib/*"].set(memory="9G")
+xin.node("lib/b").set(cpus=4, env={"BY": "project"})
+for at in ["lib/a", "lib/b", "lib/c"]:
+    lib.tune(at, env=at != "lib/c")
+xin.node("lib/c").set(env=lambda old: old | {"BY": old["BY"] + "project"})
+
+# A function of the program is the program's, whoever calls it.
+sh.build("back/a", script=t"true")
+lib.tune("back/a")
+lib.call(lambda: xin.node("back/a").set(cpus=7))
+
+# The args go with the script they came with.
+sh.build("args", script=t"true", args=["declared"])
+xin.tree["arg?"].set(script=t"glob", args=["glob"])
+xin.node("args").set(script=t"exact")
+
+sh.build("swapped/a", script=t"{one}")
+xin.tree["swapped/*"].replace(one, three)
+lib.swap("swapped/a", one, two)
+
+sh.build("task/a", script=t"true")
+sh.build("task/b", script=t"true")
+
+
+async def grow(name):
+    await xin.read(xin.ingest("r", "a.txt"))
+    xin.node("task/b").set(env=lambda old: old | {name: "1"})
+
+
+async def main():
+    # Started from the program, but the library's code: the program wins.
+    xin.node("task/a").set(cpus=6)
+    await asyncio.gather(lib.later("task/a"), grow("A"), grow("B"))
+"#,
+    );
+    assert!(ok, "{out}");
+    for (id, has) in [
+        ("env", r#""env":{"LC_ALL":"C","X":"1","Y":"2","p_x":"x"}"#),
+        ("no-env", r#""env":{"Y":"2"}"#),
+        // Without a function: what `env=` gave goes, the script's stays.
+        ("plain-env", r#""env":{"X":"1","p_x":"x"}"#),
+        (
+            "python",
+            r#""inputs":{"builder":"three","e":"two","one":"one"},"path":["builder","e"]"#,
+        ),
+        (
+            "inputs",
+            r#""inputs":{"e":"three","one":"one","two":"two"},"path":["two"]"#,
+        ),
+        ("same-name", r#""inputs":{"one":"one"}"#),
+        ("swap", r#""inputs":{"one":"two"}"#),
+        ("new-node", r#""inputs":{"late":"made/late"}"#),
+        ("scalars", r#""cpus":4,"memory":"1G""#),
+        ("base-fn", r#""base":"two""#),
+        // The outer library's glob wins over the inner one's id; the project over both.
+        ("lib/a", r#""env":{"BY":"innerlib"}"#),
+        ("lib/a", r#""cpus":3,"memory":"9G""#),
+        ("lib/b", r#""env":{"BY":"project"}"#),
+        ("lib/b", r#""cpus":4"#),
+        ("lib/c", r#""env":{"BY":"innerproject"}"#),
+        ("back/a", r#""cpus":7"#),
+        ("args", r#""script":"exact\n""#),
+        ("swapped/a", r#""inputs":{"one":"three"}"#),
+        ("task/a", r#""cpus":6"#),
+        ("task/b", r#""env":{"A":"1","B":"1"}"#),
+    ] {
+        let node = compact(id, "nodes");
+        assert!(node.contains(has), "{id}: {has}: {node}");
+    }
+    assert!(!compact("args", "nodes").contains("args\":["));
+    // Who gave each field its value, for `xin job show`.
+    assert_eq!(
+        compact("lib/a", "changes"),
+        r#""lib/a":{"cpus":["lib.py:7"],"env":["inner.py:5","lib.py:9"],"memory":["xinfile.py:35"]"#
+    );
+
+    let job = r#"sh.build("j", script=t"true", env={"A": "1"}, cpus=1)
+"#;
+    for (program, says) in [
+        (
+            r#"xin.node("j").set(cpus=2, override=True)"#,
+            &["j: set has no override= any more", "xinfile.py:12"][..],
+        ),
+        (
+            r#"xin.node("j").set(cpus=2).set(cpus=3)"#,
+            &[
+                "j: cpus is set twice, differently, and neither wins",
+                "cpus = 2:",
+                "cpus = 3:",
+            ],
+        ),
+        (
+            r#"xin.node("j").set(script=lambda old: old)"#,
+            &["j: script= can't be a function", "replace(old, new)"],
+        ),
+        (
+            r#"xin.tree["*"].set(env=lambda old: old.update(X="1"))"#,
+            &["unknown field 'env' for a node of kind ingest"],
+        ),
+        (
+            r#"xin.node("j").set(env=lambda old: old.update(X="1"))"#,
+            &[
+                "j: env: the function given to `set` returned None for {'A': '1', 'X': '1'}: does it `return`?",
+                "xinfile.py:12",
+            ],
+        ),
+        (
+            r#"xin.node("j").set(memory=lambda old: old * 2)"#,
+            &[
+                "j: memory: the function given to `set` failed on None: TypeError",
+                "xinfile.py:12",
+            ],
+        ),
+        (
+            r#"xin.node("j").set(path=lambda old: [3])"#,
+            &["j: path[0] is 3 (int), not a node", "xinfile.py:12"],
+        ),
+        (
+            r#"xin.node("j").set(pathh=lambda old: old)"#,
+            &["j: unknown field 'pathh' for a node of kind build"],
+        ),
+        (
+            r#"xin.node("j").set(cpus=lambda old: xin.node("j").set(memory="1G") and 1)"#,
+            &["set inside a function given to `set`"],
+        ),
+        (
+            r#"
+async def add(name):
+    await xin.read(xin.ingest("r", "a.txt"))
+    xin.node("j").set(path=lambda old: [*old, name])
+
+async def main():
+    await asyncio.gather(add(one), add(two))"#,
+            &[
+                "j: path is changed by functions in several tasks",
+                "xinfile.py:15",
+            ],
+        ),
+    ] {
+        let (ok, out) = eval(&format!("{job}{program}\n"));
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
 }
 
 /// `replace(old, new)` (D-189): references change in the jobs it is called on and nowhere else,
@@ -2354,7 +2602,8 @@ a, b = xin.ingest("a.txt"), xin.ingest("b.txt")
     };
     let drv = |id: &str| {
         let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-        let node = &graph[graph.find(&format!(r#""{id}": {{"#)).unwrap()..];
+        let node = &graph[graph.find("\n  \"nodes\"").unwrap()..];
+        let node = &node[node.find(&format!("\n    \"{id}\": {{")).unwrap() + 5..];
         let node = &node[..node.find("\n    }").unwrap_or(node.len())];
         node.split_whitespace().collect::<String>()
     };
@@ -2382,7 +2631,7 @@ sh.build("one-output", script=t"{two} {two.out('dev')}").replace(two.out("dev"),
 # After every `set`, all at once, and a job by its id before a pattern.
 later = sh.build("later", script=t"true", path=[a])
 later.replace(old, new)
-later.set(path=[old], override=True)
+later.set(path=[old])
 sh.build("chain", script=t"true", inputs={"x": old, "y": new}).replace(old, new).replace(new, third)
 sh.build("exact/one", script=t"true", path=[old]).replace(old, third)
 xin.tree["exact/*"].replace(old, new)
@@ -3381,7 +3630,8 @@ fn job_show_says_what_a_job_is() {
 
 sh = xin.with_base(xin.ingest("base"))
 reads = xin.ingest("reads")
-sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MODE": "fast"}, export=True)
+sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MODE": "fast"}, export=True).set(
+    cpus=1, env=lambda old: old | {"MORE": "1"})
 "#,
     )
     .unwrap();
@@ -3398,8 +3648,8 @@ sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MO
     assert_eq!(
         heads,
         [
-            "job", "state", "trace", "exports", "ih", "recipe", "base", "inputs", "args", "env",
-            "outputs", "ran", "used", "script"
+            "job", "state", "trace", "changed", "exports", "ih", "recipe", "base", "inputs",
+            "args", "env", "outputs", "ran", "used", "script"
         ],
         "{out}"
     );
@@ -3411,6 +3661,7 @@ sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MO
     };
     assert_eq!(line("exports"), "exports  default");
     assert_eq!(line("trace"), "trace    xinfile.py:5");
+    assert_eq!(line("changed"), "changed  cpus  xinfile.py:5");
     assert!(
         line("ih").starts_with("ih       ih_") && line("ih").len() == 9 + 67,
         "{out}"

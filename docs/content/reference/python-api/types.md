@@ -161,7 +161,7 @@ The nodes a `tree[...]` pattern matches.
 ### `Selection.set` {#Selection.set}
 
 ```python
-def Selection.set(*, override: bool = False, **options) -> None
+def Selection.set(**options) -> None
 ```
 
 `**options`: the [job options](job-options.md).
@@ -169,9 +169,21 @@ def Selection.set(*, override: bool = False, **options) -> None
 Change fields of every matching node; takes the keyword arguments of `build` (of a
 fetch: `ephemeral` and `store`).
 
+```python
+xin.tree["align/*"].set(cpus=8)
+xin.tree["qc/**"].set(path=lambda old: [*old, pigz])
+```
+
+A value may be a function, which gets the field as it is and returns the new one: `env`,
+`inputs` and `path` as a dict or list (empty if the job has none), without what the script
+itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+The change wins over what the job was declared with. Of several, the project's
+(`xinfile.py`) wins over a library's, and a job named by its id over a pattern;
+otherwise two different values are an error naming both lines.
+
 The pattern is matched when the graph is written, so nodes declared later are included.
-A pattern that matches nothing is an error. As for [`Node.set`](nodes.md#Node.set), changing a field that is
-already given needs `override=True`.
+A pattern that matches nothing is an error.
 
 ### `Selection.replace` {#Selection.replace}
 

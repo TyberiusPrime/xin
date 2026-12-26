@@ -37,6 +37,16 @@ VALUE_DOCS = {
 }
 
 
+SET_OLD = {
+    "inputs": "dict[str, Any]",
+    "path": "list[Any]",
+    "env": "dict[str, str]",
+    "outputs": "list[str]",
+    "secrets": "list[str]",
+}
+"""What a function given to `set` gets, where it isn't the option's own type or `None` (`_core._as_given`)."""
+
+
 def _quote(d: str, indent: str) -> str:
     if "\n" not in d:
         return f'{indent}"""{d}"""\n'
@@ -97,6 +107,8 @@ def _params(fn: Callable[..., Any], *, method: bool) -> tuple[list[str], str]:
                 star = True
             fields = getattr(_core, ann.removeprefix("Unpack[").removesuffix("]"))
             for name, t in annotationlib.get_annotations(fields, format=Format.STRING).items():
+                if fields is _core.Fields and name not in ("script", "args"):  # `set`: or a function
+                    t += f" | Callable[[{SET_OLD.get(name, f'{t} | None')}], {t}]"
                 out.append(f"{name}: {t} | None = None")
             continue
         if p.kind is p.KEYWORD_ONLY and not star:

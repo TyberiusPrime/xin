@@ -89,7 +89,13 @@ pub struct Graph {
     /// Where each node was declared (`"<file>:<line>"`, outermost call first), for messages:
     /// not part of any recipe.
     pub locations: BTreeMap<String, Vec<String>>,
+    /// What changed nodes after they were declared (D-189): node → field → the lines
+    /// (`"<file>:<line>"`) that gave the value it has. For people: not part of any recipe.
+    pub changes: Changes,
 }
+
+/// See [`Graph::changes`].
+pub type Changes = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
 /// An export (D-61): job id → the outputs it exports (non-empty, declared).
 pub type Export = BTreeMap<String, BTreeSet<String>>;
@@ -775,6 +781,8 @@ struct RawGraph {
     sources: Vec<String>,
     #[serde(default)]
     locations: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    changes: Changes,
     retention: Option<RawRetention>,
     fetch: Option<RawFetch>,
 }
@@ -1280,6 +1288,9 @@ pub fn parse(text: &str) -> Result<Graph> {
     if let Some(id) = locations.keys().find(|id| !nodes.contains_key(*id)) {
         return invalid(format!("locations.{id}"), "no node has this id");
     }
+    if let Some(id) = raw.changes.keys().find(|id| !nodes.contains_key(*id)) {
+        return invalid(format!("changes.{id}"), "no node has this id");
+    }
     let g = Graph {
         stores,
         remotes,
@@ -1289,6 +1300,7 @@ pub fn parse(text: &str) -> Result<Graph> {
         retention,
         fetch_hosts,
         locations,
+        changes: raw.changes,
     };
     check_refs(&g)?;
     topo_order(&g, None)?;
@@ -2904,6 +2916,9 @@ mod tests {
         errors.push(err(r#"{"xin":1,"sources":[""],"nodes":{}}"#));
         errors.push(err(r#"{"xin":1,"locations":{"a":["x.py:1"]},"nodes":{}}"#));
         errors.push(err(r#"{"xin":1,"locations":{"a":"x.py:1"},"nodes":{}}"#));
+        errors.push(err(
+            r#"{"xin":1,"changes":{"a":{"cpus":["x.py:1"]}},"nodes":{}}"#,
+        ));
         let g = parse(r#"{"xin":1,"locations":{"a":["main.py:9","lib.py:3"],"b":["main.py:2"]},"nodes":{
             "a":{"kind":"ingest","drv":{"path":"a"}},"b":{"kind":"ingest","drv":{"path":"b"}},"c":{"kind":"ingest","drv":{"path":"c"}}}}"#)
         .unwrap();
@@ -2974,6 +2989,7 @@ mod tests {
         graph.sources: not a path: ""
         locations.a: no node has this id
         locations.a: invalid type: string "x.py:1", expected a sequence
+        changes.a: no node has this id
         ../x: invalid job id (`/`-separated segments of [A-Za-z0-9._+-])
         graph.xin: expected format version 1
         invalid JSON: EOF while parsing an object at line 1 column 20
