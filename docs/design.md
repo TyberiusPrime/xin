@@ -1477,7 +1477,8 @@ job is built; after `meta.store` changes, results stay where they are until move
 - **The tier:** each wave asks the remotes, in order, for what no local store had (one
   request per remote per wave). A hit signed by a trusted key with the job's outputs is
   **cached, `from` the remote**; a conflicted one blocks (D-22). The recipe is stored in
-  `d/`. Once its outputs are here (downloaded), the hit is **claimed locally** (D-146): in
+  `d/`. Once its outputs are here (downloaded), the hit (a build's, or a pinned fetch's) is
+  **claimed locally** (D-146): in
   the store the job is placed in if they went there, else the project store; so the next
   run finds it at home, and `xin check` has a claim to compare a rerun with (D-93). A hit
   whose bytes never came is asked again next run. (Before, no claim was written, to keep a

@@ -651,7 +651,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
         }
         let mut down = vec![];
-        if found.is_none() {
+        let ours = found.is_some();
+        if !ours {
             for (i, remote) in cx.remotes.iter().enumerate() {
                 let answer = remote.lookup_many(&[ih]);
                 if let Some(why) = answer.down {
@@ -681,6 +682,11 @@ impl<'a, 'f> Engine<'a, 'f> {
         let place = self.run.graph().nodes[id].placed().map(str::to_owned);
         self.transfers.can_fetch(id, ih, oh, place.as_deref());
         let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
+        // Known here from when its bytes are, as a build's remote hit is.
+        if !ours {
+            self.transfers
+                .remote_hit(cx, ih, outputs.clone(), place.clone())?;
+        }
         Ok(Some((
             // Downloaded (again), its bytes go where it is placed (D-43).
             Status::Cached {

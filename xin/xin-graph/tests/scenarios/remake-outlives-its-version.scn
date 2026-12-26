@@ -17,7 +17,7 @@ fill r0
 run n2
 fail r0 n1 1
 trash n1
-version after 3 change n0
+version after 4 change n0
 run n2
 expect n2 failed exit
 expect runs 3
