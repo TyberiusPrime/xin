@@ -172,3 +172,57 @@ fn a_netbuild_the_program_pins_is_told_its_new_oh() {
         "repaired\n"
     );
 }
+
+/// A project with two fetches of one URL (one pin, used by both) and one of another.
+fn fetch_project(dir: &Path) {
+    fs::write(dir.join("shared.txt"), "shared").unwrap();
+    fs::write(dir.join("other.txt"), "other").unwrap();
+    let fetch = |id: &str, file: &str| {
+        format!(
+            r#""{id}": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}}"#,
+            dir.join(file).display()
+        )
+    };
+    let nodes = [
+        fetch("one", "shared.txt"),
+        fetch("two", "shared.txt"),
+        fetch("three", "other.txt"),
+    ];
+    fs::write(
+        dir.join("xin.json"),
+        format!(r#"{{"xin": 1, "nodes": {{{}}}}}"#, nodes.join(",\n")),
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+/// Jobs that use the same pin can be named together: forgetting it for the first is what was
+/// asked for the second too. What a wrong name is close to is said, whatever came before it.
+#[test]
+fn jobs_that_share_a_pin_are_updated_together() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fetch_project(dir);
+    let o = xin(dir, &["lock", "update", "one", "two", "one"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(out, "removed 1 pin(s); the next build pins again\n");
+    let left = text(&xin(dir, &["lock", "list"]));
+    assert!(
+        left.contains("# used by three, pinned ") && !left.contains("shared.txt"),
+        "{left}"
+    );
+
+    let o = xin(dir, &["lock", "update", "three", "thre"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("no pin is used by thre") && out.contains("three?"),
+        "{out}"
+    );
+    assert!(out.contains("removed 1 pin(s)"), "{out}");
+}
