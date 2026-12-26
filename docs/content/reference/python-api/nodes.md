@@ -65,7 +65,7 @@ def Node.builder(
     sub: str,
     *,
     lang: str | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
 ) -> Builder
 ```
 
@@ -175,7 +175,7 @@ def Output.builder(
     sub: str,
     *,
     lang: str | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
 ) -> Builder
 ```
 

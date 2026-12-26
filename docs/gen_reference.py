@@ -123,7 +123,7 @@ PAGES = [
     Page("project", "Project settings", "`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.", ("store", "remote", "follow", "configure_fetch", "retention", "editor"), "project"),
     Page(
         "types", "Types", "`xin.types`: for annotations in libraries; a program rarely names them.",
-        ("Arg", "Caller", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "NixValue", "Read", "Ref", "Remote", "Secret", "Selection", "Store", "SubPath", "Tree", "Packages"),
+        ("Arg", "Base", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "NixValue", "Read", "Ref", "Remote", "Secret", "Selection", "Store", "SubPath", "Tree", "Packages"),
         "types",
     ),
 ]

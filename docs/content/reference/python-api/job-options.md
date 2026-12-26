@@ -130,11 +130,11 @@ More environment variables: `env={"LC_ALL": "C"}`.
 ### `base` {#base}
 
 ```python
-base: Ref | Caller
+base: Base
 ```
 
 The base environment: `/bin/sh` and the end of `PATH`. Every job needs one; bind it once
-with `xin.with_base(base)`. [`xin.CALLER`](graph.md#CALLER) is the base of the enclosing `xin.under(…, base=)`.
+with `xin.with_base(base)`. It may be a function that makes it, called where the job is declared. [`xin.CALLER`](graph.md#CALLER) is the base of the enclosing `xin.under(…, base=)`.
 
 Default: the builder's.
 

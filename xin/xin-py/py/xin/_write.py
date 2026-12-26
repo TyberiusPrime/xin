@@ -9,13 +9,12 @@ from string.templatelib import Interpolation, Template
 from typing import Any
 
 from ._core import (
+    Base,
     Builder,
-    Caller,
     Code,
     Export,
     Node,
     Output,
-    Ref,
     Secret,
     SubPath,
     XinError,
@@ -166,7 +165,7 @@ def _write(path: str, content: list[Piece] | Interpolation, wrap: Wrap) -> list[
     return sh
 
 
-def _job(id: str, sh: list[Piece], base: Ref | Caller | None, export: Export) -> Node:
+def _job(id: str, sh: list[Piece], base: Base | None, export: Export) -> Node:
     from . import _build  # pyright: ignore[reportPrivateUsage]
 
     fields: dict[str, Any] = {"script": Template(_JOB_HELPERS, *sh)}
@@ -196,7 +195,7 @@ def build_text(
     *,
     filename: str | None = None,
     executable: bool | Sequence[str] = False,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node:
     """Files whose text names other nodes: a config that points at a tool, a sample sheet of paths.
@@ -262,7 +261,7 @@ def script_for(
     *,
     name: str | None = None,
     path: Node | Output | Sequence[Node | Output] | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node:
     stack = user_stack()
@@ -304,7 +303,7 @@ def symlink_join(
     id: str,
     nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
     *,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node:
     """One tree of symlinks into several nodes, as Nix's `symlinkJoin` and `linkFarm`.
@@ -348,7 +347,7 @@ def pick_file(
     file: Node | Output | SubPath,
     *,
     name: str | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> SubPath:
     """One file of a node, on its own: jobs that use it rerun only when that file changes.

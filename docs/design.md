@@ -5631,7 +5631,8 @@ absolute too, although D-64 says each keeps its own pin. No `under` helps, since
 - **Costs:** the graph has a node per use, not per tool. Default ids inside `under` change, so `xin job history`
   starts anew for them (D-95 rule 6: nothing runs again).
 
-**D-191. A library declares nothing when it is imported** (decided, not built; refines D-59, D-64).
+**D-191. A library declares nothing when it is imported** (refines D-59, D-64; implemented: `importing`,
+`made_base` in `xin-py/py/xin/_core.py`, `UserLoader` in `_run.py`; test: `libraries_declare_in_functions`).
 What a module makes at its top level is made once, outside any `under`, which can't reach it: an environment
 with samtools in it kept the old one. Its id was also the project's, for two libraries to clash over.
 - **Only `xinfile.py` declares at its top level.** In a module loaded with `xin.use`, the project's own
@@ -5644,7 +5645,8 @@ with samtools in it kept the old one. Its id was also the project's, for two lib
   So the check is made when the import ends: a node declared meanwhile that went only to `xin.use` is
   allowed. Its id is put under the module's name, for two libraries may want different versions.
 - Calling `samtools()` twice in one `under` declares the same node twice, which is one (D-59); in two, D-190.
-- In our code only `examples/05-py-pipeline/stats.py` breaks the rule (its base); the how-to teaches it.
+- A function given as `base=` is called once per `under`, not once per job.
+- `set(base=function)` is another thing: there a function gets the old value (D-189).
 
 **D-192. `under` is a prefix and a `set` for everything declared inside** (decided, not built; replaces D-65;
 refines D-69, D-189).

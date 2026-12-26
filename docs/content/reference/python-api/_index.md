@@ -117,7 +117,7 @@ What the declaring functions return.
 | | |
 |---|---|
 | [`xin.types.Arg`](types.md#Arg) | One item of a job's `args=`: one argument, or one per path for a list or dict of nodes. |
-| [`xin.types.Caller`](types.md#Caller) | A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`. |
+| [`xin.types.Base`](types.md#Base) | What `base=` takes: a node with `/bin/sh`, or a function that makes it, called where a job is declared. |
 | [`xin.types.Code`](types.md#Code) | Python code made importable by `use`. |
 | [`xin.types.Export`](types.md#Export) | Where a node goes: what `export=` and [`Node.export`](nodes.md#Node.export) take. |
 | [`xin.types.ExportMap`](types.md#ExportMap) | What `xin.under(export=)` takes. |

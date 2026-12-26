@@ -323,7 +323,7 @@ class Node:
             return NotImplemented
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Base | None = None) -> Builder:
         """The interpreter at `sub` in the output `out` (`python.builder("bin/python3")`), to run
         scripts in its language: `py.build("stats", script=t"…")`. The language comes
         from the program's name (python*, Rscript, perl*, sh/bash/dash/zsh) or `lang`. `base`:
@@ -438,7 +438,7 @@ class Output:
             return NotImplemented
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Base | None = None) -> Builder:
         """The interpreter at `sub` in this output; see `Node.builder`."""
         return Builder(SubPath(self, sub), lang, base)
 
@@ -715,6 +715,9 @@ class Code:
 
 type Ref = Node | Output | Code | str
 """What stands for a job's output: a node, one of its outputs, code from `xin.use`, or a job id."""
+type Base = Ref | Caller | Callable[[], Ref]
+"""What `base=` takes: a node with `/bin/sh`, or a function that makes it, called where a job is
+declared."""
 type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
 """One of a job's `inputs=`: a reference, or a list or dict of them."""
 type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secret | Sequence[Ref] | Mapping[str, Ref]
@@ -793,11 +796,11 @@ class Builder:
     """The interpreter: a path inside a node's output (`None`: the base's `/bin/sh`)."""
     lang: str
     """Its language: `python`, `R`, `perl` or `sh`."""
-    base: Ref | Caller | None
+    base: Base | None
     """The base environment of its jobs, unless a job gives `base=`; `xin.CALLER`: the base of
     the enclosing `xin.under(…, base=)`."""
 
-    def __init__(self, program: SubPath | None, lang: str | None, base: Ref | Caller | None = None) -> None:
+    def __init__(self, program: SubPath | None, lang: str | None, base: Base | None = None) -> None:
         self.base = base
         self.preludes: tuple[Template | Plain | Node | Output | Code, ...] = ()
         self.host: str | None = None  # the fork host's id (D-91), with a prelude
@@ -861,7 +864,7 @@ class Builder:
         *,
         name: str | None = None,
         path: Node | Output | Sequence[Node | Output] | None = None,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> Node:
         """A program: `text` in this builder's language, as an executable `bin/<name>` (`name`:
@@ -903,7 +906,7 @@ class Builder:
         *,
         filename: str | None = None,
         executable: bool | Sequence[str] = False,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> Node:
         """`xin.build_text` with this builder's base."""
@@ -917,7 +920,7 @@ class Builder:
         id: str,
         nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
         *,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> Node:
         """`xin.symlink_join` with this builder's base."""
@@ -931,7 +934,7 @@ class Builder:
         file: Node | Output | SubPath,
         *,
         name: str | None = None,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> SubPath:
         """`xin.pick_file` with this builder's base."""
@@ -989,6 +992,23 @@ class Builder:
             return f"with_base({self.base!r})"
         pre = f".prelude({self.host!r}, …)" if self.host else ""
         return f"{self.program.of!r}.builder({self.program.sub!r}){pre}"
+
+
+def made_base(make: Callable[[], Ref], id: str) -> Ref:
+    """The base a function given as `base=` makes, for the job `id` (D-191): called once per
+    `under`, so not a declaration per job."""
+    key = (make, _prefix.get())
+    if key not in STATE.bases:
+        try:
+            made = make()
+        except TypeError as e:
+            if e.__traceback__ is not None and e.__traceback__.tb_next is None:  # the call itself
+                raise XinError(f"{id}: base: a function that makes the base takes no arguments: {e}\n{where(user_stack(), 'declared')}") from None
+            raise
+        unawaited(made, f"{id}: base")
+        _ref(made, f"{id}: base: what {getattr(make, '__name__', 'the function')}() returned")
+        STATE.bases[key] = made
+    return STATE.bases[key]
 
 
 def _ref(v: object, at: str = "") -> str:
@@ -1092,9 +1112,9 @@ class RecipeFields(TypedDict, total=False):
     list: `path=samtools`."""
     env: Mapping[str, str]
     """More environment variables: `env={"LC_ALL": "C"}`."""
-    base: Ref | Caller
+    base: Base
     """The base environment: `/bin/sh` and the end of `PATH`. Every job needs one; bind it once
-    with `xin.with_base(base)`. `xin.CALLER` is the base of the enclosing `xin.under(…, base=)`.
+    with `xin.with_base(base)`. It may be a function that makes it, called where the job is declared. `xin.CALLER` is the base of the enclosing `xin.under(…, base=)`.
     Default: the builder's."""
     salt: str
     """Any text; changing it forces a rebuild."""
@@ -1262,6 +1282,42 @@ def _short(v: object) -> str:
     return r if len(r) <= 90 else r[:87] + "..."
 
 
+class Importing:
+    """A module being imported (D-191): what it declares, and which of that is code it loads."""
+
+    __slots__ = ("code", "declared", "path")
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.declared: dict[str, Stack] = {}
+        self.code: set[str] = set()
+
+    def refuse(self, what: str, stack: Stack, how: str) -> XinError:
+        return XinError(
+            f"{show_path(self.path)} {what} while it is imported: put this in a function{how}. A module is imported "
+            f"once, wherever it is used, so `under` doesn't reach what it does then; only xinfile.py declares "
+            f"at its top level\n{where(stack, 'called')}"
+        )
+
+
+@contextlib.contextmanager
+def importing(name: str, path: str) -> Iterator[None]:
+    """Run a used module's code: outside any `under`, and declaring nothing but what it loads code
+    from, which goes under the module's name (two libraries may want different versions)."""
+    now = Importing(path)
+    STATE.importing.append(now)
+    token = _prefix.set(name.replace(".", "/"))
+    try:
+        yield
+    finally:
+        STATE.importing.pop()
+        _prefix.reset(token)
+    for id, stack in now.declared.items():
+        if id not in now.code:
+            how = ", like `def base(): return …` (`xin.with_base(base)` takes the function)" if STATE.nodes[id].kind == "nix" else ""
+            raise now.refuse(f"declares {id.removeprefix(name.replace('.', '/') + '/')}", stack, how)
+
+
 class SetOp:
     """`set(…)` of the jobs `pattern` matches (D-189)."""
 
@@ -1393,6 +1449,8 @@ class State:
         self.set_cache: dict[str, dict[str, Any]] = {}  # fields after `set`, before `replace`
         self.keeps_cache: dict[int, set[str]] = {}  # `keeps`, by the op's place in `replaces`
         self.recipes: dict[str, str] = {}  # `recipe`, by job
+        self.importing: list[Importing] = []  # the modules being imported, innermost last
+        self.bases: dict[tuple[Any, ...], Any] = {}  # `made_base`
         self.changes: dict[str, dict[str, list[Stack]]] = {}  # job → field → what changed it last
         self.calling: SetOp | None = None  # whose function runs
         # job → its `given`, `script_inputs` and `script_env` after `set`, where one changed them
@@ -1448,6 +1506,8 @@ class State:
         as changed by `set` since) returns the same node; with other fields it is an error.
         `full`: `id` has the prefix already, or none (a script's literal, named by its text)."""
         id = id if full else full_id(id)
+        if self.importing:
+            self.importing[-1].declared.setdefault(id, stack)
         for k, v in fields.items():
             try:
                 unawaited(v, f"{id}: {k}")
@@ -1640,12 +1700,14 @@ class State:
             out.append(
                 f"{shown}{more}: declared again and again, the same each time. Every declaration after "
                 "the first is compared with it, which slows the program down: make the node once and "
-                "keep it, e.g. call the function that makes it outside the loop, or cache that "
-                f"function (`@functools.cache`)\n{where(ns[0].stack, 'declared')}"
+                "keep it, e.g. call the function that makes it before the loop"
+                f"\n{where(ns[0].stack, 'declared')}"
             )
         return out
 
     def not_in_a_function(self, what: str, stack: Stack) -> None:
+        if self.importing:
+            raise self.importing[-1].refuse(f"calls `{what}`", stack, "")
         if self.calling is not None:
             raise XinError(f"{what} inside a function given to `set`: it runs when the graph is written\n{where(stack, 'called')}")
 
@@ -2659,6 +2721,8 @@ def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Seq
     mapped = mapped_export(name.lstrip("/"), stack)
     if mapped is None:  # `under(export=…)` drops it
         return
+    if STATE.importing:
+        raise STATE.importing[-1].refuse(f"calls `{verb}`", stack, "")
     ops = into.setdefault(mapped, [])
     for w in what:
         if isinstance(w, str):

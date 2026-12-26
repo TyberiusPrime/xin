@@ -18,11 +18,14 @@ type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secre
 
 One item of a job's `args=`: one argument, or one per path for a list or dict of nodes.
 
-## `xin.types.Caller` {#Caller}
+## `xin.types.Base` {#Base}
 
-A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`.
+```python
+type Base = Ref | Caller | Callable[[], Ref]
+```
 
-The base is that of the enclosing `xin.under(prefix, base=…)`, where the library is used.
+What `base=` takes: a node with `/bin/sh`, or a function that makes it, called where a job is
+declared.
 
 ## `xin.types.Code` {#Code}
 

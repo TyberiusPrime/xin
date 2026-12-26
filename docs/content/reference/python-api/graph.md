@@ -139,6 +139,11 @@ pinned node: `xin.use(xin.fetch("kit", git=..., rev=...))`.
 The module's name is the file's (or the job's last segment), unless `name` is given. Editors find
 these modules through `.xin/py/`.
 
+A module offers functions. Only `xinfile.py` declares jobs at its top level: in a module, jobs,
+`set`, `replace`, `clone` and `export` outside a function are an error, because they would run
+once, wherever the module is used, out of reach of `under`. Flakes ([`xin.flake`](nix.md#flake)) are no jobs,
+and `xin.use(xin.fetch(…))` is allowed, to load another library.
+
 ## `xin.node` {#node}
 
 ```python

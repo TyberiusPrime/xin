@@ -2719,6 +2719,86 @@ a.clone("a_too").set(store=None)
     }
 }
 
+/// A module declares nothing while it is imported (D-191), but what it loads code from; `base=`
+/// takes a function.
+#[test]
+fn libraries_declare_in_functions() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("base")).unwrap();
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/helper.py"), "WHO = 'helper'\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.use('lib/lib.py')\nwith xin.under('p'):\n    import lib\nfor at in 'ab':\n    with xin.under(at):\n        lib.make()\n",
+    )
+    .unwrap();
+    let eval = |lib: &str| {
+        fs::write(dir.join("lib/lib.py"), format!("import xin\n{lib}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let (ok, out) = eval(
+        r#"
+xin.use(xin.ingest("helper", "lib/helper.py"))
+from helper import WHO
+flake = xin.flake("nixpkgs", "github:a/b")
+def base(): return xin.ingest("tools/base", "base")
+sh = xin.with_base(base)
+def make():
+    for i in range(20):
+        sh.build(f"{WHO}{i}", script=t"true")
+    sh.builder(base(), "bin/python3").build("py", script=t"1")
+    xin.build("own", base=base, script=t"true")
+"#,
+    );
+    assert!(ok && !out.contains("again and again"), "{out}");
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for id in ["lib/helper", "a/tools/base", "b/helper19", "b/own", "a/py"] {
+        assert!(
+            graph.contains(&format!("\n    \"{id}\": {{")),
+            "{id}: {graph}"
+        );
+    }
+    assert!(!graph.contains("\"p/"), "{graph}");
+
+    for (lib, says) in [
+        (
+            "b = xin.ingest('b', 'base')\n",
+            &["lib/lib.py declares b while it is imported", "lib/lib.py:2"][..],
+        ),
+        (
+            "sh = xin.with_base(xin.nix('tools/base', flake='github:a/b', attr='x'))\n",
+            &["declares tools/base", "like `def base(): return …`"],
+        ),
+        (
+            "xin.tree['**'].set(cpus=2)\n",
+            &["calls `set` while it is imported"],
+        ),
+        (
+            "xin.export('default', 'x')\n",
+            &["calls `export` while it is imported"],
+        ),
+        (
+            "def make(): xin.build('j', script=t'true', base=lambda old: old)\n",
+            &["j: base: a function that makes the base takes no arguments"],
+        ),
+        (
+            "def make(): xin.build('j', script=t'true', base=lambda: None)\n",
+            &["j: base: what <lambda>() returned is None"],
+        ),
+    ] {
+        let (ok, out) = eval(lib);
+        assert!(!ok, "{lib}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{lib}\n{s}\n{out}");
+        }
+    }
+}
+
 /// `replace(old, new)` (D-189): references change in the jobs it is called on and nowhere else,
 /// under the names they had, wherever a job has them.
 #[test]
@@ -3632,7 +3712,7 @@ for i in range(5):
     assert!(o.status.success(), "{out}");
     assert!(
         out.contains("warning: helper.sh (6 times), tool.sh (6 times): declared again and again")
-            && out.contains("@functools.cache")
+            && out.contains("before the loop")
             && out.contains("xinfile.py:14")
             && out.matches("declared again and again").count() == 1,
         "{out}"

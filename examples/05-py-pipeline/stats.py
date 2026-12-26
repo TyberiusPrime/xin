@@ -1,6 +1,6 @@
-"""A small library: functions with parameters that add jobs. It binds the base its scripts are
-written for (bash, coreutils, gawk), under its own id: whatever base the project uses,
-these jobs get this one."""
+"""A small library: functions with parameters that add jobs. It brings the base its scripts are
+written for (bash, coreutils, gawk), made by a function: a library declares nothing when it is
+imported."""
 
 from string.templatelib import Template
 
@@ -9,12 +9,16 @@ from xin import Node
 
 # The library's own pin; a project can make it its own with `xin.project.follow("nixpkgs", …)`.
 nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
-sh = xin.with_base(
-    nixpkgs.expr(
-        "stats/tools/base",
+
+
+def base() -> Node:
+    return nixpkgs.expr(
+        "stats/base",
         'pkgs: pkgs.buildEnv { name = "stats-base"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gawk ]; }',
     )
-)
+
+
+sh = xin.with_base(base)
 
 
 def means(id: str, table: Node, digits: int) -> Node:

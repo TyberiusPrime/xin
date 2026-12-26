@@ -176,7 +176,14 @@ class UserLoader(importlib.abc.Loader):
         problems = _lint.check(src, _core_show_path(self.path))
         if problems:
             raise LintError("\n".join(problems))
-        exec(compile(src, self.path, "exec", dont_inherit=True), module.__dict__)
+        from . import _core
+
+        code = compile(src, self.path, "exec", dont_inherit=True)
+        if self.path == _core.PROGRAM:
+            exec(code, module.__dict__)
+            return
+        with _core.importing(module.__name__, self.path):
+            exec(code, module.__dict__)
 
     def get_source(self, fullname: str) -> str:
         return _code.SOURCES[self.path]

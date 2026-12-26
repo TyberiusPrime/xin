@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     import asyncio
 
     # Not at run time: a name here would be one of `xin` (D-179).
-    from .types import Caller, Code, Export, Here, Read, Ref, Secret, Store, SubPath
+    from .types import Base, Code, Export, Here, Read, Secret, Store, SubPath
 
 import _xin
 
@@ -675,6 +675,8 @@ def _build(
             del fields["base"]
         else:
             fields["base"] = given
+    elif callable(base := fields.get("base")):
+        fields["base"] = _core.made_base(base, id)
     if "store" not in fields and (store := _core._under_store.get()) is not None:  # pyright: ignore[reportPrivateUsage]
         fields["store"] = store  # D-65: a default; the build's own store= wins
     n = _core.build_node(id, fields, user_stack(), builder, kind)
@@ -683,7 +685,7 @@ def _build(
     return _core.export_as(n, export)
 
 
-def with_base(base: Ref | Caller) -> Builder:
+def with_base(base: Base) -> Builder:
     """A builder for shell scripts with `base` bound.
 
     ```python
@@ -695,9 +697,13 @@ def with_base(base: Ref | Caller) -> Builder:
     Every build names its base; there is no project-wide default, so a library's jobs always
     get the base the library chose. Bind it once per library (or project) this way.
 
+    `base` may be a function that makes it: `xin.with_base(base)` after `def base(): return nixpkgs.expr(…)`.
+    It is called where a job is declared. A library needs it so, for a module declares nothing
+    while it is imported.
+
     `xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
     `with xin.under(prefix, base=…)` where the library is used."""
-    if not isinstance(base, _core.Caller):
+    if not isinstance(base, _core.Caller) and not callable(base):
         _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
     return Builder(None, None, base)
 
@@ -782,6 +788,11 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
 
     The module's name is the file's (or the job's last segment), unless `name` is given. Editors find
     these modules through `.xin/py/`.
+
+    A module offers functions. Only `xinfile.py` declares jobs at its top level: in a module, jobs,
+    `set`, `replace`, `clone` and `export` outside a function are an error, because they would run
+    once, wherever the module is used, out of reach of `under`. Flakes (`xin.flake`) are no jobs,
+    and `xin.use(xin.fetch(…))` is allowed, to load another library.
     """
     stack = user_stack()
     if isinstance(source, _core.Here) and source.at is not None:
@@ -811,6 +822,8 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
     else:
         job, out = _core.job_output(source)
         ids = STATE.freeze(job, stack)
+        if STATE.importing:  # D-191: what it takes to load a library may be declared by one
+            STATE.importing[-1].code.update(ids)
         g = STATE.graph(ids)
         reply = json.loads(_xin.request(json.dumps({"t": "use", "graph": g, "job": job, "output": out})))
         if "err" in reply:

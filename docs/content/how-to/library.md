@@ -23,7 +23,13 @@ import xin
 from xin import Node
 
 nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<commit>")
-sh = xin.with_base(nixpkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }"))
+
+
+def base() -> Node:
+    return nixpkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")
+
+
+sh = xin.with_base(base)          # the function: it is called where a job is declared
 
 
 def qc(reads: Node) -> Node:
@@ -33,6 +39,22 @@ def qc(reads: Node) -> Node:
 
 The library pins its own nixpkgs and binds its own base: it works the same in every project.
 A project that wants one nixpkgs for everything says `xin.project.follow("nixpkgs", …)`.
+
+Declare everything in functions. A module's top level runs once, when it is imported, so what it
+declared there would be the same for every use, out of reach of `under` (below). Only
+`xinfile.py` declares at its top level; in a module it is an error:
+
+```console
+error: lib/qc.py declares tools/base while it is imported: put this in a function, …
+```
+
+`xin.flake` is only a pin, and fine there. So is `xin.use(xin.fetch(…))`, to load another library.
+A builder with an interpreter holds a node, so it is made in a function too:
+
+```python
+def python() -> xin.Builder:
+    return sh.builder(nixpkgs.pkg("python3"), "bin/python3")
+```
 
 ## Use it more than once
 
@@ -207,12 +229,12 @@ relative to the file it is written in:
 
 ```python
 # lib/qc.py
-adapters = xin.ingest(xin.here("adapters.fa"))   # the node lib/adapters.fa
 xin.use(xin.here("helper.py"), name="qc_helper")  # its own name: modules are global
 import qc_helper
 
 
 def trim(reads: Node) -> Node:
+    adapters = xin.ingest(xin.here("adapters.fa"))   # the node lib/adapters.fa
     return sh.build("trim", script=t"cutadapt -a file:{adapters} {reads} > out.fq")
 ```
 
