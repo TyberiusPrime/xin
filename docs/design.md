@@ -1625,7 +1625,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   no longer wanted finish and are dropped. Each job's result links are set as it settles
   (D-54), also in a version that is superseded later; removing stale links waits for a version
   that finishes. `stores` and `remotes` are those of the first version (a change needs a
-  restart). Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval/`,
+  restart, and `xin watch` says so). Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval/`,
   `xin-cli/src/watch.rs`.
 - **Not yet:** rename detection across versions (`renamed_from`), size-scaled estimates,
   an ETA in the progress display.

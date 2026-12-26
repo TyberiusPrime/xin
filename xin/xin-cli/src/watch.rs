@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use fs_err as fs;
 use xin_graph::eval::{Version, Watch};
+use xin_graph::format::{RemoteDecl, StoreDecl};
 use xin_graph::{Graph, Node};
 use xin_store::{Digest, Store};
 
@@ -90,6 +91,26 @@ pub struct FileWatch<'a> {
     lock_error: Option<String>,
     /// To build for the program's reads in this process (D-126, D-139).
     rounds: Option<&'a crate::build::Rounds<'a>>,
+    /// The stores and remotes of the first version: those that are open (D-53).
+    opened: Declared,
+    /// Those of the version last taken.
+    declared: Declared,
+}
+
+/// The stores and remotes a graph declares.
+#[derive(Clone, PartialEq, Eq)]
+struct Declared {
+    stores: Vec<StoreDecl>,
+    remotes: Vec<RemoteDecl>,
+}
+
+impl Declared {
+    fn of(graph: &Graph) -> Self {
+        Declared {
+            stores: graph.stores.clone(),
+            remotes: graph.remotes.clone(),
+        }
+    }
 }
 
 /// A lock file's pins: key → pin and the jobs that use it.
@@ -144,6 +165,8 @@ impl<'a> FileWatch<'a> {
             lock_jobs: BTreeSet::new(),
             lock_error: None,
             rounds: None,
+            opened: Declared::of(graph),
+            declared: Declared::of(graph),
         };
         w.watch(graph)?;
         Ok(w)
@@ -375,6 +398,7 @@ impl<'a> FileWatch<'a> {
         );
         self.text = text;
         self.sources = sources;
+        self.say_not_open(Declared::of(&graph));
         Some(Version {
             graph: Arc::new(graph),
             snapshot: Some(snapshot),
@@ -386,6 +410,29 @@ impl<'a> FileWatch<'a> {
 }
 
 impl FileWatch<'_> {
+    /// A version that declares other stores or remotes is built with those of the first one
+    /// (D-53): say so, once per change.
+    fn say_not_open(&mut self, now: Declared) {
+        if now == self.declared {
+            return;
+        }
+        let what: Vec<&str> = [
+            (now.stores != self.opened.stores, "stores"),
+            (now.remotes != self.opened.remotes, "remotes"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, what)| changed.then_some(what))
+        .collect();
+        if !what.is_empty() {
+            let what = what.join(" and ");
+            eprintln!(
+                "xin: {} the graph's {what} changed, and this watch goes on with the {what} it started with: start `xin watch` again to use the new ones",
+                crate::style::warning()
+            );
+        }
+        self.declared = now;
+    }
+
     /// What the user edits: the program, or the graph file.
     fn what(&self) -> &Path {
         self.program.as_ref().map_or(&self.file, |p| &p.path)

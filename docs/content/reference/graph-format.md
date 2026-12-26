@@ -21,7 +21,8 @@ change of `xin.lock` that removes or changes pins (`xin lock update`): the jobs 
 are evaluated anew. Jobs whose
 recipe and inputs are unchanged keep running or keep their result; running jobs that are no
 longer wanted are cancelled. A graph that doesn't parse is reported; the previous version
-goes on.
+goes on. The `stores` and `remotes` it uses are those it started with: when the graph declares
+others, it says so, and uses them once you start it again.
 Other stores (e.g. a lab's shared store) are declared in the graph's `stores`. Builds, pinned
 fetches and ingests look there for results and data the project store doesn't have, and glue
 them in instead of building, downloading or copying. Build nodes can place their outputs
