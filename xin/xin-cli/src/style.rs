@@ -443,6 +443,8 @@ mod tests {
         assert_eq!(hash_span("0.1s"), None);
         assert_eq!(hash_span("downloaded"), None);
         assert_eq!(hash_span("()"), None);
+        assert_eq!(hash_span("af06c01359dg"), None);
+        assert_eq!(hash_span("af06c01359d3a"), None);
         // The job's id stays, even if it looks like a hash; without colour, the text alone.
         let l = " af06c01359d3  9015ab8e5961  0.0s";
         assert_eq!(faint_hashes(l), l);

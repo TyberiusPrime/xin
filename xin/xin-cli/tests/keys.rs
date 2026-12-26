@@ -366,6 +366,8 @@ fn no_status_line_without_room() {
         let reserved = format!("\x1b[1;{}r", size.0 - 1);
         let what = format!("{args:?} {size:?} {term}: {:?}", t.seen);
         assert_eq!(t.seen.contains(&reserved), bar, "{what}");
+        // Colour is for every terminal that can.
+        assert_eq!(t.seen.contains("\x1b[1m--- "), term != "dumb", "{what}");
         assert_eq!(t.seen.contains(RELEASE), bar, "{what}");
     }
 }
