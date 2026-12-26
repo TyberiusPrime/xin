@@ -23,7 +23,7 @@ import xin
 from xin import Node
 
 nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<commit>")
-sh = xin.with_base(nixpkgs.expr("/qc/tools/base", "pkgs: pkgs.buildEnv { … }"))
+sh = xin.with_base(nixpkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }"))
 
 
 def qc(reads: Node) -> Node:
@@ -45,21 +45,28 @@ for name in ["a", "b"]:
         qc.qc(reads)                  # qc/a/count, qc/a/summary, …
 ```
 
-Inside `under`, job ids are relative to the prefix, and so are `xin.node(…)` and
-`xin.tree[…]`. An id starting with `/` is absolute.
+Inside `under`, every job id is below the prefix, and so are `xin.node(…)` and `xin.tree[…]`.
 
-## Shared nodes: absolute ids
+## Share tools and data
 
-A tool used by many jobs should be one node wherever it's declared. Give it an absolute id,
-and offer it through a function:
+Offer them through functions:
 
 ```python
 def samtools() -> Node:
-    return nixpkgs.pkg("samtools", id="/tools/samtools")
+    return nixpkgs.pkg("samtools", id="tools/samtools")
 ```
 
-Declaring the same id again with the same arguments returns the same node; with other
-arguments it's an error that shows the difference.
+Every use gets it at its own place, `qc/a/tools/samtools` and `qc/b/tools/samtools`. That costs
+nothing: the same recipe is built once, whatever its ids. `xin build` shows it as one line:
+
+```console
+nix       qc/a/tools/samtools  /nix/store/…-samtools-1.21 (Pinned)  (2 ids)
+```
+
+So two libraries can each have their own samtools without knowing of each other, and changing
+it in one place leaves the others alone. In the same place, declaring the same id again
+with the same arguments returns the same node; with other arguments it's an error that shows the
+difference.
 
 ## Take the caller's base
 
@@ -119,12 +126,15 @@ changed  cpus  xinfile.py:12
 `inputs` and `base`.
 
 ```python
-old_samtools = nixpkgs_2019.pkg("samtools", id="/tools/samtools-2019")
+old_samtools = nixpkgs_2019.pkg("samtools", id="tools/samtools-2019")
 
 xin.tree["qc/a/**"].replace(qc.samtools(), old_samtools)   # the jobs below qc/a
 xin.node("qc/b/count").replace(qc.samtools(), old_samtools)  # one job
 xin.tree["**"].replace(qc.samtools(), old_samtools)        # everywhere
 ```
+
+The old one is found by its recipe, not its id: `qc.samtools()` called here stands for every
+samtools declared like it, `qc/a/tools/samtools` too. Naming it doesn't build it.
 
 The jobs stay the same jobs, with the same ids, and run again with the other tool; what uses
 their results sees the new ones. To keep both results, change a copy, as below.

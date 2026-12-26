@@ -194,6 +194,10 @@ def Selection.replace(old: Ref, new: Ref) -> None
 Make every matching job use `new` wherever it uses `old`: in its script, `args`, `path`,
 `inputs` and `base`. The jobs keep their ids, and what uses them sees the new results.
 
+`old` is known by its recipe, not its id: every node declared like it is replaced, so a
+library's samtools is found by calling the library's function for it, or declaring the same.
+Naming it doesn't build it.
+
 ```python
 xin.tree["qc/a/**"].replace(samtools, old_samtools)  # only the jobs below qc/a
 xin.tree["**"].replace(samtools, old_samtools)       # everywhere
@@ -274,7 +278,7 @@ zero or more segments; everything else is literal (no `[...]` or `{a,b}`).
 `tree["align/*"]` matches `align/s1`, not `align/s1/bam`; `qc/**` everything below `qc`
 (not `qc` itself); `a/**/b` matches `a/b` and `a/x/y/b`; `**/report` every `report`.
 
-Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
+Relative to the current `under`. Matched when the graph
 is written, so nodes declared later are included; matching nothing is an error.
 
 ## `xin.types.Packages` {#Packages}
@@ -282,8 +286,8 @@ is written, so nodes declared later are included; matching nothing is an error.
 A flake's package set, configured (nixpkgs' `config`, overlays): from [`Flake.with_`](nix.md#Flake.with_).
 
 ```python
-unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
-unfree.pkg("ipmiview")          # /unfree/ipmiview
+unfree = nixpkgs.with_(under="unfree", allow_unfree=True)
+unfree.pkg("ipmiview")          # unfree/ipmiview
 ```
 
 Declares nix nodes with `pkg` and `expr`, as the flake does.
@@ -298,7 +302,7 @@ uses them. Which flakes take them:
 - a plain attribute set takes neither (Nix reports it when it evaluates the node).
 
 - `flake: Flake`
-- `under: str`: The prefix of default ids, as [`xin.under`](graph.md#under)'s: absolute with a leading `/`.
+- `under: str`: The prefix of default ids, below the [`xin.under`](graph.md#under) where a package is declared.
 - `config: dict[str, Any]`
 - `overlays: tuple[str, ...]`: Each rendered to Nix code.
 - `inputs: dict[str, Node | Output]`
@@ -317,8 +321,8 @@ def Packages.with_(
 ```
 
 These packages, changed (this set stays as it is):
-- `under`: the prefix of default ids (`/unfree` → `/unfree/<attr>`), as [`xin.under`](graph.md#under)'s
-  (relative: under the [`xin.under`](graph.md#under) where a package is declared). Only ids change:
+- `under`: the prefix of default ids (`unfree` → `unfree/<attr>`), below the
+  [`xin.under`](graph.md#under) where a package is declared. Only ids change:
   [`xin.project.follow`](project.md#follow) still matches the flake's name;
 - `config`: nixpkgs' config, over this set's (`{"cudaSupport": True}`);
   `allow_unfree=True` is `config={"allowUnfree": True}`;
@@ -358,4 +362,4 @@ def Packages.expr(
 ```
 
 A node from `expr`, a Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
-[`xin.nix`](nix.md#nix)): `pkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")`.
+[`xin.nix`](nix.md#nix)): `pkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")`.

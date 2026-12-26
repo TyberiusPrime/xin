@@ -21,6 +21,7 @@ from ._core import (
     XinError,
     convert_fields,
     export_as,
+    no_slash,
     start_read,
     unawaited,
     user_stack,
@@ -66,34 +67,34 @@ class Flake:
         return f"flake({self.name!r}, {self.url!r}, override_inputs={dict(self.override_inputs)!r})"
 
     def pkg(self, attr: str | None = None, *, id: str | None = None, export: Export = False) -> Node:
-        """One package of the flake: `nixpkgs.pkg("python3")`, under `/<flake name>/` (here
-        `/nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`.
+        """One package of the flake: `nixpkgs.pkg("python3")`, under `<flake name>/` (here
+        `nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`.
         Without `attr`, the flake's default package (`packages.<system>.default`), at
-        `/<flake name>`: `xin.flake("caveman", url).pkg()` is `/caveman`."""
+        `<flake name>`: `xin.flake("caveman", url).pkg()` is `caveman`."""
         return Packages(self).pkg(attr, id=id, export=export)
 
     def expr(
         self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None, export: Export = False
     ) -> Node:
-        """A Nix function of the flake's package set: `nixpkgs.expr("/tools/base", "pkgs:
+        """A Nix function of the flake's package set: `nixpkgs.expr("tools/base", "pkgs:
         pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake=, expr=, inputs=)`."""
         return Packages(self).expr(id, expr, inputs=inputs, export=export)
 
     def source_node(self, id: str | None = None, *, export: Export = False) -> Node:
         """The flake's source tree, as Nix fetched it (its `outPath`), as a job: to export,
-        read, or give to a job as input. At `/flakes/<flake name>` unless `id=` names it:
-        `xin.flake("caveman", url).source_node(export=True)` is `/flakes/caveman`. It follows
+        read, or give to a job as input. At `flakes/<flake name>` unless `id=` names it:
+        `xin.flake("caveman", url).source_node(export=True)` is `flakes/caveman`. It follows
         `xin.project.follow` as the flake's packages do. The same as
         `xin.nix(id, flake=, expr="_: f.outPath")`."""
-        return Packages(self).expr(id if id is not None else f"/flakes/{self.name}", "_: f.outPath", export=export)
+        return Packages(self).expr(id if id is not None else f"flakes/{self.name}", "_: f.outPath", export=export)
 
     def export(self, *_: object, **__: object) -> NoReturn:
         """A flake isn't a job, so it can't be exported: export one of its jobs. Its source is
         `flake.source_node().export()`, its default package `flake.pkg().export()`."""
         raise XinError(
             f"{self!r}.export(): a flake isn't a job, it is a pin its jobs come from. Export one of them: "
-            f"its source with {self.name}.source_node(export=True) (at /flakes/{self.name}), "
-            f"its default package with {self.name}.pkg(export=True) (at /{self.name}), a package with {self.name}.pkg('tool', export=True)"
+            f"its source with {self.name}.source_node(export=True) (at flakes/{self.name}), "
+            f"its default package with {self.name}.pkg(export=True) (at {self.name}), a package with {self.name}.pkg('tool', export=True)"
             f"\n{where(user_stack(), 'called')}"
         )
 
@@ -115,8 +116,8 @@ class Packages:
     """A flake's package set, configured (nixpkgs' `config`, overlays): from `Flake.with_`.
 
     ```python
-    unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
-    unfree.pkg("ipmiview")          # /unfree/ipmiview
+    unfree = nixpkgs.with_(under="unfree", allow_unfree=True)
+    unfree.pkg("ipmiview")          # unfree/ipmiview
     ```
 
     Declares nix nodes with `pkg` and `expr`, as the flake does.
@@ -134,7 +135,7 @@ class Packages:
     __slots__ = ("config", "flake", "inputs", "overlays", "under")
     flake: Flake
     under: str
-    """The prefix of default ids, as `xin.under`'s: absolute with a leading `/`."""
+    """The prefix of default ids, below the `xin.under` where a package is declared."""
     config: dict[str, Any]
     overlays: tuple[str, ...]
     """Each rendered to Nix code."""
@@ -148,7 +149,7 @@ class Packages:
         overlays: tuple[str, ...] = (),
         inputs: dict[str, Node | Output] | None = None,
     ) -> None:
-        self.flake, self.under = flake, under or f"/{flake.name}"
+        self.flake, self.under = flake, under or flake.name
         self.config, self.overlays, self.inputs = config or {}, overlays, inputs or {}
 
     def __repr__(self) -> str:
@@ -169,8 +170,8 @@ class Packages:
         inputs: Mapping[str, Node | Output] | None = None,
     ) -> Packages:
         """These packages, changed (this set stays as it is):
-        - `under`: the prefix of default ids (`/unfree` → `/unfree/<attr>`), as `xin.under`'s
-          (relative: under the `xin.under` where a package is declared). Only ids change:
+        - `under`: the prefix of default ids (`unfree` → `unfree/<attr>`), below the
+          `xin.under` where a package is declared. Only ids change:
           `xin.project.follow` still matches the flake's name;
         - `config`: nixpkgs' config, over this set's (`{"cudaSupport": True}`);
           `allow_unfree=True` is `config={"allowUnfree": True}`;
@@ -182,9 +183,8 @@ class Packages:
         if under is None and config is None and allow_unfree is None and not overlays and inputs is None:
             raise XinError("with_(): give under=, config=, allow_unfree=, overlays= or inputs=")
         if under is not None:
-            segs = under.removeprefix("/").split("/")
-            if not isinstance(under, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", x) for x in segs):  # pyright: ignore[reportUnnecessaryIsInstance]
-                raise XinError(f"with_(under={under!r}): a job id prefix, segments of [A-Za-z0-9._+-] (absolute with a leading /)")
+            if not isinstance(under, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", x) for x in no_slash(under).split("/")):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise XinError(f"with_(under={under!r}): a job id prefix, segments of [A-Za-z0-9._+-]")
         cfg = dict(self.config)
         if config is not None:
             if not isinstance(config, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -245,7 +245,7 @@ class Packages:
         self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None, export: Export = False
     ) -> Node:
         """A node from `expr`, a Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
-        `xin.nix`): `pkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")`."""
+        `xin.nix`): `pkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")`."""
         if isinstance(expr, Template):
             expr = render_nix(expr)
         if not isinstance(expr, str):  # pyright: ignore[reportUnnecessaryIsInstance]

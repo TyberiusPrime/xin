@@ -4,7 +4,7 @@
 //! Parsing is strict: unknown fields, dangling references, unknown outputs and cycles
 //! are errors, reported with the node id and field.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -440,6 +440,14 @@ impl InputExpr {
             InputExpr::Labelled(m) => m.values().collect(),
         }
     }
+
+    fn refs_mut(&mut self, f: &dyn Fn(&mut RefExpr)) {
+        match self {
+            InputExpr::One(r) => f(r),
+            InputExpr::List(v) => v.iter_mut().for_each(f),
+            InputExpr::Labelled(m) => m.values_mut().for_each(f),
+        }
+    }
 }
 
 impl Graph {
@@ -633,7 +641,6 @@ impl Node {
         }
     }
 
-    /// Ids of the nodes this one depends on.
     /// The same recipe, whatever the hints (`meta`) say (D-53).
     pub fn same_recipe(&self, other: &Node) -> bool {
         match (self, other) {
@@ -641,6 +648,34 @@ impl Node {
             (Node::Fetch { spec: a, .. }, Node::Fetch { spec: b, .. }) => a == b,
             (a, b) => a == b,
         }
+    }
+
+    /// This node without its hints (`meta`), and with other ids for those it depends on.
+    fn recipe_over(&self, id: &dyn Fn(&str) -> String) -> Node {
+        let one = |r: &mut RefExpr| {
+            if let RefExpr::Node { id: job, .. } = r {
+                *job = id(job);
+            }
+        };
+        let mut n = self.clone();
+        match &mut n {
+            Node::Build(b) => {
+                one(&mut b.base);
+                b.inputs.values_mut().for_each(|i| i.refs_mut(&one));
+                b.resources = Resources::default();
+                (b.store, b.group, b.fork) = (None, None, None);
+                (b.trace, b.ephemeral) = (false, false);
+                b.hosts.clear();
+            }
+            Node::Fetch {
+                ephemeral, store, ..
+            } => (*ephemeral, *store) = (false, None),
+            Node::Nix { inputs, .. } | Node::NixExpr { inputs, .. } => {
+                inputs.values_mut().for_each(one);
+            }
+            Node::Ingest { .. } | Node::Reference { .. } | Node::Literal { .. } => {}
+        }
+        n
     }
 
     /// For a Nix node with a flake in the project (a path), that path (D-53: watched).
@@ -652,6 +687,7 @@ impl Node {
         (p.starts_with('.') || p.starts_with('/')).then_some(p)
     }
 
+    /// Ids of the nodes this one depends on.
     pub fn deps(&self) -> BTreeSet<&str> {
         if let Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } = self {
             return inputs
@@ -2484,6 +2520,32 @@ pub fn topo_order(g: &Graph, targets: Option<&[String]>) -> Result<Vec<String>> 
     Ok(out)
 }
 
+/// The nodes with one recipe under several ids (D-190), of those `targets` need: each such id →
+/// all of them, sorted. Known without evaluating anything: the same recipe, over nodes that
+/// themselves are the same.
+pub fn twins(
+    g: &Graph,
+    targets: Option<&[String]>,
+) -> Result<BTreeMap<String, std::sync::Arc<Vec<String>>>> {
+    let mut first: BTreeMap<String, String> = BTreeMap::new(); // id → the first one like it
+    let mut same: HashMap<Digest, Vec<String>> = HashMap::new();
+    for id in topo_order(g, targets)? {
+        let recipe = g.nodes[&id].recipe_over(&|dep| first[dep].clone());
+        let ids = same
+            .entry(Digest::of(format!("{recipe:?}").as_bytes()))
+            .or_default();
+        ids.push(id.clone());
+        first.insert(id, ids[0].clone());
+    }
+    let mut out = BTreeMap::new();
+    for mut ids in same.into_values().filter(|ids| ids.len() > 1) {
+        ids.sort();
+        let ids = std::sync::Arc::new(ids);
+        out.extend(ids.iter().map(|id| (id.clone(), ids.clone())));
+    }
+    Ok(out)
+}
+
 /// A dependency cycle, if there is one: from the first job (by id) of the first cycle around
 /// and back to it, by the shortest way.
 fn a_cycle<'a>(needs: &Needs<'a>) -> Option<Vec<&'a str>> {
@@ -3423,5 +3485,31 @@ mod tests {
         assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
         assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86400)));
         assert_eq!(parse_duration("3"), None);
+    }
+
+    #[test]
+    fn twins_have_one_recipe_over_the_same_nodes() {
+        let node = |tool: &str, meta: &str| {
+            format!(
+                r#"{{"kind":"build","drv":{{"base":"b","inputs":{{"t":"{tool}"}},"script":"$in_t"}},"meta":{meta}}}"#
+            )
+        };
+        let tool = |path: &str| format!(r#"{{"kind":"ingest","drv":{{"path":"{path}"}}}}"#);
+        let g = parse(&format!(
+            r#"{{"xin":1,"nodes":{{"b":{},"x/t":{},"y/t":{},"z/t":{},"x/j":{},"y/j":{},"z/j":{}}}}}"#,
+            tool("base"),
+            tool("t"),
+            tool("t"),
+            tool("other"),
+            node("x/t", "{}"),
+            node("y/t", r#"{"resources":{"cpus":2},"group":"g"}"#),
+            node("z/t", "{}"),
+        ))
+        .unwrap();
+        let all = twins(&g, None).unwrap();
+        let ids: Vec<&str> = all.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["x/j", "x/t", "y/j", "y/t"]);
+        assert_eq!(*all["y/j"], ["x/j", "y/j"]);
+        assert!(twins(&g, Some(&["x/j".into()])).unwrap().is_empty());
     }
 }

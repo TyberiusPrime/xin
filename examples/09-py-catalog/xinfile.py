@@ -1,4 +1,4 @@
-"""A catalog used under two prefixes and from the top level: each tool is one node. Only
+"""A catalog used under two prefixes and from the top level: each tool is built once. Only
 what the default result tree reaches is built."""
 
 import xin
@@ -17,7 +17,7 @@ for name in ["a", "b"]:
     with xin.under(f"count/{name}", base=tools.base()):
         counts.append(count.count(reads))
 
-gawk = tools.tool("gawk")  # the same node as inside `under`
+gawk = tools.tool("gawk")  # the same recipe as inside `under`
 total = xin.build(
     "total",
     script=t"echo awk '{{s += $1}} END {{print s}}' {[x.path('n.txt') for x in counts]} > total.txt",

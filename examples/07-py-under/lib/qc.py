@@ -10,8 +10,8 @@ sh = xin.with_base(xin.CALLER)  # the base of `with xin.under(…, base=…)` wh
 
 
 def qc(reads: Node) -> Node:
-    # An absolute id: one node however often the library is used.
-    coreutils = sh.nix("/qc/tools/coreutils", flake=nixpkgs, attr="coreutils")
+    # Below the prefix like the jobs, and built once however often the library is used.
+    coreutils = sh.nix("tools/coreutils", flake=nixpkgs, attr="coreutils")
     counts = sh.build("count", script=t"wc -l < {reads} > n.txt", path=[coreutils])
     sh.tree["*"].set(memory="1G")  # relative to the prefix: this subtree only
     return sh.build("summary", script=t"echo lines: $(cat {counts}/n.txt) > summary.txt", path=[coreutils])

@@ -32,7 +32,7 @@ xin.tree["qc/*/count"].set(cpus=2)
 
 This is how a library's jobs are used more than once. Each argument is optional:
 - `prefix`: put job ids under `prefix/`. Ids given to `build`, `node` and `tree[...]` inside are
-  relative to it, unless they start with `/`;
+  below it, and so are the default ids of tools and data;
 - `base`: the base of the jobs of libraries that take the caller's
   (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain [`xin.build`](jobs.md#build) without a
   base stays an error;
@@ -60,7 +60,7 @@ zero or more segments; everything else is literal (no `[...]` or `{a,b}`).
 `tree["align/*"]` matches `align/s1`, not `align/s1/bam`; `qc/**` everything below `qc`
 (not `qc` itself); `a/**/b` matches `a/b` and `a/x/y/b`; `**/report` every `report`.
 
-Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
+Relative to the current `under`. Matched when the graph
 is written, so nodes declared later are included; matching nothing is an error.
 
 ## `xin.export` {#export}

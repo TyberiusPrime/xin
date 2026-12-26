@@ -1102,10 +1102,10 @@ fn export_from_any_node() {
         r#"import xin
 p = xin.flake("nixpkgs", "github:a/b")
 p.pkg("hello", export=True)
-p.with_(under="/u", allow_unfree=True).pkg("jq").export("tools")
+p.with_(under="u", allow_unfree=True).pkg("jq").export("tools")
 p.pkg("curl").export(True)
 p.pkg("wget").export(False)
-p.expr("/tools/e", "pkgs: pkgs.hello", export="tools")
+p.expr("tools/e", "pkgs: pkgs.hello", export="tools")
 xin.nix("x/hi", flake=p, attr="hello", export="tools")
 xin.ingest("a.txt", export=True)
 xin.reference("r", "a.txt").export()
@@ -1329,7 +1329,7 @@ fn package_sets() {
         ),
         (
             "xin.flake('flakes/caveman', 'github:a/b')",
-            "caveman.source_node() (at /flakes/caveman)",
+            "caveman.source_node() (at flakes/caveman)",
         ),
         ("xin.flake('ext', '')", "the second argument is a flake url"),
         (
@@ -1347,17 +1347,17 @@ fn package_sets() {
         );
     }
 
-    // Ids: `/<flake name>/<attr>`, `under=` absolute or relative to `xin.under`; the default
-    // package at `/<flake name>`.
+    // Ids: `<flake name>/<attr>`, `under=` instead of the flake name, below `xin.under`; the default
+    // package at `<flake name>`.
     fs::write(
         dir.join("xinfile.py"),
         r#"import xin
 p = xin.flake("ext", "github:a/b")
 p.pkg()
 p.source_node()
-p.source_node(id="/src")
+p.source_node(id="src")
 p.pkg("tool")
-p.with_(under="/mine").pkg("a.b")
+p.with_(under="mine").pkg("a.b")
 with xin.under("lib"):
     p.with_(under="rel", config={"x": 1}).pkg("tool")
 "#,
@@ -1411,13 +1411,13 @@ with xin.under("lib"):
         r#"import xin
 p = xin.flake("ext", "./flakes/ext")
 xin.export("default", p.pkg("tool"))
-patched = p.with_(under="/patched", overlays=[t"final: prev: {{ msg = {'patched, '} + builtins.readFile inputs.msg; }}"],
+patched = p.with_(under="patched", overlays=[t"final: prev: {{ msg = {'patched, '} + builtins.readFile inputs.msg; }}"],
                   inputs={"msg": xin.ingest("msg")})
 xin.export("default", patched.pkg("tool"))
-xin.export("config", p.with_(under="/c", config={"x": True}).pkg("tool"))
+xin.export("config", p.with_(under="c", config={"x": True}).pkg("tool"))
 plain = xin.flake("plain", "./flakes/plain")
 xin.export("plain-tool", plain.pkg("tool"))
-xin.export("plain-ov", plain.with_(under="/o", overlays=["final: prev: { }"]).pkg("tool"))
+xin.export("plain-ov", plain.with_(under="o", overlays=["final: prev: { }"]).pkg("tool"))
 plain.pkg(export="plain-default")
 plain.source_node(export="source")
 "#,
@@ -2583,7 +2583,9 @@ fn clone_of_a_job_and_of_a_subtree() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    fs::create_dir(dir.join("base")).unwrap();
+    for d in ["base", "old", "new", "third"] {
+        fs::create_dir(dir.join(d)).unwrap();
+    }
     for f in ["a.txt", "b.txt"] {
         fs::write(dir.join(f), "x\n").unwrap();
     }
@@ -2591,7 +2593,7 @@ fn clone_of_a_job_and_of_a_subtree() {
 
 base = xin.ingest("base")
 sh = xin.with_base(base)
-old, new, third = (xin.ingest(f"{v}/tool", "base") for v in ("old", "new", "third"))
+old, new, third = (xin.ingest(f"{v}/tool", v) for v in ("old", "new", "third"))
 a, b = xin.ingest("a.txt"), xin.ingest("b.txt")
 "#;
     let eval = |program: &str| {
@@ -2634,7 +2636,7 @@ sh.build("same", script=t"x {a}", path=[old]).clone("same_b")
 
 # `set` after `clone` starts from the clone's: its given path, not the original's.
 sh.build("p", script=t"x {a}", path=[old]).replace(old, new)
-xin.node("p").clone("p_b").set(path=lambda ps: [*ps, xin.ingest("/third2/more", "base")])
+xin.node("p").clone("p_b").set(path=lambda ps: [*ps, xin.ingest("third2/more", "base")])
 
 # A new script keeps the interpreter that `replace` gave.
 py = sh.builder(old, "bin/python3")
@@ -2643,7 +2645,7 @@ xin.node("py").clone("py_b").set(script=t"print({a})")
 
 # A copy of a copy, a relative id, patterns written later, and a file.
 with xin.under("deep"):
-    two.clone("one_c").clone("/one_d")
+    two.clone("one_c").clone("one_d")
 xin.tree["**/one_c"].set(memory="1G")
 a.clone("a_too").set(store=None)
 "#,
@@ -2669,12 +2671,13 @@ a.clone("a_too").set(store=None)
         ("py_b", "new/tool"),
         ("deep/one_c", r#""memory":"1G""#),
         ("deep/one_c", r#""X":"1""#),
-        ("one_d", r#""X":"1""#),
+        ("deep/one_d", r#""X":"1""#),
     ] {
         assert!(node(id).contains(has), "{id}: {has}\n{}", node(id));
     }
     assert!(!node("py_b").contains("old/tool"), "{}", node("py_b"));
-    assert!(!node("one_d").contains("memory"), "{}", node("one_d"));
+    let copy = node("deep/one_d");
+    assert!(!copy.contains("memory"), "{copy}");
     assert_eq!(node("same"), node("same_b"));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
     let exports = &graph[graph.find("\n  \"exports\"").unwrap()..];
@@ -2725,7 +2728,9 @@ fn replace() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    fs::create_dir(dir.join("base")).unwrap();
+    for d in ["base", "old", "new", "third"] {
+        fs::create_dir(dir.join(d)).unwrap();
+    }
     for f in ["a.txt", "b.txt"] {
         fs::write(dir.join(f), "x\n").unwrap();
     }
@@ -2733,7 +2738,7 @@ fn replace() {
 
 base = xin.ingest("base")
 sh = xin.with_base(base)
-old, new, third = (xin.ingest(f"{v}/tool", "base") for v in ("old", "new", "third"))
+old, new, third = (xin.ingest(f"{v}/tool", v) for v in ("old", "new", "third"))
 a, b = xin.ingest("a.txt"), xin.ingest("b.txt")
 "#;
     let eval = |program: &str| {
@@ -2819,6 +2824,42 @@ xin.tree["wrap/*"].replace(old, wrapper)
         assert!(drv(id).contains(has), "{id}: {has}: {}", drv(id));
     }
     assert!(!drv("here/deep/python").contains("old/tool"));
+
+    // By content (D-190): whatever the id. What was only there to be replaced isn't in the graph.
+    let (ok, out) = eval(
+        r#"
+def tool(): return xin.ingest("tools/old", "old")
+def lib(): return sh.build("count", script=t"true", path=[tool()])
+for at in ["one", "two"]:
+    with xin.under(at):
+        lib()
+xin.tree["one/**"].replace(tool(), new)
+sh.build("made", script=t"cat {xin.ingest('a2', 'a.txt')}")
+sh.build("user", script=t"cat {xin.node('made')}").replace(sh.build("made-too", script=t"cat {xin.ingest('a2', 'a.txt')}"), b)
+with xin.under("fn"):
+    sh.build("j", script=t"true", path=[old]).set(path=lambda _: [tool()])
+xin.export("default", xin.tree["*/count"], xin.node("user"), xin.node("fn/j"))
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(drv("one/count").contains(r#""new/tool""#));
+    assert!(drv("two/count").contains(r#""two/tools/old""#));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for (id, there) in [
+        ("two/tools/old", true),
+        ("one/tools/old", false),
+        ("tools/old", false),
+        ("old/tool", false),
+        ("fn/tools/old", true),
+        ("made-too", false),
+        ("a2", false),
+    ] {
+        assert_eq!(
+            graph.contains(&format!("\n    \"{id}\": {{")),
+            there,
+            "{id}: {graph}"
+        );
+    }
 
     // A tool that isn't matched keeps `old` inside: a warning. Not for data made with it, nor
     // for what the tool was only made with.
@@ -4192,7 +4233,7 @@ fn use_and_py_tree() {
     fs::create_dir(dir.join("lib")).unwrap();
     fs::write(
         dir.join("lib/tools.py"),
-        "import xin\n\ndef busybox() -> xin.Node:\n    return xin.nix(\"/tools/base\", flake=\"github:NixOS/nixpkgs/x\", attr=\"busybox\")\n",
+        "import xin\n\ndef busybox() -> xin.Node:\n    return xin.nix(\"tools/base\", flake=\"github:NixOS/nixpkgs/x\", attr=\"busybox\")\n",
     )
     .unwrap();
     fs::write(

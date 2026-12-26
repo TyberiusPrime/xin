@@ -11,6 +11,42 @@ use std::time::{Duration, Instant};
 
 use common::{XIN, project, text, xin};
 
+/// D-190: a recipe with several ids runs once, and has one line, also when it fails.
+#[test]
+fn one_recipe_under_several_ids_has_one_line() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let good = "sleep 0.3; echo x > x";
+    project(
+        dir,
+        &[
+            ("a/good", "r1", good),
+            ("b/good", "r1", good),
+            ("c/good", "r1", good),
+            ("a/bad", "r1", "cat nope"),
+            ("b/bad", "r1", "cat nope"),
+        ],
+    );
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let lines = |what: &str| -> Vec<&str> { out.lines().filter(|l| l.contains(what)).collect() };
+    let good = lines("/good  ");
+    assert!(
+        good.len() == 1 && good[0].starts_with("built") && good[0].ends_with("  (3 ids)"),
+        "{out}"
+    );
+    let bad = lines("/bad (ih_");
+    assert!(
+        bad.len() == 1 && bad[0].starts_with("FAILED") && bad[0].ends_with("  (2 ids)"),
+        "{out}"
+    );
+    assert!(dir.join("results-partial/c/good/x").exists());
+}
+
 #[test]
 fn a_failed_job_shows_the_end_of_its_stderr() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {

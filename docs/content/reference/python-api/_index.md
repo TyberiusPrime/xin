@@ -141,7 +141,7 @@ What the declaring functions return.
 
 Many functions take these; they mean the same everywhere.
 
-- `id`: The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Relative to the enclosing [`xin.under`](graph.md#under), unless it starts with `/`.
+- `id`: The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Below the enclosing [`xin.under`](graph.md#under).
 - `export`: Adds the node to an export: `True` its output `out` to `default` (what `xin build` builds), `"qc"` to the export `qc`, `{"pdf": True}` those outputs to `default`. The same as `node.export(…)` afterwards.
 - `base`: The base environment (`/bin/sh` and basic tools) of the job that does the work, as a job's `base`. A builder's methods (`sh.build_text(…)`) use the builder's.
 
@@ -158,7 +158,7 @@ What a build is for is an export: a named list of jobs, shown by job id.
 ```python
 import xin
 
-sh = xin.with_base(xin.nix("/tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
+sh = xin.with_base(xin.nix("tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
 reads = xin.ingest("data/reads.fq")  # the job id is the path
 count = sh.build("count", script=t"wc -l < {reads} > n.txt", export=True)
 ```
@@ -176,14 +176,16 @@ those nothing else uses (but not ingested or referenced data: that is in the pro
 
 **Declaring twice.** Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so a library
-offers nodes through functions that can be called from anywhere. A node meant to be shared,
-such as a tool, gets an absolute id, starting with `/`, so that it stays one node inside
-`under`:
+offers nodes through functions that can be called from anywhere:
 
 ```python
 def samtools() -> xin.Node:
-    return xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
+    return xin.nix("tools/samtools", flake=nixpkgs, attr="samtools")
 ```
+
+**Ids are labels.** Inside `with xin.under("qc/a")` every job id is below `qc/a`, also a tool's:
+`qc/a/tools/samtools`. Nothing is done twice for that: the same recipe is built once, whatever
+its ids.
 
 **Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.

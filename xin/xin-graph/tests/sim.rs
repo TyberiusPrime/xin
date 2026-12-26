@@ -395,3 +395,52 @@ fn fuzz_small_worlds() {
         }
     }
 }
+
+/// [`graph`] with the scripts of `twins` all the same.
+fn twins(nodes: &[(&str, &[&str])], twins: &[&str]) -> Graph {
+    let mut g = graph(nodes, &[]);
+    let one = match &g.nodes[twins[0]] {
+        xin_graph::Node::Build(b) => b.argv.clone(),
+        _ => unreachable!(),
+    };
+    for id in twins {
+        if let xin_graph::Node::Build(b) = g.nodes.get_mut(*id).unwrap() {
+            b.argv = one.clone();
+        }
+    }
+    g
+}
+
+const TWINS: &[(&str, &[&str])] = &[("a", &[]), ("b", &[]), ("c", &[]), ("d", &["a", "b", "c"])];
+
+/// D-190: one recipe under several ids runs once, whatever the order of events; if it fails, it
+/// failed for all of them.
+#[test]
+fn one_recipe_under_several_ids_runs_once() {
+    let g = twins(TWINS, &["a", "b", "c"]);
+    for (behaviour, ends) in [
+        (Behaviour::default(), "built"),
+        (Behaviour::Fails, "skipped"),
+    ] {
+        for seed in 0..20 {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = World::new(tmp.path()).unwrap();
+            for id in ["a", "b", "c"] {
+                let behaviour = behaviour.clone();
+                w.builder.script(
+                    id,
+                    Job {
+                        behaviour,
+                        ..Job::default()
+                    },
+                );
+            }
+            let out = w.run(&g, None, seed).unwrap();
+            assert_holds(&w, &out, 1);
+            assert_eq!(state(&out, "d"), ends, "seed {seed}");
+            let runs = w.builder.runs();
+            let ran = runs.len() - usize::from(ends == "built");
+            assert_eq!(ran, 1, "seed {seed}: {runs:?}");
+        }
+    }
+}

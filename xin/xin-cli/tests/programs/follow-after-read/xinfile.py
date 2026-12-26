@@ -1,7 +1,7 @@
 import xin
 
 NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/1111111111111111111111111111111111111111")
-sh = xin.with_base(xin.nix("/tools/base", flake=NIXPKGS, attr="busybox"))
+sh = xin.with_base(xin.nix("tools/base", flake=NIXPKGS, attr="busybox"))
 
 
 async def main() -> None:

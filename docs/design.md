@@ -3041,9 +3041,9 @@ the tree.
   manifest's tree out (tree file, then manifest, each by rename), then writes the header. It is
   refused while another process holds a lease, and an interrupted run goes on where it stopped.
 
-**D-95. Job ids are written or derived, never generated** (resolves Q-10; rules 2 to 5 to be replaced by
+**D-95. Job ids are written or derived, never generated** (resolves Q-10; rules 2 to 5 replaced by
 D-190; implemented:
-`absolute_id`, `under`, `same_leaves` in `xin-py/py/xin/_core.py`, `_data` in
+`full_id`, `under` in `xin-py/py/xin/_core.py`, `_data` in
 `xin-py/py/xin/__init__.py`; the rename line in `xin-cli/src/snapshot.rs`; for users:
 `docs/api_questions.md`, "Relative and absolute job ids" and "What do I lose when I rename a job?").
 1. **Every id is written by the user or derived from a stable name; none is generated.** A
@@ -3214,7 +3214,7 @@ functions and builder classes, plus a handful of calls that each settle one part
 | Give it the project's base or store | `xin.CALLER`, `under(base=)` (D-65); `under(store=)` (D-69) |
 | Make libraries share one nixpkgs | `xin.flake(name, url)` and one `xin.follow(name, url)` (D-64) |
 | Change something inside it | Mutations through the tree until the graph is written: `tree["qc/*"].set(cpus=8)` (D-59 rules 4, 5); `replace`, `clone` (D-189) |
-| Share a tool or download between uses | Absolute ids (D-95 rule 4); identical content is one object anyway (D-17) |
+| Share a tool or download between uses | Nothing to do: the same recipe is the same thing (D-190) |
 | Decide which of its results are the project's | `under(export=)`, `xin.exports[…]`, `xin.unexport` (D-98) |
 | Bring in a whole project and its results | `xin.nest` (D-194, not built) |
 | Two versions of one library | `xin.use(…, name="lib_old")` |
@@ -4332,8 +4332,8 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - ~~Q-7~~ A manifest's tree is always a file of its own; no threshold (D-94).
 - ~~Q-8~~ No scanning inside compressed outputs for now: too many encodings, and `xin check`
   shows a captured path as a difference (§5.2).
-- ~~Q-10~~ Job ids are written or derived from a stable name, never generated; relative ids go
-  under `xin.under`, absolute ones (`/`) don't (D-95).
+- ~~Q-10~~ Job ids are written or derived from a stable name, never generated; all go under
+  `xin.under` (D-95, D-190).
 - ~~Q-11~~ Composition is the graph program's: functions, builders, `use`, `under`, `follow`,
   tree mutations, export mapping; why not flakes is written down (D-99).
 - ~~Q-15~~ Moot: there are no acknowledgements (D-93).
@@ -5559,8 +5559,8 @@ unasked.
 - A plain `set(inputs=…)` or `set(env=…)` replaces what `inputs=` or `env=` gave, and also leaves alone what
   the script and `path=` brought in. An input or variable under a name the script uses takes its place.
 
-(D-190 to D-192 change how `old` is matched, add `under` to the order below, and make patterns skip fields
-that don't fit; not built.)
+(D-190 changed how `old` is matched. D-192, not built, adds `under` to the order below and makes patterns skip
+fields that don't fit.)
 
 *Who wins,* field by field, without `override=`. It asked "are you sure?" of a `set` that is already
 explicit, and gave the project no way past a library's. From weak to strong:
@@ -5589,8 +5589,10 @@ configure a library, and many parts contributing to one value is rare in a pipel
 **Open:** `follow` with a configured package set (D-89), so that a project's overlays reach a library's
 nixpkgs (see Q-19).
 
-**D-190. A job id is a label; what is shared is decided by content; no `/`** (decided, not built;
-replaces rules 2 to 5 of D-95 and D-189's matching by id). A job id did five things: tell jobs apart, label
+**D-190. A job id is a label; what is shared is decided by content; no `/`** (replaces rules 2 to 5
+of D-95 and D-189's matching by id; implemented: `full_id`, `State.recipe`, `State.kept`, `SetOp.context` in
+`xin-py/py/xin/_core.py`, `xin-graph/src/eval/twins.rs`, `format::twins`, `Progress::once` in
+`xin-cli/src/build.rs`; tests: `replace` in `xin-cli/tests/program.rs`, `one_recipe_under_several_ids_…`). A job id did five things: tell jobs apart, label
 them in logs and history, lay out `results/`, find jobs from code, and decide what is shared. The last
 came with D-95's absolute ids: a tool used for 40 samples should be one node, so it got an id that ignores
 `under`. That breaks composition. Two libraries with different nixpkgs pins that both declare `/tools/samtools`
@@ -5618,7 +5620,11 @@ absolute too, although D-64 says each keeps its own pin. No `under` helps, since
   Compared is the declaration without id, resources, placement and other `meta`, with references compared the
   same way, before any `set`, `replace` or `under`, so that no patch changes what another one matches.
 - **Naming a node as `old` doesn't ask for it:** if nothing uses it and it isn't exported, it is left out of the
-  graph, or the implicit `default` export would build the tool just replaced.
+  graph, or the implicit `default` export would build the tool just replaced. So is what `replace` took
+  from all jobs that used it, and a base or a tool on a `path` that `set` did.
+- **If the one that runs fails,** the others failed the same way; only one with other resources is tried
+  again (it may just need the memory).
+- **One id has no prefix:** a long script's literal (D-128), named by the hash of its text: it can't clash.
 - **Code finds jobs by id only to reach into code that didn't hand out the value:** `xin.node("…")`,
   `xin.tree["…"]`. That depends on the author's labels; a changed one is an error (no match), not a miss.
 - A node declared by a function given to `set` goes where that `set` was called.

@@ -702,11 +702,11 @@ class Code:
             )
         if isinstance(self.source, Output):
             return _ref(self.source)
-        id = f"code/{self.name}"
+        id = full_id(f"code/{self.name}")
         if id not in STATE.nodes:
             # D-181: `import` finds a file by its name.
             name = os.path.basename(self.source) if source_is_file(self.source) else None
-            STATE.declare(id, "ingest", {"path": self.source, "name": name}, user_stack(), absolute=True)
+            STATE.declare(id, "ingest", {"path": self.source, "name": name}, user_stack(), full=True)
         return id
 
     def __repr__(self) -> str:
@@ -964,8 +964,7 @@ class Builder:
         what = f"{self!r}.prelude({id!r}, …)"
         if self.program is None or self.lang not in FORK_LANGS:
             raise XinError(f"{what}: only a Python builder has a prelude (a fork host runs it once for many jobs)")
-        rel = id[1:] if id.startswith("/") else id
-        if not rel or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", seg) and seg not in (".", "..") for seg in rel.split("/")):
+        if not all(re.fullmatch(r"[A-Za-z0-9._+-]+", seg) and seg not in (".", "..") for seg in no_slash(id).split("/")):
             raise XinError(f"{what}: the id is a job id: `/`-separated segments of [A-Za-z0-9._+-]")
         if isinstance(script, str):
             script = Plain(script)
@@ -973,7 +972,7 @@ class Builder:
             raise XinError(f"{what}: the prelude is a t-string, a plain string or a file (a node), not {type(script).__name__}")
         b = Builder(self.program, self.lang, self.base)
         b.preludes = (*self.preludes, script)
-        b.host = absolute_id(id)
+        b.host = full_id(id)
         return b
 
     def _moved(self, to: Callable[[str], str]) -> Builder:
@@ -1213,7 +1212,7 @@ REDECLARED = 5
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "caller", "changes", "fields", "given", "group", "had", "id", "kind", "origin", "prefixed", "script_env", "script_inputs", "stack")
+    __slots__ = ("also", "builder", "caller", "changes", "fields", "given", "group", "had", "id", "kind", "origin", "script_env", "script_inputs", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
@@ -1225,7 +1224,6 @@ class NodeDef:
         self.given: dict[str, Any] = {}
         self.script_inputs: dict[str, Any] = {}
         self.script_env: dict[str, str] = {}
-        self.prefixed = False  # a relative id under a `under` prefix
         # For a clone (D-189): what it is a copy of, the changes already in it, which aren't made again,
         # and the lines that made them.
         self.origin: NodeDef | None = None
@@ -1267,11 +1265,12 @@ def _short(v: object) -> str:
 class SetOp:
     """`set(…)` of the jobs `pattern` matches (D-189)."""
 
-    __slots__ = ("exact", "fields", "functions", "level", "pattern", "rx", "stack", "task", "used")
+    __slots__ = ("context", "exact", "fields", "functions", "level", "pattern", "rx", "stack", "task", "used")
 
     def __init__(self, pattern: str, fields: dict[str, Any], functions: dict[str, Callable[[Any], Any]], stack: Stack, *, exact: bool) -> None:
         self.pattern, self.fields, self.functions, self.stack, self.exact = pattern, fields, functions, stack, exact
         self.level, self.task = code_level(), current_task()
+        self.context = contextvars.copy_context()  # what a function declares is under the prefix here
         self.rx = _glob(pattern)
         self.used = False
 
@@ -1317,7 +1316,8 @@ class ReplaceOp:
         return -self.level, self.exact, not self.old_any
 
     def takes(self, r: RefParts) -> bool:
-        return r.job == self.old.job and (self.old_any or r.output == self.old.output)
+        """Is `r` what is replaced: the same recipe (D-190)?"""
+        return (self.old_any or r.output == self.old.output) and STATE.recipe(r.job) == STATE.recipe(self.old.job)
 
     def apply(self, ref: str, id: str) -> str:
         """What `ref`, which this op `takes`, becomes in the job `id`."""
@@ -1392,6 +1392,7 @@ class State:
         self.replaces: list[ReplaceOp] = []  # D-189
         self.set_cache: dict[str, dict[str, Any]] = {}  # fields after `set`, before `replace`
         self.keeps_cache: dict[int, set[str]] = {}  # `keeps`, by the op's place in `replaces`
+        self.recipes: dict[str, str] = {}  # `recipe`, by job
         self.changes: dict[str, dict[str, list[Stack]]] = {}  # job → field → what changed it last
         self.calling: SetOp | None = None  # whose function runs
         # job → its `given`, `script_inputs` and `script_env` after `set`, where one changed them
@@ -1417,23 +1418,42 @@ class State:
         self.cache.clear()
         self.set_cache.clear()
         self.keeps_cache.clear()
+        self.recipes.clear()
+
+    def recipe(self, id: str) -> str:
+        """What tells whether two nodes are the same thing (D-190): the declaration of `id` without its
+        id and `meta` (resources, placement), the nodes it uses compared the same way. As declared:
+        no `set`, `replace` or `under` changes it. One never declared, or `oh_…`, is itself."""
+        if (hit := self.recipes.get(id)) is not None:
+            return hit
+        if (n := self.nodes.get(id)) is None:
+            return id
+        self.recipes[id] = id  # nodes that need each other: an error elsewhere
+
+        def ref(r: str) -> str:
+            job, *rest = _split_ref(r)
+            return json.dumps([self.recipe(job), *rest])
+
+        vals = {k: _map_refs(v, ref) if k == "inputs" or (k == "base" and n.kind in BUILDS) else v for k, v in n.fields.items()}
+        text = json.dumps([n.kind, emit(n, vals)["drv"]], sort_keys=True)
+        self.recipes[id] = out = hashlib.sha256(text.encode()).hexdigest()
+        return out
 
     # declaring
 
     def declare(
-        self, id: str, kind: str, fields: dict[str, Any], stack: Stack, *, absolute: bool = False, group: str | None = None
+        self, id: str, kind: str, fields: dict[str, Any], stack: Stack, *, full: bool = False, group: str | None = None
     ) -> Node:
         """Declare a node. Declaring the same job id again with the same fields (as declared, not
-        as changed by `set` since) returns the same node; with other fields it is an error."""
-        prefixed = not absolute and not id.startswith("/") and _prefix.get() != ""
-        id = id if absolute else absolute_id(id)
+        as changed by `set` since) returns the same node; with other fields it is an error.
+        `full`: `id` has the prefix already, or none (a script's literal, named by its text)."""
+        id = id if full else full_id(id)
         for k, v in fields.items():
             try:
                 unawaited(v, f"{id}: {k}")
             except XinError as e:
                 raise XinError(f"{e}\n{where(stack, 'declared')}") from None
         n = NodeDef(id, kind, {k: v for k, v in fields.items() if v is not None}, stack, group)
-        n.prefixed = prefixed
         if old := self.nodes.get(id):
             if d := _diff(old, n):
                 raise XinError(f"{id} is declared twice, differently:\n{d}\n{old.declared()}\n{where(stack, 'again')}")
@@ -1454,9 +1474,9 @@ class State:
                 f"xin.flake({name!r}, …): a flake's name is one word of letters, digits and . _ + - (like {word!r}).\n"
                 "It isn't a job id: it is the key `xin.project.follow` matches, the same for every library (like an input's name in a "
                 "Nix flake), so it can't be put under a prefix.\n"
-                f"Where its jobs go is up to you: {word}.pkg('tool', id='/flakes/{word}/tool'), "
-                f"{word}.with_(under='/flakes/{word}').pkg('tool'), and its source as a job: {word}.source_node() "
-                f"(at /flakes/{word})\n{where(stack, 'declared')}"
+                f"Where its jobs go is up to you: {word}.pkg('tool', id='flakes/{word}/tool'), "
+                f"{word}.with_(under='flakes/{word}').pkg('tool'), and its source as a job: {word}.source_node() "
+                f"(at flakes/{word})\n{where(stack, 'declared')}"
             )
         if not isinstance(url, str) or not url:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(f"xin.flake({name!r}, {url!r}): the second argument is a flake url, like 'github:NixOS/nixpkgs/<rev>' or './flakes/{name}'\n{where(stack, 'declared')}")
@@ -1625,22 +1645,6 @@ class State:
             )
         return out
 
-    def same_leaves(self) -> list[str]:
-        """Leaves with one recipe under several ids, one of them from a relative id under a prefix:
-        a catalog function called inside `under` (use `/tools/…`). Absolute ids with one recipe
-        are fine: a library's `/qc/tools/gawk` that follows the project's flake (D-64)."""
-        seen: dict[str, list[str]] = {}
-        for n in self.nodes.values():
-            if n.kind not in BUILDS and n.origin is None:
-                key = json.dumps([n.kind, emit(n, n.fields)], sort_keys=True)
-                seen.setdefault(key, []).append(n.id)
-        return [
-            f"warning: one {self.nodes[ids[0]].kind} recipe under {len(ids)} job ids: {', '.join(ids)}"
-            + " (called inside `under`? an absolute id starts with `/`)"
-            for ids in seen.values()
-            if len(ids) > 1 and any(self.nodes[i].prefixed for i in ids)
-        ]
-
     def not_in_a_function(self, what: str, stack: Stack) -> None:
         if self.calling is not None:
             raise XinError(f"{what} inside a function given to `set`: it runs when the graph is written\n{where(stack, 'called')}")
@@ -1714,10 +1718,11 @@ class State:
     def redirect(self, n: NodeDef, jobs: set[str] | None = None) -> Callable[[str], tuple[str, ReplaceOp | None]] | None:
         """What each reference of `n` becomes by `replace` (D-189), and by which: each once, whatever
         others do. `None`: nothing changes. `jobs`: those it refers to, to look no further."""
+        used = {self.recipe(j) for j in jobs} if jobs is not None else set[str]()
         ops = [
             op
             for i, op in enumerate(self.replaces)
-            if (jobs is None or op.old.job in jobs) and n.takes(op) and n.id not in self.keeps(i)
+            if n.takes(op) and (jobs is None or self.recipe(op.old.job) in used) and self.recipe(n.id) not in self.keeps(i)
         ]
         if not ops:
             return None
@@ -1811,7 +1816,7 @@ class State:
         self.changed()
 
     def keeps(self, i: int) -> set[str]:
-        """The jobs `replaces[i]` leaves alone: its `new` and what that needs, so that `new` may be
+        """The recipes `replaces[i]` leaves alone: its `new` and what that needs, so that `new` may be
         made from `old` (as with Nix's `prev`)."""
         if (hit := self.keeps_cache.get(i)) is not None:
             return hit
@@ -1823,8 +1828,8 @@ class State:
                 continue
             seen.add(id)
             todo += self.needs(n, self.after_sets(n))
-        self.keeps_cache[i] = seen
-        return seen
+        self.keeps_cache[i] = keeps = {self.recipe(id) for id in seen}
+        return keeps
 
     @staticmethod
     def needs(n: NodeDef, vals: dict[str, Any]) -> list[str]:
@@ -1864,7 +1869,7 @@ class State:
             found: list[list[str]] = []
             keeps = self.keeps(i)
             for id, n in sorted(self.nodes.items()):
-                if n.kind not in BUILDS or id in keeps or not n.takes(op):
+                if n.kind not in BUILDS or self.recipe(id) in keeps or not n.takes(op):
                     continue
                 vals = self.effective(n)
                 inputs = vals.get("inputs", {})
@@ -1888,7 +1893,7 @@ class State:
             parts = _split_ref(r)
             if len(way) > 1 and op.takes(parts):
                 return [*way, op.show(parts)]
-            if parts.job in seen or parts.job in keeps or (n := self.nodes.get(parts.job)) is None:
+            if parts.job in seen or self.recipe(parts.job) in keeps or (n := self.nodes.get(parts.job)) is None:
                 continue
             seen.add(parts.job)
             vals = self.effective(n)
@@ -1969,7 +1974,7 @@ class State:
         old = _as_given(k, value)
         self.calling = op
         try:
-            new = op.functions[k](old)
+            new = op.context.copy().run(op.functions[k], old)
         except XinError as e:
             raise XinError(f"{n.id}: {k}: in the function given to `set`: {e}\n{where(op.stack, 'set')}") from None
         except Exception as e:
@@ -2052,14 +2057,43 @@ class State:
                 todo.append(j)
         return sorted(seen)
 
-    def graph(self, roots: list[str] | None = None) -> dict[str, Any]:
-        """The graph of `roots` and what they need (for a `read`, every base is checked), or of
-        everything (`resolve` checks the bases last, after the more specific errors)."""
-        ids = self.closure(roots) if roots is not None else sorted(self.nodes)
-        if roots is not None:
+    def kept(self, exported: set[str]) -> list[str]:
+        """The nodes the graph has: not those only there to be replaced (D-190), which would else be
+        results of the implicit `default` export. That is what `replace` or, of bases and tools, `set`
+        took from the jobs using it, or was named as `old`, and nothing uses now, nor is it exported
+        or read."""
+        now = {id: self.needs(n, self.effective(n)) for id, n in self.nodes.items()}
+        gone = {op.old.job for op in self.replaces}
+        olds = {self.recipe(id) for id in gone}
+        for id, n in self.nodes.items():
+            if n.kind not in BUILDS or id not in self.changes:
+                continue
+            inputs = n.fields.get("inputs", {})
+            tools = {n.fields.get("base"), *(r for k in n.fields.get("path", []) for r in _refs_in(inputs.get(k)))}
+            jobs = {_job_of(r) for r in tools if r}
+            gone.update(j for j in set(self.needs(n, n.fields)).difference(now[id]) if j in jobs or j.startswith("xin-scripts/") or self.recipe(j) in olds)
+
+        def reach(ids: set[str]) -> set[str]:
+            seen: set[str] = set()
+            todo = list(ids)
+            while todo:
+                if (id := todo.pop()) not in seen and id in now:
+                    seen.add(id)
+                    todo += now[id]
+            return seen
+
+        if not gone:
+            return sorted(self.nodes)
+        return sorted(reach((self.nodes.keys() - reach(gone)) | exported | self.frozen.keys()))
+
+    def graph(self, roots: list[str], *, checked: bool = True) -> dict[str, Any]:
+        """The graph of `roots` and what they need, every base checked (`resolve` does that last, after
+        the more specific errors)."""
+        ids = self.closure(roots)
+        if checked:
             self.check_bases(ids)
         nodes = {id: emit(self.nodes[id], self.effective(self.nodes[id])) for id in ids}
-        if roots is not None:
+        if checked:
             self.check_stores(nodes)
         return {"xin": 1, **self.top_level(), "nodes": nodes}
 
@@ -2095,12 +2129,14 @@ class State:
             for n in list(self.nodes.values()):
                 self.after_sets(n)
         self.closure(sorted(self.nodes))  # every reference must name a declared node
-        g = self.graph()
         for name, ops in self.unexports.items():
             if name not in self.exports:
                 raise XinError(f"xin.unexport({name!r}): there is no such export{known_exports(self)}\n{where(ops[0].stack, 'unexported')}")
-        if self.exports:
-            g["exports"] = {name: self._export(name) for name in sorted(self.exports)}
+        exported = {name: self._export(name) for name in sorted(self.exports)}
+        kept = self.kept({id for jobs in exported.values() for id in jobs})
+        g = self.graph(kept, checked=False)
+        if exported:
+            g["exports"] = exported
         for op in self.sets:
             if not op.used:
                 raise XinError(f"{op.pattern!r} matches no node\n{where(op.stack, 'set')}")
@@ -2109,19 +2145,19 @@ class State:
             if g["nodes"][id]["drv"] != snap["drv"]:  # meta (resources, placement) may still change
                 ops = [where(op.stack, "changed") for op in (*self.sets, *self.replaces) if self.nodes[id].takes(op)]
                 raise XinError(f"{id} was changed after the program read it: what it read came from the recipe as it was\n{where(stack, 'read')}\n" + "\n".join(ops))
-        self.check_bases(sorted(self.nodes))
+        self.check_bases(kept)
         self.check_stores(g["nodes"])
         # Where each node was declared, for messages about it (not part of any recipe).
         g["locations"] = {
             id: [f"{show_path(f.filename)}:{f.lineno}" for f in self.nodes[id].stack]
-            for id in sorted(self.nodes)
+            for id in kept
             if self.nodes[id].stack
         }
         # And what changed it since: by field, the lines whose value it has.
         if changes := {
             id: {k: list(dict.fromkeys(map(place, by))) for k, by in sorted(fields.items())}
-            for id, fields in sorted(self.changes.items())
-            if fields
+            for id in kept
+            if (fields := self.changes.get(id))
         }:
             g["changes"] = changes
         return g
@@ -2272,11 +2308,20 @@ def _check_export_map(m: object, stack: Stack) -> ExportMap:
     )
 
 
-def absolute_id(id: str) -> str:
-    """`id` under the current prefix (`under`); an id starting with `/` is absolute (for shared nodes such
-    as tools, which must be one node wherever they are used)."""
+def no_slash(id: str) -> str:
+    """`id`, a job id or its prefix, refused if it starts with `/` (D-190; it once meant: not under
+    the prefix)."""
     if id.startswith("/"):
-        return id[1:]
+        raise XinError(
+            f"{id!r}: a job id doesn't start with `/`: leave it out. Every id is below the `under` it is declared in; "
+            f"what has the same recipe is built once, whatever its ids\n{where(user_stack(), 'given')}"
+        )
+    return id
+
+
+def full_id(id: str) -> str:
+    """`id` below the current prefix (`under`)."""
+    no_slash(id)
     p = _prefix.get()
     return f"{p}/{id}" if p else id
 
@@ -2295,7 +2340,7 @@ def under(
 
     This is how a library's jobs are used more than once. Each argument is optional:
     - `prefix`: put job ids under `prefix/`. Ids given to `build`, `node` and `tree[...]` inside are
-      relative to it, unless they start with `/`;
+      below it, and so are the default ids of tools and data;
     - `base`: the base of the jobs of libraries that take the caller's
       (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain `xin.build` without a
       base stays an error;
@@ -2315,7 +2360,7 @@ def under(
         _ref(base)  # a reference, checked now
     if isinstance(store, Remote):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise XinError(f"xin.under(store={store.name!r}): a remote: outputs get there with `xin push`\n{where(user_stack(), 'called')}")
-    tok = _prefix.set(absolute_id(prefix)) if prefix is not None else None
+    tok = _prefix.set(full_id(prefix)) if prefix is not None else None
     btok = _under_base.set(base) if base is not None else None
     stok = _under_store.set(store) if store is not None else None
     etok = _under_export.set((*_under_export.get(), mapping)) if mapping is not None else None
@@ -2337,9 +2382,9 @@ def under(
 
 
 def _clone_id(id: object, what: str, stack: Stack) -> str:
-    if not isinstance(id, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", s) for s in id.removeprefix("/").split("/")):
+    if not isinstance(id, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", s) for s in no_slash(id).split("/")):
         raise XinError(f"{what}({id!r}): want the copy's job id: `/`-separated segments of [A-Za-z0-9._+-]\n{where(stack, 'cloned')}")
-    return absolute_id(id)
+    return full_id(id)
 
 
 class Selection:
@@ -2378,6 +2423,10 @@ class Selection:
     def replace(self, old: Ref, new: Ref) -> None:
         """Make every matching job use `new` wherever it uses `old`: in its script, `args`, `path`,
         `inputs` and `base`. The jobs keep their ids, and what uses them sees the new results.
+
+        `old` is known by its recipe, not its id: every node declared like it is replaced, so a
+        library's samtools is found by calling the library's function for it, or declaring the same.
+        Naming it doesn't build it.
 
         ```python
         xin.tree["qc/a/**"].replace(samtools, old_samtools)  # only the jobs below qc/a
@@ -2444,13 +2493,13 @@ class Tree:
         `tree["align/*"]` matches `align/s1`, not `align/s1/bam`; `qc/**` everything below `qc`
         (not `qc` itself); `a/**/b` matches `a/b` and `a/x/y/b`; `**/report` every `report`.
 
-        Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
+        Relative to the current `under`. Matched when the graph
         is written, so nodes declared later are included; matching nothing is an error."""
         try:
             check_glob(pattern)
         except XinError as e:
             raise XinError(f"{e}\n{where(user_stack(), 'selected')}") from None
-        return Selection(absolute_id(pattern))
+        return Selection(full_id(pattern))
 
 
 tree = Tree()
@@ -2613,7 +2662,7 @@ def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Seq
     ops = into.setdefault(mapped, [])
     for w in what:
         if isinstance(w, str):
-            w = absolute_id(w)
+            w = full_id(w)
         elif not isinstance(w, (Node, Output, Selection, ExportRef)):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(
                 f"{verb} {mapped!r}: can't {verb} {w!r} (a node, an output, a job id, xin.tree[...] or xin.exports[...])\n{where(stack, verb + 'ed')}"
@@ -2655,7 +2704,7 @@ def node(path: str) -> Node:
     Relative to the current `under`. Referring to a node that is never declared is an error
     when the graph is written.
     """
-    return Node(absolute_id(path))
+    return Node(full_id(path))
 
 
 def job_output(target: Node | Output) -> tuple[str, str]:
@@ -3180,7 +3229,7 @@ def _script_literal(code: str, ext: str, stack: Stack) -> Node:
     """The literal node holding the script `code`, named after its hash: one per text."""
     id = f"xin-scripts/{hashlib.sha256(code.encode()).hexdigest()[:16]}"
     if id not in STATE.nodes:  # declared once: the jobs that share it don't count as redeclaring it
-        STATE.declare(id, "literal", {"files": {f"script.{ext}": code}}, stack, absolute=True)
+        STATE.declare(id, "literal", {"files": {f"script.{ext}": code}}, stack, full=True)
     return Node(id)
 
 
@@ -3361,8 +3410,7 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         # The script text changes with plain values, so D-53's own automatic group would split
         # a parameterized job; the template's shape doesn't.
         # The id as declared, without the prefix: a library's jobs are alike under any prefix.
-        rel = id.lstrip("/")
-        parent = rel.rsplit("/", 1)[0] if "/" in rel else "t"
+        parent = id.rsplit("/", 1)[0] if "/" in id else "t"
         h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]
         group = f"{parent}/t-{h}"
     script_inputs, script_env = inputs.used, env.used

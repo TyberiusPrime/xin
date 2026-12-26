@@ -3,6 +3,7 @@
 
 use crate::format::{Block, duration, human, outs, short, status};
 use std::cell::{Cell, RefCell};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -402,6 +403,8 @@ impl<'a> Rounds<'a> {
             live: RefCell::new(None),
             journal: RefCell::new(None),
             current: RefCell::new(first.graph.clone()),
+            twins: RefCell::default(),
+            told: RefCell::default(),
             before: RefCell::new(snapshot::Before::new(store)),
             rounds: None,
             for_program: true,
@@ -714,6 +717,8 @@ fn run(
         live: RefCell::new(None),
         journal: RefCell::new(None),
         current: RefCell::new(first.graph.clone()),
+        twins: RefCell::default(),
+        told: RefCell::default(),
         before: RefCell::new(snapshot::Before::new(&store)),
         rounds: Some(&rounds),
         for_program: false,
@@ -775,6 +780,10 @@ struct Progress<'a> {
     journal: RefCell<Option<xin_store::Journal>>,
     /// The graph of the version being evaluated: where it declared its nodes, for FAILED lines.
     current: RefCell<Arc<Graph>>,
+    /// Its nodes with one recipe under several ids (D-190).
+    twins: RefCell<BTreeMap<String, Arc<Vec<String>>>>,
+    /// Those that have their line, by their first id: whether it went well.
+    told: RefCell<BTreeMap<String, bool>>,
     /// What each job gave before, to say when a job that ran gave the same outputs again.
     before: RefCell<snapshot::Before<'a>>,
     /// The program's builds: what they built goes into each version's snapshot (D-145).
@@ -796,7 +805,9 @@ impl Progress<'_> {
         {
             eprintln!("xin: {id}: can't write to the snapshot's journal: {e}");
         }
-        if !(self.how.quiet && unremarkable(st)) {
+        if !(self.how.quiet && unremarkable(st))
+            && let Some(line) = self.once(id, st, line)
+        {
             println!("{}", style::status(&line));
         }
         // Its results can be looked at now, not only when the whole graph is done.
@@ -807,10 +818,37 @@ impl Progress<'_> {
         }
     }
 
+    /// The line of a job whose recipe has several ids (D-190): one for all of them, with their
+    /// number. `None` for the others, unless something else happened to them.
+    fn once(&self, id: &str, st: &Status, line: String) -> Option<String> {
+        let twins = self.twins.borrow();
+        let Some(ids) = twins.get(id) else {
+            return Some(line);
+        };
+        // Whose fault it is differs.
+        if matches!(st, Status::Skipped { .. }) {
+            return Some(line);
+        }
+        match self.told.borrow_mut().entry(ids[0].clone()) {
+            Entry::Vacant(e) => {
+                e.insert(st.ok());
+                let (first, rest) = line.split_at(line.find('\n').unwrap_or(line.len()));
+                Some(format!("{first}  ({} ids){rest}", ids.len()))
+            }
+            Entry::Occupied(e) if *e.get() == st.ok() => None,
+            Entry::Occupied(_) => Some(line),
+        }
+    }
+
     /// A version started: a new result view.
     fn started(&self, version: &Version, carried: &[Carried]) {
         self.status.version_started();
         self.current.replace(version.graph.clone());
+        // An error here is one of the evaluation's, which says it.
+        *self.twins.borrow_mut() =
+            xin_graph::format::twins(&version.graph, version.targets.as_deref())
+                .unwrap_or_default();
+        self.told.borrow_mut().clear();
         self.before.borrow_mut().refresh();
         *self.journal.borrow_mut() = version.snapshot.and_then(|snap| {
             self.store

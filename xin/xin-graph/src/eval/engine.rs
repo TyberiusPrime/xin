@@ -20,6 +20,7 @@ use super::estimates::{Estimates, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
+use super::twins::{Twin, Twins};
 use super::{
     Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Task,
     Version, Watch, failed_status,
@@ -188,6 +189,10 @@ pub(super) struct Engine<'a, 'f> {
     /// Stops starting new work; running jobs finish, then it is returned.
     fatal: Option<Report<EvalError>>,
     transfers: Transfers,
+    /// Jobs waiting for another one with the same recipe (D-190).
+    twins: Twins,
+    /// Leaves whose twin succeeded: they find what it made, all at once.
+    after_twin: HashSet<String>,
     /// Builds run again alone after an OOM kill (D-51).
     retried: BTreeSet<String>,
     /// The last round ended with work queued and nothing running (see [`Engine::stalled`]).
@@ -296,6 +301,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             remakes: HashMap::new(),
             fatal: None,
             transfers: Transfers::new(cx.remotes.len()),
+            twins: Twins::default(),
+            after_twin: HashSet::new(),
             retried: BTreeSet::new(),
             stalled_once: false,
             more,
@@ -475,6 +482,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.fetches.clear();
         self.run.sched.leaves.clear();
         self.run.sched.lookups.clear();
+        self.twins.forget(|_| false);
         self.transfers.stop();
         self.more = false;
         stop.store(true, Ordering::Relaxed);
@@ -558,7 +566,48 @@ impl<'a, 'f> Engine<'a, 'f> {
     }
 
     fn finish(&mut self, id: String, s: Status, v: Option<BTreeMap<String, Ref>>) {
+        for twin in self.twins.done(&id) {
+            match twin {
+                // Its result is found, or its pin. With other resources, a job that failed is
+                // tried again: more memory may be all it lacked.
+                Twin::Build(r) if s.ok() || self.other_resources(&id, &r.id) => {
+                    self.run.sched.lookups.push(*r);
+                }
+                Twin::Leaf(id) if s.ok() => {
+                    self.after_twin.insert(id.clone());
+                    self.run.sched.leaves.push_back(id);
+                }
+                twin => {
+                    let id = twin.id().to_owned();
+                    self.run
+                        .sched
+                        .finish(id, s.clone(), v.clone(), self.on.progress);
+                }
+            }
+        }
         self.run.sched.finish(id, s, v, self.on.progress);
+    }
+
+    fn other_resources(&self, a: &str, b: &str) -> bool {
+        let nodes = &self.run.graph().nodes;
+        match (&nodes[a], &nodes[b]) {
+            (Node::Build(a), Node::Build(b)) => a.resources != b.resources,
+            _ => false,
+        }
+    }
+
+    /// Whether the ready leaf `id` starts now: not while another one like it is under way (D-190).
+    fn leaf_starts(&mut self, id: &str) -> bool {
+        // A literal is written as fast as it is found.
+        let node = &self.run.graph().nodes[id];
+        if self.cx.check.is_some()
+            || matches!(node, Node::Literal { .. })
+            || self.after_twin.remove(id)
+        {
+            return true;
+        }
+        let key = format!("{node:?} {:?}", self.run.sched.leaf_inputs.get(id));
+        self.twins.ready(key, Twin::Leaf(id.to_owned())).is_some()
     }
 
     /// A job whose downloads are done (or not needed) goes on.
@@ -586,6 +635,9 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// Ready leaves wait for the machine (fetches for a fetch slot).
     fn queue_leaves(&mut self) {
         while let Some(id) = self.run.sched.leaves.pop_front() {
+            if !self.leaf_starts(&id) {
+                continue;
+            }
             let reserve = match &self.run.graph().nodes[&id] {
                 Node::Fetch { spec, .. } => {
                     let spec = spec.clone();
@@ -761,6 +813,19 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// or queued to run.
     fn look_up(&mut self) {
         let mut wave = std::mem::take(&mut self.run.sched.lookups);
+        if self.cx.check.is_none() {
+            wave = wave
+                .into_iter()
+                .filter_map(|r| {
+                    // Before pinning: a netbuild's recipe hash.
+                    let key = r.ih.to_string();
+                    match self.twins.ready(key, Twin::Build(Box::new(r)))? {
+                        Twin::Build(r) => Some(*r),
+                        Twin::Leaf(_) => unreachable!("a build went in"),
+                    }
+                })
+                .collect();
+        }
         self.report_load(wave.len());
         let unpinned = pin_netbuilds(&mut self.lock, &mut wave, &mut self.run.sched.ihs);
         // After pinning: a pinned netbuild's IH names its identity, not its recipe (D-83).
@@ -1545,6 +1610,9 @@ impl<'a, 'f> Engine<'a, 'f> {
         // What waited for the old version's nodes is evaluated anew.
         self.queue.clear();
         self.fetches.clear();
+        self.after_twin.clear();
+        let run = &self.run;
+        self.twins.forget(|id| run.tasks.values().any(|t| t == id));
         self.transfers.forget_jobs();
         // A job's run again belongs to its version: it is kept only for a job the new version
         // took over as it was (resolution spec, O-5).
@@ -1623,7 +1691,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .filter(|s| matches!(s, Status::Skipped { .. }))
                 .count(),
             running,
-            queued: self.queue.len(),
+            queued: self.queue.len() + self.twins.waiting(),
             deciding,
             downloading: self.transfers.waiting(),
             fetching: fetching + self.fetches.len(),

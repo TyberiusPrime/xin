@@ -9,7 +9,7 @@ What a build is for is an export: a named list of jobs, shown by job id.
 ```python
 import xin
 
-sh = xin.with_base(xin.nix("/tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
+sh = xin.with_base(xin.nix("tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
 reads = xin.ingest("data/reads.fq")  # the job id is the path
 count = sh.build("count", script=t"wc -l < {reads} > n.txt", export=True)
 ```
@@ -27,14 +27,16 @@ those nothing else uses (but not ingested or referenced data: that is in the pro
 
 **Declaring twice.** Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so a library
-offers nodes through functions that can be called from anywhere. A node meant to be shared,
-such as a tool, gets an absolute id, starting with `/`, so that it stays one node inside
-`under`:
+offers nodes through functions that can be called from anywhere:
 
 ```python
 def samtools() -> xin.Node:
-    return xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
+    return xin.nix("tools/samtools", flake=nixpkgs, attr="samtools")
 ```
+
+**Ids are labels.** Inside `with xin.under("qc/a")` every job id is below `qc/a`, also a tool's:
+`qc/a/tools/samtools`. Nothing is done twice for that: the same recipe is built once, whatever
+its ids.
 
 **Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
@@ -132,9 +134,9 @@ def flake(name: str, url: str, *, override_inputs: Mapping[str, str | Flake] | N
 
     ```python
     nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")
-    python = nixpkgs.pkg("python3")                    # the job /nixpkgs/python3
-    base = nixpkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")
-    unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+    python = nixpkgs.pkg("python3")                    # the job nixpkgs/python3
+    base = nixpkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")
+    unfree = nixpkgs.with_(under="unfree", allow_unfree=True)
     ```
 
     `name` isn't a job id but the key `xin.project.follow` matches: one word. A library pins its own flake
@@ -171,8 +173,8 @@ def nix(
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
     ```python
-    samtools = xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
-    py = xin.nix("/tools/py", flake=nixpkgs,
+    samtools = xin.nix("tools/samtools", flake=nixpkgs, attr="samtools")
+    py = xin.nix("tools/py", flake=nixpkgs,
                  expr="pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])")
     ```
 
@@ -352,8 +354,7 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
         stack = user_stack()
         file = _there(kind, f"{id!r}, {path!r}", path, stack)
         return STATE.declare(id, kind, _source(kind, path, file, name, stack), stack)
-    # One argument: the path, which is also the job id. Not under the current prefix: the data
-    # is the same wherever it is used, so it is one node.
+    # One argument: the path, which is also the job id.
     path = os.fspath(id)
     parts = [p for p in path.split("/") if p not in ("", ".")]
     if path.startswith("/") or ".." in parts or not parts or not all(_ID_SEGMENT.fullmatch(p) for p in parts):
@@ -364,7 +365,7 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
     path = "/".join(parts)
     stack = user_stack()
     file = _there(kind, repr(os.fspath(id)), path, stack)
-    return STATE.declare("/" + path, kind, _source(kind, path, file, name, stack), stack)
+    return STATE.declare(path, kind, _source(kind, path, file, name, stack), stack)
 
 
 def _source(kind: str, path: str, file: bool, name: str | None, stack: _core.Stack) -> dict[str, object]:
@@ -411,7 +412,7 @@ def ingest(
 
     Its identity is its content: editing the data rebuilds what uses it. `path` is relative to the
     project's root, or absolute, and may be a `pathlib.Path` (any `os.PathLike`). With one argument
-    the path is also the job id, even inside `under`; an absolute path, or one leaving the project,
+    the path is also the job id; an absolute path, or one leaving the project,
     needs an id of its own.
 
     **A file keeps its name in jobs**: they see it as `…/tool.py`, alone in its directory

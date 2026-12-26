@@ -13,7 +13,7 @@ sh = xin.with_base(base)
 python = sh.builder(nixpkgs.pkg("python3"), "bin/python3")
 perl = sh.builder(nixpkgs.pkg("perl^out"), "bin/perl")
 r = sh.builder(
-    nixpkgs.expr("/tools/R", "pkgs: pkgs.rWrapper.override { packages = with pkgs.rPackages; [ jsonlite ggplot2 ]; }"),
+    nixpkgs.expr("tools/R", "pkgs: pkgs.rWrapper.override { packages = with pkgs.rPackages; [ jsonlite ggplot2 ]; }"),
     "bin/Rscript",
 )
 ```

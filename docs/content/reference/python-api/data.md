@@ -32,7 +32,7 @@ adapters = xin.ingest(xin.here("adapters.fa"))        # next to this .py file
 
 Its identity is its content: editing the data rebuilds what uses it. `path` is relative to the
 project's root, or absolute, and may be a `pathlib.Path` (any `os.PathLike`). With one argument
-the path is also the job id, even inside `under`; an absolute path, or one leaving the project,
+the path is also the job id; an absolute path, or one leaving the project,
 needs an id of its own.
 
 **A file keeps its name in jobs**: they see it as `…/tool.py`, alone in its directory

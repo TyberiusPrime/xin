@@ -52,7 +52,7 @@ insulates everything downstream of it from the change.
 import xin
 
 nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
-sh = xin.with_base(nixpkgs.expr("/tools/base", 'pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils ]; }'))
+sh = xin.with_base(nixpkgs.expr("tools/base", 'pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils ]; }'))
 
 reads = xin.ingest("data/reads.txt")                       # your data, copied into the store
 count = sh.build("count", script=t"wc -l < {reads} > n.txt", export=True)

@@ -11,7 +11,7 @@ from xin import Node
 nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 sh = xin.with_base(
     nixpkgs.expr(
-        "/stats/tools/base",
+        "stats/tools/base",
         'pkgs: pkgs.buildEnv { name = "stats-base"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gawk ]; }',
     )
 )

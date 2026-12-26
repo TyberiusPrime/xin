@@ -25,7 +25,7 @@ from nixpkgs and bind it once:
 
 ```python
 base = nixpkgs.expr(
-    "/tools/base",
+    "tools/base",
     'pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils gawk gnused ]; }',
 )
 sh = xin.with_base(base)
@@ -41,7 +41,7 @@ Changing the base rebuilds every job that uses it. The examples below use this `
 ```python
 samtools = nixpkgs.pkg("samtools")             # job id /nixpkgs/samtools
 numpy = nixpkgs.pkg("python3Packages.numpy")   # an attribute path
-perl = nixpkgs.pkg("perl^out", id="/tools/perl")
+perl = nixpkgs.pkg("perl^out", id="tools/perl")
 ```
 
 A package with several outputs (`bin`, `out`, `dev`, …) needs one picked: `"jq^bin"`, or
@@ -62,7 +62,7 @@ directly: `t"{samtools}/bin/samtools sort …"`, or `samtools / "bin/samtools"` 
 Use a Nix expression over the package set:
 
 ```python
-py = nixpkgs.expr("/tools/python", "pkgs: pkgs.python3.withPackages (ps: [ ps.numpy ps.pandas ])")
+py = nixpkgs.expr("tools/python", "pkgs: pkgs.python3.withPackages (ps: [ ps.numpy ps.pandas ])")
 ```
 
 The expression is a function of the package set. Python values go into it with a t-string;
@@ -70,7 +70,7 @@ Nix's own braces are doubled:
 
 ```python
 pkgs_list = ["numpy", "scipy"]
-py = nixpkgs.expr("/tools/python", t"pkgs: pkgs.python3.withPackages (ps: map (n: ps.${{n}}) {pkgs_list})")
+py = nixpkgs.expr("tools/python", t"pkgs: pkgs.python3.withPackages (ps: map (n: ps.${{n}}) {pkgs_list})")
 ```
 
 ## Python or R packages of a given date
@@ -98,7 +98,7 @@ patched = nixpkgs.with_(
 ```python
 tools = xin.flake("labtools", "github:ourlab/tools/<commit>")
 aligner = tools.pkg("aligner")
-local = xin.nix("/tools/mine", flake="path:./nix/mytool")     # a flake in the project
+local = xin.nix("tools/mine", flake="path:./nix/mytool")     # a flake in the project
 ```
 
 Keep local flakes of the project in subdirectories, not in the project root: the root changes with

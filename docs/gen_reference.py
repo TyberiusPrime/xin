@@ -131,7 +131,7 @@ PAGES = [
 OPTIONS = "job-options"  # the page of `build`'s options
 
 COMMON = {
-    "id": "The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Relative to the enclosing `xin.under`, unless it starts with `/`.",
+    "id": "The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Below the enclosing `xin.under`.",
     "export": "Adds the node to an export: `True` its output `out` to `default` (what `xin build` builds), `\"qc\"` to the export `qc`, `{\"pdf\": True}` those outputs to `default`. The same as `node.export(…)` afterwards.",
     "base": "The base environment (`/bin/sh` and basic tools) of the job that does the work, as a job's `base`. A builder's methods (`sh.build_text(…)`) use the builder's.",
 }

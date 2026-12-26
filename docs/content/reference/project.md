@@ -71,10 +71,11 @@ change: the jobs whose pins it removed run again and pin anew.
 graph, and names the same job across versions of the program: history, diffs and the result
 layout go by it.
 
-- An id given inside `xin.under("qc/a")` is relative to it: `count` is `qc/a/count`. A
-  leading `/` makes an id absolute.
+- An id given inside `xin.under("qc/a")` is below it: `count` is `qc/a/count`. So are the default
+  ids below. No id starts with `/`.
 - `xin.ingest("data/a.tsv")` and `xin.reference(…)` with one argument use the path as the id.
-- `nixpkgs.pkg("samtools")` is `/nixpkgs/samtools`.
+- `nixpkgs.pkg("samtools")` is `nixpkgs/samtools`.
+- The same recipe under several ids is built once, and has one line in the output (`(3 ids)`).
 - An output is `<job id>:<output>`, as in `xin job log plot:png`.
 
 ## Patterns

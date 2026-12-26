@@ -194,6 +194,10 @@ events and the final evaluation.
   remake). Above all, a chain of remote hits downloads only its end.
 - **I-3 (once):** within one version, each object is downloaded at most once per remote it
   was tried at, and each lazy job is remade at most once.
+- **I-3b (one recipe runs once, D-190):** of the builds of one version with the same IH, at most
+  one is `Deciding` or beyond at a time; the others wait for it before T2. If it is settled with a
+  value, they are looked up then, and hit; if not, they are `Settled` as it is, unless their resources
+  differ (then they are looked up). Leaves that are the same likewise. (`twins.rs`)
 - **I-4 (skip is exact):** `Skipped` nodes are exactly the nodes with a dependency that has no
   value, and their reason names those dependencies.
 - **I-5 (conflicts stop):** no node gets a value computed from the outputs of a `Blocked` node
