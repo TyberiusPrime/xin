@@ -1111,3 +1111,55 @@ fn a_history_of_a_glob_suggests_it_quoted() {
     );
     assert_eq!(out.matches("\tj/").count(), 2, "{out}");
 }
+
+/// `xin job show` names the job an input comes from as the graph does, also when other jobs
+/// have the same content.
+#[test]
+fn an_input_is_from_the_job_the_graph_names() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let same = "echo same > f";
+    project(
+        dir,
+        &[("a", "r1", same), ("b", "r2", same), ("c", "b", same)],
+    );
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let head = graph.strip_suffix("}}").unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        format!(
+            r#"{head},
+"use": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"l": ["c", "a"], "m": {{"k": "b"}}, "x": "b", "y": "c"}}, "script": "echo $1 > f", "args": [{{"input": "x"}}]}}}}}}}}"#
+        ),
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    let o = xin(dir, &["job", "show", "use"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let words: Vec<Vec<&str>> = out
+        .lines()
+        .skip_while(|l| !l.starts_with("inputs "))
+        .take(7)
+        .map(|l| l.trim_start_matches("inputs").split_whitespace().collect())
+        .collect();
+    assert_eq!(words[1][0], "c", "{out}");
+    assert_eq!(words[2][0], "a", "{out}");
+    assert_eq!(words[4][..2], ["k:", "b"], "{out}");
+    assert_eq!(words[5][..2], ["x", "b"], "{out}");
+    assert_eq!(words[6][..2], ["y", "c"], "{out}");
+    let o = xin(dir, &["job", "show", "--json", "use"]);
+    let json = String::from_utf8_lossy(&o.stdout).into_owned();
+    let inputs = &json[json.find("\"inputs\"").unwrap()..];
+    let jobs: Vec<&str> = inputs
+        .split("\"job\": \"")
+        .skip(1)
+        .take(5)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    assert_eq!(jobs, ["c", "a", "b", "b", "c"], "{json}");
+}
