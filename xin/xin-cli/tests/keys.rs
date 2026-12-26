@@ -242,3 +242,47 @@ fn keys_next_to_an_escape_sequence_count() {
     assert_eq!(t.seen.matches("--- key").count(), 2, "{}", t.seen);
     assert!(!t.seen.contains("nothing failed"), "{}", t.seen);
 }
+
+/// What xin writes to take the last of 40 rows for its status line, to draw on it, and to give
+/// it back.
+const RESERVE: &str = "\x1b[1;39r";
+const DRAW: &str = "\x1b[40;1H\x1b[2K";
+const RELEASE: &str = "\x1b7\x1b[r\x1b8\x1b[J";
+
+/// Ctrl-Z gives the terminal back, the status line's row too, and `fg` takes it again.
+#[test]
+fn a_stopped_xin_leaves_the_terminal_alone() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    project(tmp.path(), &[("good", "r2", "echo > f")]);
+    let mut t = Terminal::start(tmp.path(), &["watch"]);
+    t.until(RESERVE);
+    t.until("watching for changes");
+    t.until(DRAW);
+    for _ in 0..2 {
+        t.press("\x1a");
+        let stat = format!("/proc/{}/stat", t.child.id());
+        let end = Instant::now() + Duration::from_secs(20);
+        while !fs::read_to_string(&stat).unwrap().contains(") T ") {
+            assert!(Instant::now() < end, "it doesn't stop:\n{}", t.seen);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.cooked());
+        t.until(RELEASE);
+        while let Ok(b) = t.output.recv_timeout(Duration::from_millis(200)) {
+            t.seen.push_str(&String::from_utf8_lossy(&b));
+        }
+        assert!(!t.seen[t.at..].contains(DRAW), "{:?}", &t.seen[t.at..]);
+
+        // SAFETY: a signal to our own child.
+        unsafe { libc::kill(t.child.id() as libc::pid_t, libc::SIGCONT) };
+        t.until(RESERVE);
+        t.until(DRAW);
+        assert!(!t.cooked());
+    }
+    t.press("q");
+    t.exit_code();
+    assert!(t.cooked());
+}
