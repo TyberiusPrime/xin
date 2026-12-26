@@ -5216,6 +5216,11 @@ deleted.
   are repointed and their result views repaired. The program is theirs to change, so each is
   listed with "change the path of this store in its `xin.store(…)`". The others are listed with
   that and `xin store attach`. Nix GC roots of the moved store are registered again.
+- **GC after a move:** a moved store is in no project, so the result links that keep results
+  (D-55) are found from where it is opened: the project's `.xin/store`. A clone's link leads
+  straight to the store, which doesn't say where the project is, so `xin store gc` in a clone
+  of a moved store is an error that says to run it in the project
+  (`a_collection_after_a_move_keeps_what_is_linked`).
 - **Not:** searching for a moved store, rewriting programs, or `mv` into an existing directory
   (the new path is the store's own).
 

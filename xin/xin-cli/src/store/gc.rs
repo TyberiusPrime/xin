@@ -3,7 +3,8 @@
 //! themselves (`prune.rs`), with `--failed` the kept failed attempts. And the retention rules
 //! (D-116) these share.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::ArgGroup;
@@ -11,10 +12,10 @@ use fs_err as fs;
 use xin_store::{Oh, Pass, Policy, Snapshots, Store, Value};
 
 use super::prune;
-use crate::Res;
 use crate::context::Ctx;
 use crate::format::human;
 use crate::util::dry_run_hint;
+use crate::{Res, err};
 
 /// `xin store gc`'s options.
 #[derive(clap::Args)]
@@ -100,24 +101,37 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What the result links keep alive (D-55): those of the project at `project` and of its
-/// clones (D-68). `warn` hears of a clone whose links can't be read.
-pub(crate) fn result_link_roots(
+/// The projects whose result views keep what they show (D-55): `project` (the one `s` was
+/// opened in), the one `s` is in, and its clones (D-68). A moved store (D-168) is in none, and
+/// doesn't say where its project is: that is known only when it is opened there, so a clone of
+/// it gets an error. `warn` hears of a clone whose views can't be read.
+pub(super) fn viewing_projects(
     s: &Store,
     project: Option<&Path>,
     warn: &mut dyn FnMut(String),
-) -> Res<Vec<Oh>> {
-    let mut roots = Vec::new();
-    if let Some(root) = project {
-        roots.extend(xin_graph::results::linked_objects(root).pass()?);
+) -> Res<BTreeSet<PathBuf>> {
+    let at = fs::canonicalize(s.root()).pass()?;
+    let own = xin_graph::results::project_root(&at);
+    if own.is_none() && s.worktree().is_some() {
+        return Err(err!(
+            "the store ({}) was moved out of its project, so this clone can't tell which results \
+             the project's result links keep: run it in the project (or, if that is gone, with \
+             `--store {}`)",
+            at.display(),
+            at.display()
+        ));
     }
+    let mut roots: BTreeSet<PathBuf> = own.into_iter().collect();
+    roots.extend(project.map(Path::to_path_buf));
     for wt in s.worktrees().pass()? {
         let here = wt.root.as_ref().filter(|r| {
             fs::read_to_string(r.join(".xin").join(xin_store::history::WORKTREE_FILE))
                 .is_ok_and(|id| id.trim() == wt.id)
         });
         match here {
-            Some(root) => roots.extend(xin_graph::results::linked_objects(root).pass()?),
+            Some(root) => {
+                roots.insert(root.clone());
+            }
             None => warn(format!(
                 "clone {} ({}) is gone: its HEAD and history are kept, its result links can't be read",
                 wt.id,
@@ -130,6 +144,19 @@ pub(crate) fn result_link_roots(
     Ok(roots)
 }
 
+/// What the result links in the [`viewing_projects`] keep alive.
+pub(crate) fn result_link_roots(
+    s: &Store,
+    project: Option<&Path>,
+    warn: &mut dyn FnMut(String),
+) -> Res<Vec<Oh>> {
+    let mut objects = Vec::new();
+    for root in viewing_projects(s, project, warn)? {
+        objects.extend(xin_graph::results::linked_objects(&root).pass()?);
+    }
+    Ok(objects)
+}
+
 /// The objects part of `xin store gc`.
 fn collect(
     cx: &Ctx,
@@ -140,7 +167,7 @@ fn collect(
     retention: &xin_store::Retention,
 ) -> Res<()> {
     let all = matches!(snapshots, Snapshots::All);
-    let project = xin_graph::results::project_root(&fs::canonicalize(&cx.store_path).pass()?);
+    let project = cx.root();
     if project.is_none() && !s.header().shared {
         eprintln!("xin: not a project store (<project>/.xin/store): no result view to keep alive");
     }

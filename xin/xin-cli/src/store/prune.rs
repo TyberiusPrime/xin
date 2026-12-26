@@ -2,7 +2,7 @@
 //! needed, and the pins only they used (D-113).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fs_err as fs;
 use xin_store::{Lock, LockFile, Oh, Pass, Policy, Snap, Store};
@@ -32,8 +32,8 @@ pub(super) fn utc_time_ms(s: &str) -> Res<i64> {
 /// The snapshots the result views of the project and its clones are named after
 /// (`results@<8 hex>/`; bookmarks are kept anyway).
 pub(super) fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Snap>> {
-    let mut roots: Vec<PathBuf> = cx.root().into_iter().collect();
-    roots.extend(s.worktrees().pass()?.into_iter().filter_map(|w| w.root));
+    // Clones that are gone are named when the objects are collected.
+    let roots = super::gc::viewing_projects(s, cx.root().as_deref(), &mut |_| {})?;
     let all = s.all_history().pass()?;
     let mut out = vec![];
     for root in roots {
