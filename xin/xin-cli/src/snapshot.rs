@@ -1064,7 +1064,7 @@ fn times(store: &Store, snap: &Snap, sort: TimesSort, json: bool) -> Res<()> {
         let run = run_behind(store, snap, m, end.unwrap_or(i64::MAX))?
             .map(|r| (r.int("start_ms"), r.int("wall_ms"), r.rel));
         let state = s(m, "state");
-        if run.is_none() && (LEAVES.contains(&state) || state == "written") {
+        if run.is_none() && LEAVES.contains(&state) {
             inputs += 1;
             continue;
         }
@@ -1303,7 +1303,7 @@ const STATES: [&str; 9] = [
 ];
 
 /// The states of inputs (leaves): `xin snapshot list` counts those that changed, not all of them.
-const LEAVES: [&str; 4] = ["ingested", "referenced", "fetched", "resolved"];
+const LEAVES: [&str; 5] = ["ingested", "referenced", "written", "fetched", "resolved"];
 
 /// Input (leaf) job id → its outputs, in a snapshot.
 fn inputs(jobs: &Jobs) -> BTreeMap<String, Value> {
@@ -1921,11 +1921,10 @@ fn diff_header(store: &Store, snap: &Snap, given: &str) -> Res<(String, String)>
     Ok((when, names.join(", ")))
 }
 
+/// Did the job succeed?
 fn is_ok(j: &BTreeMap<String, Value>) -> bool {
-    matches!(
-        s(j, "state"),
-        "built" | "cached" | "known" | "ingested" | "referenced" | "fetched" | "resolved"
-    )
+    let state = s(j, "state");
+    LEAVES.contains(&state) || matches!(state, "built" | "cached" | "known" | "placed")
 }
 
 /// What jobs gave the last time they gave something, in the finished builds of the history:
@@ -2070,19 +2069,7 @@ pub fn unfinished_with(
         let Some((snap, entry)) = shown else {
             return Some((e.snap, true));
         };
-        let ok = matches!(
-            s(entry, "state"),
-            "built"
-                | "cached"
-                | "known"
-                | "placed"
-                | "fetched"
-                | "ingested"
-                | "written"
-                | "referenced"
-                | "resolved"
-        );
-        let same = ok
+        let same = is_ok(entry)
             && graph_of(store, snap).is_some_and(|then| {
                 let mut todo = vec![job];
                 let mut seen = std::collections::BTreeSet::new();
@@ -2184,7 +2171,10 @@ mod tests {
     #[test]
     fn what_changed_for_a_job() {
         let job = |state: &str, out: &str, ih: &str| -> BTreeMap<String, Value> {
-            let outputs = Value::object([("out", Value::str(out))]);
+            let outputs = match out {
+                "" => Value::Null,
+                out => Value::object([("out", Value::str(out))]),
+            };
             [
                 ("state", Value::str(state)),
                 ("ih", Value::str(ih)),
