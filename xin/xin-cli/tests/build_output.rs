@@ -241,3 +241,88 @@ fn only_spent_ephemeral_outputs_are_removed() {
     assert!(present(&["mid"]));
     drop(store);
 }
+
+/// Each outcome of a build line has its colour (D-77, D-172), as a job's state in a snapshot
+/// has; the hashes are dim; and without colour the text is the same.
+#[test]
+fn outcomes_have_their_colours() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("ok", "r1", "echo ok > f"),
+            ("bad", "r1", "exit 1"),
+            ("after", "bad", "echo > f"),
+            ("lit", "text", "cat $in_r/t > f"),
+        ],
+    );
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let head = graph.strip_suffix("}}").unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        format!(r#"{head}, "text": {{"kind": "literal", "drv": {{"files": {{"t": "x"}}}}}}}}}}"#),
+    )
+    .unwrap();
+    let coloured = |args: &[&str]| {
+        let o = xin(dir, &[&["--color", "always"], args].concat());
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let (green, blue, red, yellow) = ("32", "34", "1;31", "1;33");
+    let out = coloured(&["build"]);
+    for (outcome, sgr) in [
+        ("built", green),
+        ("ingested", blue),
+        ("written", blue),
+        ("FAILED", red),
+        ("skipped", yellow),
+    ] {
+        let painted = format!("\x1b[{sgr}m{outcome}\x1b[0m");
+        assert!(out.contains(&painted), "{outcome}: {out:?}");
+        assert!(!out.contains(&format!("\n{outcome} ")), "{out:?}");
+    }
+    // Again: a cached job is dim.
+    let out = coloured(&["build"]);
+    assert!(
+        out.contains("\x1b[2mcached\x1b[0m    ok  \x1b[2m"),
+        "{out:?}"
+    );
+    // The states of the snapshot, and the labels of `xin job show`.
+    let out = coloured(&["snapshot", "show", "HEAD~1"]);
+    for (state, sgr) in [
+        ("built", green),
+        ("ingested", blue),
+        ("written", blue),
+        ("failed", red),
+        ("skipped", yellow),
+    ] {
+        assert!(
+            out.contains(&format!("\x1b[{sgr}m{state}\x1b[0m")),
+            "{state}: {out:?}"
+        );
+    }
+    let out = coloured(&["job", "show", "ok"]);
+    assert!(
+        out.starts_with("\x1b[2mjob\x1b[0m      \x1b[1mok\x1b[0m\n"),
+        "{out:?}"
+    );
+
+    // A pipe has none, unless forced; NO_COLOR wins over that, `0` is not set.
+    let with = |vars: &[(&str, &str)]| {
+        let o = Command::new(XIN)
+            .args(["job", "show", "ok"])
+            .envs(vars.iter().copied())
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).contains('\x1b')
+    };
+    assert!(!with(&[]));
+    assert!(with(&[("CLICOLOR_FORCE", "1")]));
+    assert!(!with(&[("CLICOLOR_FORCE", "0")]) && !with(&[("CLICOLOR_FORCE", "")]));
+    assert!(!with(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]));
+    assert!(with(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "0")]));
+}
