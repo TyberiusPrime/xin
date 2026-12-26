@@ -5,11 +5,12 @@
 use std::collections::HashMap;
 
 use xin_sandbox::Ref;
-use xin_store::{ClaimOutcome, Ih, LockFile, Oh, Pass, Report, SourceKind, StoreError, passed_as};
+use xin_store::{ClaimOutcome, Ih, Oh, Pass, Report, SourceKind, StoreError, passed_as};
 
 use super::build::Ready;
 use super::engine::{Queued, Work};
 use super::leaf::eval_leaf;
+use super::pins::NodePins;
 use super::run::Run;
 use super::{Context, EvalError, Hit, NodeResult, Settled, Status, failed, failed_status, out};
 use crate::format::{BuildNode, Cpus, Node};
@@ -29,6 +30,8 @@ pub struct Check {
     /// No job to check starts after this; those not started yet keep their result
     /// ([`Status::Cached`]).
     pub deadline: Option<std::time::Instant>,
+    /// The locks to use for nested projects (D-194), by folder: the snapshot's.
+    pub nested_locks: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
 
 /// A job to check.
@@ -176,7 +179,7 @@ pub(super) fn result(cx: &Context, run: &mut Run, id: &str, result: NodeResult) 
 }
 
 /// Evaluate a fetch node: one to check is downloaded again.
-pub(super) fn fetch(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeResult {
+pub(super) fn fetch(cx: &Context, lock: &mut NodePins, id: &str, node: &Node) -> NodeResult {
     match cx.check.filter(|c| c.jobs.contains_key(id)) {
         Some(c) => refetch(cx, c, lock, id, node),
         None => eval_leaf(cx, lock, id, node, None),
@@ -187,7 +190,7 @@ pub(super) fn fetch(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) ->
 /// again (D-144).
 pub(super) fn leaf(
     cx: &Context,
-    lock: &mut LockFile,
+    lock: &mut NodePins,
     id: &str,
     node: &Node,
     inputs: Option<std::collections::BTreeMap<String, xin_sandbox::ExprInput>>,
@@ -243,7 +246,7 @@ pub(super) fn leaf(
 
 /// A fetch a check (D-93) downloads again, its pin from the snapshot's lock. Past the check's
 /// deadline it is answered as usual (from the store).
-fn refetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &Node) -> NodeResult {
+fn refetch(cx: &Context, c: &Check, lock: &mut NodePins, id: &str, node: &Node) -> NodeResult {
     let Node::Fetch { spec, .. } = node else {
         return eval_leaf(cx, lock, id, node, None);
     };
@@ -258,7 +261,7 @@ fn refetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &Node) 
             None,
         ))
     };
-    let pin = match xin_sandbox::fetch::pin_of(lock, spec) {
+    let pin = match xin_sandbox::fetch::pin_of(&lock.lock, spec) {
         Ok(Some(p)) => p,
         Ok(None) => return skipped("not checked: it isn't pinned (was it ever fetched?)"),
         Err(e) => return failed(e.to_string()),

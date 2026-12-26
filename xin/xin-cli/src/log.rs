@@ -351,6 +351,8 @@ pub(crate) enum Part {
     Graph,
     LockBefore,
     LockAfter,
+    /// A nested project's lock after it (D-194): that project's folder.
+    NestedLock(String),
     /// The file's path, as the snapshot records it.
     Source(String),
 }
@@ -377,6 +379,11 @@ impl SnapshotPart {
                 && let Some((path, _)) = sources.iter().find(|(_, v)| is(Some(v)))
             {
                 Part::Source(path.clone())
+            } else if let Some((project, _)) = crate::snapshot::nested_locks(&m)
+                .into_iter()
+                .find(|(_, lock)| lock == oh)
+            {
+                Part::NestedLock(project)
             } else {
                 continue;
             };
@@ -415,6 +422,13 @@ impl SnapshotPart {
                 ));
                 l.push(("see", format!("xin snapshot show {snap}")));
             }
+            Part::NestedLock(project) => {
+                l.push((
+                    "is",
+                    format!("{project}/xin.lock after the build of snapshot {snap}"),
+                ));
+                l.push(("see", format!("xin snapshot show {snap}")));
+            }
             Part::Source(path) => {
                 l.push((
                     "is",
@@ -439,6 +453,7 @@ impl SnapshotPart {
             Part::Graph => ("graph", None),
             Part::LockBefore => ("config_before", None),
             Part::LockAfter => ("config_after", None),
+            Part::NestedLock(p) => ("nested_lock", Some(p)),
             Part::Source(p) => ("source", Some(p)),
         };
         let mut m = vec![

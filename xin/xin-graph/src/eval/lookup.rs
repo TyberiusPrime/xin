@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::format::Graph;
 use xin_sandbox::Ref;
-use xin_store::{AttachedHit, Ih, LockFile, Pass, Report, Store, Value};
+use xin_store::{AttachedHit, Ih, Pass, Report, Store, Value};
 
 use super::build::{Ready, netbuild_key, netbuild_pin, netbuild_pin_value};
+use super::pins::Pins;
 use super::transfers::Transfers;
 use super::{Context, EvalError, Hit, Status};
 
@@ -13,16 +15,17 @@ use super::{Context, EvalError, Hit, Status};
 /// output (recorded in `ihs`); not pinned yet, it is taken out of `wave` and returned: it
 /// runs without a lookup.
 pub(super) fn pin_netbuilds(
-    lock: &mut LockFile,
+    pins: &mut Pins,
+    graph: &Graph,
     wave: &mut Vec<Ready>,
     ihs: &mut HashMap<String, Ih>,
 ) -> Vec<(Ready, Hit)> {
     let mut unpinned = Vec::new();
     for mut r in std::mem::take(wave) {
         if r.job.net && r.expected.is_none() {
-            match netbuild_pin(lock, &r.ih) {
+            match netbuild_pin(pins.of(graph, &r.id), &r.ih) {
                 Some(oh) => {
-                    lock.pin(&netbuild_key(&r.ih), netbuild_pin_value(&oh), Some(&r.id));
+                    pins.pin(graph, &r.id, &netbuild_key(&r.ih), netbuild_pin_value(&oh));
                     r.expected = Some(oh);
                     r.ih = xin_sandbox::exec::netbuild_ih(&oh);
                     ihs.insert(r.id.clone(), r.ih);

@@ -118,12 +118,12 @@ PAGES = [
     Page("files", "Files and links", "Small files written from the program, and nodes put together or taken apart.", ("literal", "build_text", "symlink_join", "pick_file")),
     Page("nix", "Tools from Nix", "Packages and Nix expressions, pinned.", ("nix", "flake", "Flake")),
     Page("reads", "Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ("read", "read_text", "read_lines", "read_tsv", "read_csv", "read_json", "read_toml", "read_dir")),
-    Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "node")),
+    Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "nest", "node")),
     Page("nodes", "Nodes and outputs", "What the declaring functions return.", ("Node", "Output", "XinError")),
     Page("project", "Project settings", "`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.", ("store", "remote", "follow", "configure_fetch", "retention", "editor"), "project"),
     Page(
         "types", "Types", "`xin.types`: for annotations in libraries; a program rarely names them.",
-        ("Arg", "Base", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "NixValue", "Read", "Ref", "Remote", "Secret", "Selection", "Store", "SubPath", "Tree", "Packages"),
+        ("Arg", "Base", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "Nested", "NixValue", "Read", "Ref", "Remote", "Results", "Secret", "Selection", "Store", "SubPath", "Tree", "Packages"),
         "types",
     ),
 ]
@@ -161,7 +161,7 @@ def is_overload(node: ast.AST) -> bool:
 
 def find(name: str) -> tuple[ast.stmt, str]:
     """The definition of a public name, and the docstring written after it (a type alias's)."""
-    for mod in ("__init__", "project", "_core", "_nix", "_io", "_write"):
+    for mod in ("__init__", "project", "_core", "_nest", "_nix", "_io", "_write"):
         body = MODS[mod].body
         for i, node in enumerate(body):
             named = (

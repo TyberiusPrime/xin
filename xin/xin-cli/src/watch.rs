@@ -92,14 +92,36 @@ pub struct FileWatch<'a> {
     rounds: Option<&'a crate::build::Rounds<'a>>,
 }
 
-/// A lock file's pins: key → pin and the jobs that use it.
-type Pins = BTreeMap<xin_store::Lock, (xin_store::Value, BTreeSet<String>)>;
+/// The pins of the project's lock file, and of those of nested projects (D-194): folder (ours:
+/// `""`) and key → pin and the jobs that use it.
+type Pins = BTreeMap<(String, xin_store::Lock), (xin_store::Value, BTreeSet<String>)>;
 
-fn read_pins(root: &Path) -> Result<Pins, String> {
-    let l = xin_store::LockFile::load(&root.join("xin.lock")).map_err(|e| e.to_string())?;
-    Ok(l.entries()
-        .map(|(k, e)| (*k, (e.pin.clone(), e.used_by.clone())))
-        .collect())
+fn read_pins(root: &Path, graph: Option<&Graph>) -> Result<Pins, String> {
+    // Folder → its jobs' ids there → here (more than one if it is nested twice).
+    let mut nested: BTreeMap<&str, BTreeMap<&str, BTreeSet<&String>>> = BTreeMap::new();
+    for (id, n) in graph.into_iter().flat_map(|g| &g.nested) {
+        let jobs = nested.entry(&n.project).or_default();
+        jobs.entry(&n.job).or_default().insert(id);
+    }
+    let mut pins = Pins::new();
+    for (folder, jobs) in [("", None)]
+        .into_iter()
+        .chain(nested.iter().map(|(f, jobs)| (*f, Some(jobs))))
+    {
+        let l = xin_store::LockFile::load(&root.join(folder).join("xin.lock"))
+            .map_err(|e| e.to_string())?;
+        for (k, e) in l.entries() {
+            let used_by = match jobs {
+                None => e.used_by.clone(),
+                Some(jobs) => {
+                    let ours = e.used_by.iter().filter_map(|j| jobs.get(j.as_str()));
+                    ours.flatten().map(|id| (*id).clone()).collect()
+                }
+            };
+            pins.insert((folder.to_owned(), *k), (e.pin.clone(), used_by));
+        }
+    }
+    Ok(pins)
 }
 
 /// The jobs whose pins are in `before` but gone from `now`, or different there. New pins
@@ -124,7 +146,7 @@ impl<'a> FileWatch<'a> {
         program: Option<Program>,
     ) -> io::Result<Self> {
         let sources = fingerprints(&root, graph);
-        let pins = read_pins(&root).unwrap_or_default();
+        let pins = read_pins(&root, Some(graph)).unwrap_or_default();
         let mut w = FileWatch {
             file,
             program,
@@ -169,6 +191,9 @@ impl<'a> FileWatch<'a> {
         dirs.insert(existing_dir(&self.file));
         for f in self.program.iter().flat_map(|p| p.made_from.keys()) {
             dirs.insert(existing_dir(f));
+        }
+        for n in graph.nested.values() {
+            dirs.insert(existing_dir(&self.root.join(&n.project).join("xin.lock")));
         }
         for path in source_paths(&self.root, graph).into_values() {
             match fs::symlink_metadata(&path) {
@@ -233,7 +258,8 @@ impl<'a> FileWatch<'a> {
     }
 
     fn look(&mut self) -> Option<Version> {
-        match read_pins(&self.root) {
+        let before = xin_graph::parse(&self.text).ok();
+        match read_pins(&self.root, before.as_ref()) {
             Ok(now) => {
                 self.lock_jobs.extend(lock_changes(&self.pins, &now));
                 self.pins = now;
@@ -373,6 +399,11 @@ impl<'a> FileWatch<'a> {
                 crate::format::snap8(&snapshot)
             ))
         );
+        // Of what this version nests; a pin that isn't new changes nothing.
+        if let Ok(pins) = read_pins(&self.root, Some(&graph)) {
+            self.pins
+                .extend(pins.into_iter().filter(|(k, _)| !k.0.is_empty()));
+        }
         self.text = text;
         self.sources = sources;
         Some(Version {

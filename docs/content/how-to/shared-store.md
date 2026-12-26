@@ -9,6 +9,9 @@ Each project has its own store, `.xin/store`. Results that many projects need (a
 index, a large download) can live in a store they share. A project looks there for what it
 doesn't have, and uses what it finds instead of building, downloading or copying it.
 
+(To *use* the results of other projects in one of yours, see
+[Combine several projects](../combine-projects/).)
+
 ## Create the shared store
 
 On a local disk that the users can reach (not a network share):

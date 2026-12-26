@@ -166,6 +166,14 @@ pub fn finish_with_view(
         ("config_after", bytes_object(store, lock_after)?),
         ("jobs", Value::object(jobs)),
     ];
+    if !eval.nested_locks.is_empty() {
+        // D-194: nested projects' locks after it, by folder.
+        let mut locks = BTreeMap::new();
+        for (project, text) in &eval.nested_locks {
+            locks.insert(project.clone(), Value::id(store.put_bytes_object(text)?));
+        }
+        result.push(("nested_locks", Value::Object(locks)));
+    }
     if let Some(v) = view {
         let dir = v
             .dir

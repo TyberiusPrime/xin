@@ -249,6 +249,9 @@ moving the result:
 sh.build("count_v2", …).export(name="counts")   # results/counts; under "qc/a": results/qc/a/counts
 ```
 
+To take in a whole project with its results rather than functions, see
+[Combine several projects](../combine-projects/).
+
 ## A library from elsewhere
 
 `xin.use` takes a node too: a library fetched like data, pinned in `xin.lock`. This is how

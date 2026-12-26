@@ -25,6 +25,7 @@ from ._core import (
     SubPath,
     Tree,
 )
+from ._nest import Nested, Results
 from ._nix import NixValue, Packages
 
 __all__ = [
@@ -38,11 +39,13 @@ __all__ = [
     "Exports",
     "Here",
     "InputValue",
+    "Nested",
     "NixValue",
     "Packages",
     "Read",
     "Ref",
     "Remote",
+    "Results",
     "Secret",
     "Selection",
     "Store",

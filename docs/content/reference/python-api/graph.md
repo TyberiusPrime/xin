@@ -154,6 +154,62 @@ A module offers functions. Only `xinfile.py` declares jobs at its top level: in 
 once, wherever the module is used, out of reach of `under`. Flakes ([`xin.flake`](nix.md#flake)) are no jobs,
 and `xin.use(xin.fetch(…))` is allowed, to load another library.
 
+## `xin.nest` {#nest}
+
+```python
+def nest(
+    name: str,
+    folder: str | os.PathLike[str],
+    *,
+    replace: Mapping[Ref, Ref] | None = None,
+    export: ExportMap | bool | None = None,
+    **options,
+) -> Nested
+```
+
+`**options`: the [job options](job-options.md), but for `script` and `args`; each may be a function of the old value.
+
+Another xin project, with its jobs and results, as part of this one.
+
+```python
+runs = [xin.nest(name, f"runs/{name}") for name in ("batch1", "batch2")]
+sh.build("all", script=t"cat {[r['counts'] for r in runs]} > all.txt")
+```
+
+`folder` is a project's root, the folder with its `xinfile.py`. That program knows nothing of
+ours: it runs as `xin build` in its folder runs it, with its own paths, modules, flakes and
+`xin.lock`. Its jobs are then below `name` here (`batch1/counts`). Only those that something here
+uses, exports or reads are built, in one queue with ours.
+
+`r["counts"]` is a result of its `default` export, by its place in its `results/`;
+`r.exports["qc"]["counts"]` one of another export.
+
+- `export`: where its exports go. Without it, nowhere. `True`: each into ours of the same name;
+  `"qc"`: all into that one; or by name, as for [`xin.under`](#under). The results are below
+  `name` there;
+- `replace` and the job options change its jobs, as for [`xin.under`](#under): `base=`, `cpus=`, … So do
+  `xin.tree["batch1/**"].set(…)` and `.replace(…)`, `xin.node("batch1/count").clone(…)`.
+
+To give it data of ours, replace the node of its data:
+
+```python
+xin.tree["batch1/**"].replace(xin.node("batch1/data/reads.fq"), trimmed)
+```
+
+(a job, `trimmed`, that writes a file of the same name, `reads.fq`).
+
+That changes what its jobs get, not what its program reads itself (`await xin.read`).
+
+**What is already built** there isn't built again: its store is looked into, if it isn't the one
+this project has. What is new is built into ours. Where it places outputs (`store=`) and
+[`xin.project.retention`](project.md#retention) don't count here.
+
+**Its pins** stay in its `xin.lock`, also new ones, so that it makes the same results alone. A job
+changed from here is pinned in ours.
+
+`folder` is relative to this project (or absolute), not a node: a project has a lock and results,
+which a downloaded copy lacks. For one in a repository, clone it into a folder.
+
 ## `xin.node` {#node}
 
 ```python

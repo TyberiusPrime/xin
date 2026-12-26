@@ -217,8 +217,11 @@ impl Store {
             m.insert(k.into(), r.remove(k).unwrap_or(empty));
         }
         // The result view the build assembled (D-60), when it had one.
-        if let Some(v) = r.remove("view") {
-            m.insert("view".into(), v);
+        // So are the locks of nested projects (D-194), if it had any.
+        for k in ["view", "nested_locks"] {
+            if let Some(v) = r.remove(k) {
+                m.insert(k.into(), v);
+            }
         }
         Ok(Value::Object(m))
     }

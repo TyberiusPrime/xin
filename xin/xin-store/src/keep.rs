@@ -94,10 +94,14 @@ pub(crate) fn snapshot_objects(m: &BTreeMap<String, Value>, locks: bool) -> BTre
         .iter()
         .filter_map(|k| str_of(m, k).and_then(|s| Oh::parse(s).ok()))
         .collect();
-    for s in m
-        .get("sources")
-        .and_then(obj)
-        .into_iter()
+    let maps = if locks {
+        &["sources", "nested_locks"][..]
+    } else {
+        &["sources"]
+    };
+    for s in maps
+        .iter()
+        .filter_map(|k| m.get(*k).and_then(obj))
         .flat_map(|s| s.values())
     {
         if let Value::Str(s) = s

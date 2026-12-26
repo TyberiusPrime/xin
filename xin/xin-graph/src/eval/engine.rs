@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
-use xin_store::{Forbidden, Ih, LockFile, Oh, Pass, Report, passed};
+use xin_store::{Forbidden, Ih, Oh, Pass, Report, passed};
 
 use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
 use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};
+use super::pins::{NodePins, Pins};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
 use super::twins::{Twin, Twins};
@@ -60,7 +61,7 @@ pub(super) enum Done {
         id: String,
         token: Option<u64>,
         result: NodeResult,
-        lock: LockFile,
+        pins: NodePins,
     },
     Build {
         task: u64,
@@ -164,7 +165,7 @@ pub(super) struct Engine<'a, 'f> {
     cx: &'a Context<'a>,
     forbidden: &'a [Forbidden],
     on: Callbacks<'f>,
-    lock: LockFile,
+    pins: Pins,
     estimates: Estimates,
     /// The current version.
     run: Run,
@@ -251,14 +252,14 @@ fn cpu_count(req: Cpus, budget: &Budget) -> usize {
 /// D-147), with the lock keys its jobs used (D-100).
 fn deliver(
     cx: &Context,
-    lock: &mut LockFile,
+    pins: &mut Pins,
     done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
     version: &Version,
     mut e: Evaluation,
 ) -> EvalResult<()> {
-    e.lock_used = lock.used().clone();
+    e.lock_used = pins.used();
     if cx.plan.is_none() {
-        lock.save().pass()?;
+        e.nested_locks = pins.save()?;
     }
     done(version, e)
 }
@@ -277,14 +278,14 @@ impl<'a, 'f> Engine<'a, 'f> {
             Mode::Threads { more } => (more, None),
             Mode::Sim(sim) => (!sim.versions.is_empty(), Some(sim)),
         };
-        let lock = LockFile::load(cx.lock).pass()?;
+        let pins = Pins::load(cx, &first.graph)?;
         let mut estimates = Estimates::default();
         let run = Run::new(cx, first, &mut estimates)?;
         Ok(Engine {
             cx,
             forbidden,
             on,
-            lock,
+            pins,
             estimates,
             run,
             queue: Vec::new(),
@@ -429,7 +430,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
         if let Some(e) = self.fatal {
             if self.cx.plan.is_none() {
-                let _ = self.lock.save();
+                let _ = self.pins.save();
             }
             return Err(e);
         }
@@ -676,7 +677,10 @@ impl<'a, 'f> Engine<'a, 'f> {
         if !self.run.lazy.contains(id) || cx.check.is_some_and(|c| c.jobs.contains_key(id)) {
             return Ok(None);
         }
-        let Some(pin) = xin_sandbox::fetch::pin_of(&self.lock, spec).ok().flatten() else {
+        let Some(pin) = xin_sandbox::fetch::pin_of(self.pins.of(self.run.graph(), id), spec)
+            .ok()
+            .flatten()
+        else {
             return Ok(None);
         };
         let ih = xin_sandbox::fetch::ih_of(spec, &pin);
@@ -768,7 +772,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             let id = self.fetches.remove(i).expect("i is in range");
             let node = self.run.graph().nodes[&job].clone();
-            let (mut lock, tx) = (self.lock.fork(), self.tx.clone());
+            let mut pins = self.pins.fork(self.run.graph(), &job);
+            let tx = self.tx.clone();
             self.fetches_running += 1;
             let task = self.new_task();
             self.hold_hosts(task, hosts);
@@ -777,13 +782,13 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.run.tasks.insert(task, id.clone());
             }
             self.spawn(scope, move || {
-                let result = check::fetch(cx, &mut lock, &job, &node);
+                let result = check::fetch(cx, &mut pins, &job, &node);
                 let _ = tx.send(Done::Leaf {
                     task,
                     id,
                     token: None,
                     result,
-                    lock,
+                    pins,
                 });
             });
         }
@@ -827,7 +832,12 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .collect();
         }
         self.report_load(wave.len());
-        let unpinned = pin_netbuilds(&mut self.lock, &mut wave, &mut self.run.sched.ihs);
+        let unpinned = pin_netbuilds(
+            &mut self.pins,
+            &self.run.version.graph,
+            &mut wave,
+            &mut self.run.sched.ihs,
+        );
         // After pinning: a pinned netbuild's IH names its identity, not its recipe (D-83).
         let put = wave
             .iter()
@@ -1170,7 +1180,8 @@ impl<'a, 'f> Engine<'a, 'f> {
         'a: 's,
     {
         let cx = self.cx;
-        let (node, mut lock) = (self.run.graph().nodes[&id].clone(), self.lock.fork());
+        let node = self.run.graph().nodes[&id].clone();
+        let mut pins = self.pins.fork(self.run.graph(), &id);
         let inputs = self.run.sched.leaf_inputs.remove(&id);
         self.run.tasks.insert(task, id.clone());
         let tx = self.tx.clone();
@@ -1182,13 +1193,13 @@ impl<'a, 'f> Engine<'a, 'f> {
             if pin {
                 pin_thread(&cpus);
             }
-            let result = check::leaf(cx, &mut lock, &id, &node, inputs);
+            let result = check::leaf(cx, &mut pins, &id, &node, inputs);
             let _ = tx.send(Done::Leaf {
                 task,
                 id,
                 token: Some(token),
                 result,
-                lock,
+                pins,
             });
         });
     }
@@ -1200,7 +1211,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
         self.run.reported = true;
         let e = self.run.evaluation(self.cx, &mut self.transfers, false);
-        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
     }
@@ -1218,7 +1229,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let mut e = self.run.evaluation(self.cx, &mut self.transfers, false);
         e.interrupted = true;
         e.cancelled = cancelled;
-        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
         true
@@ -1240,7 +1251,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let mut e = self.run.evaluation(self.cx, &mut self.transfers, false);
         e.interrupted = true;
         e.drained = true;
-        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
     }
@@ -1354,14 +1365,14 @@ impl<'a, 'f> Engine<'a, 'f> {
                 id,
                 token,
                 result,
-                lock,
+                pins,
             } => {
                 self.task_ended(task);
                 match token {
                     Some(t) => self.admission.release(t),
                     None => self.fetches_running -= 1,
                 }
-                self.lock.merge(lock);
+                self.pins.merge(pins);
                 if let Some(job) = remake_of(&id) {
                     let job = job.to_owned();
                     return self.refetched(&job, result);
@@ -1443,7 +1454,8 @@ impl<'a, 'f> Engine<'a, 'f> {
         } = built;
         // Pinned whether or not this version still wants it (as for leaves).
         if let Some((key, oh)) = pin {
-            self.lock.pin(&key, netbuild_pin_value(&oh), Some(id));
+            self.pins
+                .pin(&self.run.version.graph, id, &key, netbuild_pin_value(&oh));
         }
         if let Some(l) = used
             && let Some(Node::Build(b)) = self.run.graph().nodes.get(id)
@@ -1622,14 +1634,14 @@ impl<'a, 'f> Engine<'a, 'f> {
         if !old.reported {
             let mut e = old.evaluation(self.cx, &mut self.transfers, true);
             e.cancelled = cancelled;
-            if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &old.version, e) {
+            if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &old.version, e) {
                 self.fatal = Some(e);
                 return;
             }
         }
         // Pins as they are now: `xin lock update`, an IFD round's (D-108).
-        if let Err(e) = self.lock.reload() {
-            self.fatal = Some(passed(e));
+        if let Err(e) = self.pins.reload(self.cx, &self.run.version.graph) {
+            self.fatal = Some(e);
             return;
         }
         let mut carried: Vec<Carried> = self

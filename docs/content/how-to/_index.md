@@ -29,6 +29,7 @@ In their examples, `sh` is a builder with a base bound, as the
 
 **Structuring a project**
 - [Write a reusable library](library/)
+- [Combine several projects](combine-projects/)
 - [Give jobs CPUs and memory](resources/)
 - [Speed up many small Python jobs](fork-hosts/)
 - [Pass thousands of inputs to one job](many-inputs/)

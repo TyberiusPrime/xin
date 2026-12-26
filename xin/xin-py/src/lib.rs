@@ -15,6 +15,8 @@
 //! - `code`, `exists`: the program's code, served from the project (D-75).
 //! - `print`, `message`: a line the program printed, an error or warning from xin about the
 //!   program (D-77); no answer. The [`Host`] shows them.
+//! - `nest`: another project's nodes (D-194): its program runs as ours does, in a sandbox and a
+//!   process of its own; the answer is what it sent as `nested`, for the child to unpack.
 //! - `done`: the graph, the modules for `.xin/py/`, the stubs if asked for, and the editors'
 //!   nodes (D-102), which the parent then builds ([`editor`]).
 //!
@@ -46,7 +48,7 @@ include!(concat!(env!("OUT_DIR"), "/xin/modules.rs"));
 /// The graph program's file name, in the project root (D-74).
 pub const PROGRAM: &str = "xinfile.py";
 /// The hidden `xin` subcommand that runs the program's child: `xin py-child <root> <program>
-/// [--stubs] [--profile]`. The CLI dispatches it to [`child`].
+/// [--stubs] [--profile] [--nested <shown as>]`. The CLI dispatches it to [`child`].
 pub const CHILD_COMMAND: &str = "py-child";
 /// The export the IFD build builds (D-61, D-139), and its view: a view of its own, so the user's views
 /// stay as they are, out of their way in `.xin/views/` (D-112, `xin_graph::view_name`).
@@ -131,6 +133,9 @@ pub trait Host {
     /// The program's child (bwrap) runs as `pid` (`running`), or is about to be waited for:
     /// whoever stops the run kills it (D-110).
     fn child(&mut self, _pid: u32, _running: bool) {}
+    /// Run the program `program` (canonical) of a project nested in this one (D-194) with
+    /// [`evaluate_nested`]. `id`: the prefix of its jobs here; `shown`: its folder, for people.
+    fn nest(&mut self, id: &str, program: &Path, shown: &str) -> Nested;
     /// Run the program under Python's profiler (D-131): it then sends [`Host::profiled`].
     fn profile(&self) -> bool {
         false
@@ -176,11 +181,132 @@ pub fn evaluate(
     ifd: &dyn Ifd,
 ) -> Result<Evaluation> {
     let program = fs::canonicalize(program).pass()?;
-    // Before the child can read it (D-109).
-    let program_fp = fingerprint(&program);
-    let root = program.parent().expect("a file has a parent").to_owned();
-    let exe = fs::canonicalize(xin).pass()?;
+    let root = root_of(&program);
     let stubs = stubs_stale(&root);
+    let ran = run(&program, xin, host, ifd, stubs, None)?;
+    host.loaded(&ran.loaded());
+    let done = ran.done?;
+    let editors = editor::declared(&done)?;
+    let (mut ev, graph) = finish(
+        &root,
+        &program,
+        ran.program_fp,
+        ran.served,
+        &ran.locks,
+        done,
+    )?;
+    for (f, fp) in ran.read {
+        ev.made_from.entry(f).or_insert(fp);
+    }
+    editor::update(&root, &graph, &editors, host)?;
+    Ok(ev)
+}
+
+/// What a nested project's program gave (D-194).
+pub struct Nested {
+    /// What the outer program unpacks; `Err`: why there is none.
+    pub nodes: Result<Value, String>,
+    /// Its code, as [`Evaluation::made_from`] has it.
+    pub served: MadeFrom,
+    /// The sources it read, and those of what is nested in it.
+    pub read: MadeFrom,
+    /// The locks of the projects nested in it.
+    pub locks: BTreeSet<PathBuf>,
+    /// Its own store, if it has one that isn't the outer project's.
+    pub store: Option<PathBuf>,
+}
+
+impl Nested {
+    /// There is nothing, for `why`.
+    pub fn failed(why: String) -> Self {
+        Nested {
+            nodes: Err(why),
+            served: MadeFrom::new(),
+            read: MadeFrom::new(),
+            locks: BTreeSet::new(),
+            store: None,
+        }
+    }
+}
+
+/// Run the program of a nested project (D-194), as [`evaluate`] does, but write nothing: its
+/// nodes are for the program that nests it. `shown`: its folder, for people.
+pub fn evaluate_nested(
+    program: &Path,
+    xin: &Path,
+    host: &mut dyn Host,
+    ifd: &dyn Ifd,
+    shown: &str,
+) -> Nested {
+    let ran = match run(program, xin, host, ifd, false, Some(shown)) {
+        Ok(r) => r,
+        Err(e) => return Nested::failed(e.to_string()),
+    };
+    let nodes = match &ran.done {
+        Ok(done) => match get(done, "nested") {
+            Some(nodes) => Ok(nodes.clone()),
+            None => Err("its program sent no nodes".into()),
+        },
+        Err(e) => Err(match e.current_context() {
+            PyError::Reported(_) => "its program failed (see above)".into(),
+            _ => e.to_string(),
+        }),
+    };
+    let mut served = ran.served;
+    served.entry(program.to_owned()).or_insert(ran.program_fp);
+    Nested {
+        nodes,
+        served,
+        read: ran.read,
+        locks: ran.locks,
+        store: None,
+    }
+}
+
+/// The project root of a (canonical) program.
+fn root_of(program: &Path) -> PathBuf {
+    program.parent().expect("a file has a parent").to_owned()
+}
+
+/// A program that ran.
+struct Ran {
+    program: PathBuf,
+    program_fp: Option<xin_store::Digest>,
+    /// Its `done` message.
+    done: Result<Value>,
+    served: MadeFrom,
+    read: MadeFrom,
+    locks: BTreeSet<PathBuf>,
+}
+
+impl Ran {
+    /// All it read.
+    fn loaded(&self) -> MadeFrom {
+        let mut loaded = self.served.clone();
+        loaded
+            .entry(self.program.clone())
+            .or_insert(self.program_fp);
+        for (f, fp) in &self.read {
+            loaded.entry(f.clone()).or_insert(*fp);
+        }
+        loaded
+    }
+}
+
+/// Run the program at `program` (canonical), serving what it asks for. `nested`: for another
+/// project (D-194), and what its folder is called there.
+fn run(
+    program: &Path,
+    xin: &Path,
+    host: &mut dyn Host,
+    ifd: &dyn Ifd,
+    stubs: bool,
+    nested: Option<&str>,
+) -> Result<Ran> {
+    // Before the child can read it (D-109).
+    let program_fp = fingerprint(program);
+    let root = root_of(program);
+    let exe = fs::canonicalize(xin).pass()?;
     let s = |p: &Path| p.as_os_str().to_owned();
     // D-75: the interpreter and nothing else. Code comes over the pipe, as data does; the
     // project's path is an empty directory, the working directory.
@@ -193,7 +319,10 @@ pub fn evaluate(
         .args([OsString::from("--chdir"), s(&root)])
         .arg(&exe)
         .arg(CHILD_COMMAND)
-        .args([&root, &program]);
+        .args([root.as_path(), program]);
+    if let Some(shown) = nested {
+        cmd.args(["--nested", shown]);
+    }
     if stubs {
         cmd.arg("--stubs");
     }
@@ -215,6 +344,9 @@ pub fn evaluate(
         read: MadeFrom::new(),
         reported: false,
         reads: Reads::default(),
+        shown: nested.unwrap_or_default().into(),
+        locks: BTreeSet::new(),
+        nested: BTreeMap::new(),
     };
     let halt = AtomicBool::new(false);
     // D-139: the child's messages and the IFD build's news come as events, one thread each.
@@ -252,33 +384,26 @@ pub fn evaluate(
     parent.host.child(ch.id(), false);
     let status = ch.wait().pass()?;
     let _ = fs::remove_file(root.join(IFD_GRAPH));
-    let mut loaded = parent.served.clone();
-    loaded.entry(program.clone()).or_insert(program_fp);
-    for (f, fp) in &parent.read {
-        loaded.entry(f.clone()).or_insert(*fp);
-    }
-    parent.host.loaded(&loaded);
-    let done = served?;
-    if !status.success() {
-        let program = program.display().to_string();
-        return Err(if parent.reported {
-            Report::new(PyError::Reported(program))
-        } else {
-            Report::new(PyError::Failed(program))
-        });
-    }
-    let Some(done) = done else {
-        return Err(Report::new(PyError::Protocol(
-            "ended without a graph".into(),
-        )));
-    };
-    let editors = editor::declared(&done)?;
-    let (mut ev, graph) = finish(&root, &program, program_fp, parent.served, done)?;
-    for (f, fp) in parent.read {
-        ev.made_from.entry(f).or_insert(fp);
-    }
-    editor::update(&root, &graph, &editors, parent.host)?;
-    Ok(ev)
+    let reported = parent.reported;
+    let done = served.and_then(|done| {
+        if !status.success() {
+            let program = program.display().to_string();
+            return Err(Report::new(if reported {
+                PyError::Reported(program)
+            } else {
+                PyError::Failed(program)
+            }));
+        }
+        done.ok_or_else(|| Report::new(PyError::Protocol("ended without a graph".into())))
+    });
+    Ok(Ran {
+        program: program.to_owned(),
+        program_fp,
+        done,
+        served: parent.served,
+        read: parent.read,
+        locks: parent.locks,
+    })
 }
 
 /// SIGPIPE blocked on this thread while it lives: a write to a closed pipe is `EPIPE`. One that
@@ -318,16 +443,21 @@ impl Drop for NoSigpipe {
 
 /// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.
 /// `served`: the project files the program was given (D-75), what the graph was made from.
+/// `locks`: those of nested projects (D-194), which the snapshot keeps with the sources.
 /// Returns the graph too, as written.
 fn finish(
     root: &Path,
     program: &Path,
     program_fp: Option<xin_store::Digest>,
     served: MadeFrom,
+    locks: &BTreeSet<PathBuf>,
     done: Value,
 ) -> Result<(Evaluation, Value)> {
     let mut sources: Vec<Value> = served
         .keys()
+        .chain(locks)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .map(|p| Value::str(p.strip_prefix(root).unwrap_or(p).to_string_lossy()))
         .collect();
     sources.dedup();
@@ -447,6 +577,12 @@ struct Parent<'a> {
     /// An error message was shown.
     reported: bool,
     reads: Reads,
+    /// Our folder in the project that nests ours, if one does (D-194).
+    shown: PathBuf,
+    /// The locks of nested projects.
+    locks: BTreeSet<PathBuf>,
+    /// The nested projects that ran, by program: a folder nested twice runs once.
+    nested: BTreeMap<PathBuf, Value>,
 }
 
 impl Parent<'_> {
@@ -525,6 +661,10 @@ impl Parent<'_> {
             }
             "source" => {
                 let reply = self.source(str_field(&msg, "path")?);
+                send(to, &reply).pass()?;
+            }
+            "nest" => {
+                let reply = self.nest(str_field(&msg, "id")?, str_field(&msg, "folder")?);
                 send(to, &reply).pass()?;
             }
             "exists" => {
@@ -800,6 +940,61 @@ impl Parent<'_> {
             }
             Err(why) => err(why),
         }
+    }
+
+    /// Run the program of the project in `folder` for ours, which nests it below `id` (D-194).
+    fn nest(&mut self, id: &str, folder: &str) -> Value {
+        let at = lexical(&self.root.join(folder));
+        let program = at.join(PROGRAM);
+        let canonical = match fs::canonicalize(&program) {
+            Ok(p) => p,
+            Err(_) => {
+                self.read.entry(program).or_insert(None); // `xin watch` waits for it
+                return err(if at.is_dir() {
+                    format!("{} has no {PROGRAM}: it is no project", at.display())
+                } else {
+                    format!("{} is no folder", at.display())
+                });
+            }
+        };
+        if let Some(known) = self.nested.get(&canonical) {
+            return known.clone();
+        }
+        let root = root_of(&canonical);
+        let shown = lexical(&self.shown.join(folder));
+        let n = self.host.nest(id, &canonical, &shown.to_string_lossy());
+        // Under the path our program gave, which a snapshot can keep: it may be a link.
+        let here = |p: &Path| {
+            p.strip_prefix(&root)
+                .map_or(p.to_owned(), |rel| at.join(rel))
+        };
+        for (f, fp) in &n.served {
+            self.served.entry(here(f)).or_insert(*fp);
+        }
+        for (f, fp) in &n.read {
+            self.read.entry(here(f)).or_insert(*fp);
+        }
+        self.locks.extend(n.locks.iter().map(|p| here(p)));
+        self.locks.insert(at.join("xin.lock"));
+        let nodes = match n.nodes {
+            Ok(nodes) => nodes,
+            Err(why) => return err(why),
+        };
+        let store = n.store.map_or(Value::Null, |p| {
+            Value::str(
+                here(&p)
+                    .strip_prefix(self.root)
+                    .unwrap_or(&here(&p))
+                    .to_string_lossy(),
+            )
+        });
+        let reply = Value::object([
+            ("nested", nodes),
+            ("root", Value::str(root.to_string_lossy())),
+            ("store", store),
+        ]);
+        self.nested.insert(canonical, reply.clone());
+        reply
     }
 
     /// An ingest's or reference's path, as it is declared (D-137): `{"file": …}` if it is there
@@ -1408,8 +1603,15 @@ fn format_err(py: Python<'_>, e: &PyErr) -> String {
 static PROTO: Mutex<Option<(File, File)>> = Mutex::new(None);
 
 /// The child: run the program at `program` in the project `project`, talking to the parent
-/// over stdin and stdout. `stubs`: also render the stubs.
-pub fn child(project: &Path, program: &Path, stubs: bool, profile: bool) -> ! {
+/// over stdin and stdout. `stubs`: also render the stubs. `nested`: for a program that nests
+/// this project (D-194), which has its folder under that name.
+pub fn child(
+    project: &Path,
+    program: &Path,
+    stubs: bool,
+    profile: bool,
+    nested: Option<&str>,
+) -> ! {
     // SAFETY: plain fd juggling before any other thread exists.
     unsafe {
         let pin = libc::dup(0);
@@ -1426,8 +1628,8 @@ pub fn child(project: &Path, program: &Path, stubs: bool, profile: bool) -> ! {
         install_library(py)?;
         let run = py.import("xin._run")?;
         let (project, program) = (project.to_string_lossy(), program.to_string_lossy());
-        run.call_method1("main", (project.as_ref(), program.as_ref(), stubs, profile))?
-            .extract()
+        let args = (project.as_ref(), program.as_ref(), stubs, profile, nested);
+        run.call_method1("main", args)?.extract()
     });
     let code = code.unwrap_or_else(|e| {
         // A bug of xin's, not the program's output (D-77): to the real stderr.

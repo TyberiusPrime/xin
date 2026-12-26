@@ -93,6 +93,51 @@ pub struct Graph {
     /// What changed nodes after they were declared (D-189): node → field → the lines
     /// (`"<file>:<line>"`) that gave the value it has. For people: not part of any recipe.
     pub changes: Changes,
+    /// The nodes of nested projects (`xin.nest`, D-194) that are as in their own project: their
+    /// pins are in that project's lock. Not part of any recipe.
+    pub nested: BTreeMap<String, Nested>,
+    /// Nodes in the graph only because a nested project's program read them (D-194): no results
+    /// of ours, so not in the implicit `default` export.
+    pub nested_reads: BTreeSet<String>,
+}
+
+/// Whose a node is, for its pins (D-194).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nested {
+    /// The nested project's folder, relative to our root or absolute. The node's own path or
+    /// flake, if it is in that project, is written as this folder, `/`, and what the project
+    /// itself has there.
+    pub project: String,
+    /// Its id in that project.
+    pub job: String,
+}
+
+impl Nested {
+    /// A path of the node as its project has it.
+    pub fn own_path<'p>(&self, path: &'p str) -> &'p str {
+        path.strip_prefix(&self.project)
+            .and_then(|p| p.strip_prefix('/'))
+            .unwrap_or(path)
+    }
+
+    /// A flake reference of the node as its project has it. A local one starts with `.` or `/`,
+    /// or with a scheme before that.
+    pub fn own_flake(&self, flake: &str) -> String {
+        let (scheme, at) = ["path:", "git+file:", "file:"]
+            .iter()
+            .find_map(|s| Some((*s, flake.strip_prefix(s)?)))
+            .unwrap_or(("", flake));
+        let at = if self.project.starts_with('/') {
+            Some(at)
+        } else {
+            at.strip_prefix("./")
+        };
+        match at.map(|p| (p, self.own_path(p))) {
+            Some((p, own)) if own.len() < p.len() => format!("{scheme}{own}"),
+            _ => flake.to_owned(),
+        }
+    }
 }
 
 /// See [`Graph::changes`].
@@ -588,6 +633,7 @@ impl Graph {
                     .iter()
                     .filter(|(id, n)| {
                         !used.contains(id.as_str())
+                            && !self.nested_reads.contains(*id)
                             && !matches!(n, Node::Ingest { .. } | Node::Reference { .. })
                     })
                     .map(|(id, _)| all_outputs(id))
@@ -851,6 +897,10 @@ struct RawGraph {
     locations: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     changes: Changes,
+    #[serde(default)]
+    nested: BTreeMap<String, Nested>,
+    #[serde(default)]
+    nested_reads: BTreeSet<String>,
     retention: Option<RawRetention>,
     fetch: Option<RawFetch>,
 }
@@ -1359,6 +1409,18 @@ pub fn parse(text: &str) -> Result<Graph> {
     if let Some(id) = raw.changes.keys().find(|id| !nodes.contains_key(*id)) {
         return invalid(format!("changes.{id}"), "no node has this id");
     }
+    for (id, n) in &raw.nested {
+        let at = format!("nested.{id}");
+        if !nodes.contains_key(id) {
+            return invalid(at, "no node has this id");
+        }
+        if n.project.is_empty() || n.project.contains('\0') || !valid_job_id(&n.job) {
+            return invalid(at, "expected a project's folder and a job id in it");
+        }
+    }
+    if let Some(id) = raw.nested_reads.iter().find(|id| !nodes.contains_key(*id)) {
+        return invalid(format!("nested_reads.{id}"), "no node has this id");
+    }
     let g = Graph {
         stores,
         remotes,
@@ -1369,6 +1431,8 @@ pub fn parse(text: &str) -> Result<Graph> {
         fetch_hosts,
         locations,
         changes: raw.changes,
+        nested: raw.nested,
+        nested_reads: raw.nested_reads,
     };
     check_refs(&g)?;
     topo_order(&g, None)?;
@@ -3572,6 +3636,42 @@ mod tests {
         assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
         assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86400)));
         assert_eq!(parse_duration("3"), None);
+    }
+
+    #[test]
+    fn nested_nodes_know_what_their_project_calls_them() {
+        let n = |project: &str| Nested {
+            project: project.into(),
+            job: "a".into(),
+        };
+        let b = n("runs/b");
+        assert_eq!(b.own_path("runs/b/data/x"), "data/x");
+        assert_eq!(b.own_path("runs/b/../x"), "../x");
+        assert_eq!(b.own_path("runs/bb/x"), "runs/bb/x");
+        assert_eq!(b.own_path("/abs/x"), "/abs/x");
+        assert_eq!(b.own_flake("./runs/b/./flakes/x"), "./flakes/x");
+        assert_eq!(b.own_flake("path:./runs/b/."), "path:.");
+        assert_eq!(b.own_flake("github:NixOS/nixpkgs"), "github:NixOS/nixpkgs");
+        assert_eq!(n("/data/b").own_flake("/data/b/./f"), "./f");
+        assert_eq!(n("/data/b").own_flake("path:/other/f"), "path:/other/f");
+        let g = |nested: &str| {
+            parse(&format!(
+                r#"{{"xin":1,"nodes":{{"b/a":{{"kind":"fetch","drv":{{"url":"https://x.org/a"}}}}}},"nested":{{{nested}}}}}"#
+            ))
+            .map(|g| g.nested)
+            .map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            g(r#""b/a":{"project":"runs/b","job":"a"}"#).unwrap()["b/a"],
+            b
+        );
+        for bad in [
+            r#""a":{"project":"runs/b","job":"a"}"#,
+            r#""b/a":{"project":"","job":"a"}"#,
+            r#""b/a":{"project":"runs/b","job":"/a"}"#,
+        ] {
+            assert!(g(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

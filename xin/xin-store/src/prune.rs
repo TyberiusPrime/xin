@@ -133,6 +133,8 @@ struct Plan<'a> {
     record: BTreeMap<String, Value>,
     lock_before: Option<Vec<u8>>,
     lock_after: Option<Vec<u8>>,
+    /// The locks of nested projects (D-194), whole.
+    nested_locks: Vec<Vec<u8>>,
     /// The snapshot's result, its jobs cut down.
     result: Value,
     pruned: Pruned,
@@ -454,6 +456,21 @@ impl<'a> Plan<'a> {
         if let Some((_, n, before)) = lock_after.as_ref().or(lock_before.as_ref()) {
             (pruned.pins, pruned.pins_before) = (*n, *before);
         }
+        // Those of nested projects (D-194) stay whole.
+        let mut nested_locks = Vec::new();
+        for oh in result
+            .get("nested_locks")
+            .and_then(obj)
+            .into_iter()
+            .flat_map(|m| m.values())
+        {
+            if let Value::Str(oh) = oh
+                && let Ok(oh) = Oh::parse(oh)
+            {
+                let si = sources.find(&oh).ok_or(StoreError::MissingRef(oh))?;
+                nested_locks.push(fs::read(srcs[si].mount_source(&oh)?).pass()?);
+            }
+        }
         result.remove("view");
         result.insert("jobs".into(), Value::Object(kept));
         result.insert(
@@ -487,6 +504,7 @@ impl<'a> Plan<'a> {
             record,
             lock_before: lock_before.map(|l| l.0),
             lock_after: lock_after.map(|l| l.0),
+            nested_locks,
             result: Value::Object(result),
             pruned,
             records,
@@ -614,6 +632,9 @@ impl<'a> Plan<'a> {
         let mut result = self.result;
         if let (Some(a), Value::Object(r)) = (&self.lock_after, &mut result) {
             r.insert("config_after".into(), Value::id(to.put_bytes_object(a)?));
+        }
+        for text in &self.nested_locks {
+            to.put_bytes_object(text)?;
         }
         to.put_snapshot_result(&snap, &result)?;
         to.adopt_head(&HistoryEntry {

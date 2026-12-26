@@ -25,7 +25,7 @@ can take a minute; after that the result is pinned in `xin.lock`.
 | `06-py-chunks` | data IFD: `await xin.read`, two rounds; awk in raw t-strings |
 | `07-py-under` | a library under two prefixes, changed by id and by glob; a named export |
 | `08-py-builders` | scripts in Python and Perl, inline and as files |
-| `09-py-catalog` | a tool catalog with absolute ids; only what the default export needs is built |
+| `09-py-catalog` | a tool catalog: functions that give each tool; only what the default export needs is built |
 
 A new project starts with `xin init`: an example `xinfile.py` (a download, Nix tools, data
 IFD, a Python job), editor settings in `pyproject.toml`, and `.gitignore` entries.

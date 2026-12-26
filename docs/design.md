@@ -3216,7 +3216,7 @@ functions and builder classes, plus a handful of calls that each settle one part
 | Change something inside it | `under(cpus=8, replace={…})` for one use (D-192); `tree["qc/*"].set(cpus=8)` until the graph is written (D-59 rules 4, 5); `replace`, `clone` (D-189) |
 | Share a tool or download between uses | Nothing to do: the same recipe is the same thing (D-190) |
 | Decide which of its results are the project's | `under(export=)`, `xin.exports[…]`, `xin.unexport` (D-98) |
-| Bring in a whole project and its results | `xin.nest` (D-194, not built) |
+| Bring in a whole project and its results | `xin.nest` (D-194) |
 | Two versions of one library | `xin.use(…, name="lib_old")` |
 
 **Why flakes are the cautionary example** (the Non-goals' note): each point is a row above.
@@ -5700,7 +5700,7 @@ the id.
 - One job may have several names, also in one export. `unexport` goes by job, and takes out all of them; an
   export taken in keeps its names. `xin job show` says `exports  default as counts`.
 
-**D-194. `xin.nest`: another project's results, in this one** (decided, not built; refines D-99).
+**D-194. `xin.nest`: another project's results, in this one** (refines D-99).
 `xin.use` loads functions written for others. `nest` takes a whole project that knows nothing of us, above
 all to bring several finished runs (often clones of a snapshot, D-68) together in one:
 
@@ -5731,10 +5731,25 @@ sh.build("all", script=t"merge {[r['counts'] for r in runs]} > all.txt")
 - A snapshot records the nested program's sources and lock with ours; `xin watch` watches them.
 - One folder may be nested twice; one that nests itself is an error.
 
+How it is made:
+- **Its program runs in a child of its own,** as for its own build, so nothing of ours can leak in. The child
+  sends its resolved nodes (after its own `set`, `follow`, …), and we declare them below the name as `clone`
+  does. They can be patched since each keeps what a `set` starts from (the script's parts, the builder).
+- **Results are named by their place in its results:** `r["counts"]`, and `r["fig/pdf"]` where a job exports
+  several outputs. `r["fig"]` is then an error that names them.
+- **A nested node that nothing of ours uses isn't in the graph,** or a finished run would fill it with jobs
+  nobody asked for. What its program read is: the snapshot must keep it, or each GC would have it built again.
+  It is no result of ours, so not in an implicit `default` (`nested_reads` in the graph).
+- **Whose lock:** the graph's `nested` says for each node with a pin which project it is from and its id there. It
+  is listed only while its recipe, dependencies included, is the one that project has. In that lock, the key is what
+  the project itself writes: its path or flake without our folder.
+- A snapshot's result has the nested locks after the build (`nested_locks`); `xin snapshot clone` and
+  `xin check` use them. `xin lock show`, `update` and `adopt` find a nested job's lock.
+- `xin store nix archive` covers our own lock only.
+
 **Open** (D-190 to D-194):
 - What our snapshots keep of a nested project. Now each keeps its whole build closure (D-148), all of the
   nested intermediates included. A cutoff at the nested exports, to be chosen per `nest`, would be a new kind
   of keeping, which D-148 did away with. With a shared store, the nested project's own history keeps them.
 - Export names and job ids share a namespace on the command line (`xin build qc`; a job and an export `qc` are
   an error, D-61).
-- **Order of work:** D-190, D-191, D-192, D-193, D-194.

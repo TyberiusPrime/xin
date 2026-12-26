@@ -171,6 +171,16 @@ pub(crate) struct Rounds<'a> {
     /// Held (shared) while the program's builds evaluate: they may be using an ephemeral
     /// job's outputs, which the build's versions then leave alone (D-151).
     busy: RwLock<()>,
+    /// For the program of a project nested in ours (D-194).
+    nested: Option<NestedIn>,
+}
+
+/// The builds of a nested project's program (D-194) are ours: in our store.
+struct NestedIn {
+    /// Our project root, which is registered in the stores used.
+    outer: PathBuf,
+    /// The nested project's own store, looked into first of the attached ones.
+    store: Option<PathBuf>,
 }
 
 impl<'a> Rounds<'a> {
@@ -188,6 +198,38 @@ impl<'a> Rounds<'a> {
             built: Mutex::default(),
             built_for: Mutex::default(),
             busy: RwLock::default(),
+            nested: None,
+        }
+    }
+
+    pub(crate) fn store(&self) -> &'a Store {
+        self.store
+    }
+
+    /// For the program of the project in `root`, nested in ours (D-194), with a store of its own
+    /// or not.
+    pub(crate) fn nested(&self, root: PathBuf, store: Option<PathBuf>) -> Rounds<'a> {
+        let outer = self
+            .nested
+            .as_ref()
+            .map_or(&self.root, |n| &n.outer)
+            .clone();
+        Rounds {
+            nested: Some(NestedIn { outer, store }),
+            ..Rounds::new(self.sup, self.store, root, self.budget.clone())
+        }
+    }
+
+    /// What was built for the program of the project nested below `id` was built for ours.
+    pub(crate) fn take_builds_of(&self, id: &str, nested: &Rounds) {
+        let theirs = std::mem::take(&mut *guard(&nested.built));
+        let mut ours = guard(&self.built);
+        for (job, st) in theirs.nodes {
+            ours.nodes.entry(format!("{id}/{job}")).or_insert(st);
+        }
+        for (job, keys) in theirs.lock_used {
+            let used = ours.lock_used.entry(format!("{id}/{job}")).or_default();
+            used.extend(keys);
         }
     }
 
@@ -343,7 +385,7 @@ impl<'a> Rounds<'a> {
     /// last version failed. What settles is kept for the snapshot (D-145).
     fn evaluate(
         &self,
-        g: Graph,
+        mut g: Graph,
         export: &str,
         stop: &AtomicBool,
         watch: Option<&mut dyn xin_graph::eval::Watch>,
@@ -363,6 +405,18 @@ impl<'a> Rounds<'a> {
         };
         let targets = [export.to_owned()];
         let (store, root) = (self.store, self.root.as_path());
+        if let Some(path) = self.nested.as_ref().and_then(|n| n.store.clone()) {
+            g.stores.insert(
+                0,
+                xin_graph::format::StoreDecl {
+                    name: format!("its-own-{}", g.stores.len()),
+                    path,
+                    id: None,
+                    aliases: vec![],
+                },
+            );
+        }
+        let home = self.nested.as_ref().map_or(root, |n| &n.outer);
         let attached = g.open_stores(root, store).map_err(|e| e.to_string())?;
         let open = g.open_remotes(&xin_remote::default_marks_dir());
         let remotes = xin_graph::world::tiers(&open);
@@ -408,6 +462,7 @@ impl<'a> Rounds<'a> {
             before: RefCell::new(snapshot::Before::new(store)),
             rounds: None,
             for_program: true,
+            home,
         };
         let r = xin_graph::eval::evaluate_versions(
             &ecx,
@@ -435,7 +490,7 @@ impl<'a> Rounds<'a> {
                 report.done(version, eval)
             },
         );
-        refresh_roots(store, &attached, root, &report.current.borrow());
+        refresh_roots(store, &attached, home, &report.current.borrow());
         r.map_err(|e| e.to_string())?;
         Ok(report.failed_nodes.get())
     }
@@ -722,6 +777,7 @@ fn run(
         before: RefCell::new(snapshot::Before::new(&store)),
         rounds: Some(&rounds),
         for_program: false,
+        home: &root,
     };
     let result = xin_graph::eval::evaluate_versions(
         &ecx,
@@ -791,6 +847,9 @@ struct Progress<'a> {
     /// A build for the program's reads or editors: its runs may end up in no snapshot, so its
     /// `built` lines name the ih (D-153).
     for_program: bool,
+    /// The project root the stores know us by: `root`, but for a nested project's (D-194), which
+    /// gets no view either.
+    home: &'a Path,
 }
 
 impl Progress<'_> {
@@ -858,6 +917,9 @@ impl Progress<'_> {
         });
         let mut live = self.live.borrow_mut();
         *live = None;
+        if self.home != self.root {
+            return;
+        }
         let t = match version.graph.target(self.targets) {
             Ok(t) => t,
             Err(e) => {
@@ -903,7 +965,7 @@ impl Progress<'_> {
             }
             return Ok(());
         }
-        refresh_roots(store, self.attached, self.root, &version.graph);
+        refresh_roots(store, self.attached, self.home, &version.graph);
         let view = match self.live.borrow_mut().take() {
             Some(l) => Some(
                 l.finish(store, &eval)

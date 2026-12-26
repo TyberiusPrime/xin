@@ -384,3 +384,56 @@ fn ephemeral_outputs_go_after_each_version() {
         "data\ndata\n"
     );
 }
+
+/// D-194: what a nested project's program and lock say is watched as ours is.
+#[test]
+fn a_nested_project_is_watched() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let up = dir.join("upstream.txt");
+    fs::write(&up, "first\n").unwrap();
+    fs::write(sub.join("data.txt"), "a\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\n\nxin.nest('s', 'sub', export=True)\n",
+    )
+    .unwrap();
+    let program = |more: &str| {
+        let url = up.display();
+        let text = format!(
+            "import xin\n\nxin.ingest('data.txt', export=True)\nxin.fetch('dl', url='file://{url}', export=True)\n{more}"
+        );
+        fs::write(sub.join("xinfile.py"), text).unwrap();
+    };
+    program("");
+    let at = |f: &str| dir.join("results/s").join(f);
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    let woke = w.quiet(1500);
+    assert!(!woke.iter().any(|l| l.contains("new version")), "{woke:?}");
+    w.until_result(&at("dl/upstream.txt"), "first\n", 10);
+
+    fs::write(sub.join("data.txt"), "b\n").unwrap();
+    w.until_result(&at("data.txt/data.txt"), "b\n", 30);
+    program("xin.literal('note', 'n', export=True)\n");
+    w.until_result(&at("note/note"), "n", 30);
+    w.quiet(500);
+
+    fs::write(&up, "second\n").unwrap();
+    let o = xin(dir, &["lock", "update", "s/dl"]);
+    assert!(o.status.success(), "{}", common::text(&o));
+    let line = w.until("changed for", 10);
+    assert!(line.contains("s/dl"), "{line}");
+    w.until_result(&at("dl/upstream.txt"), "second\n", 30);
+    let lock = fs::read_to_string(sub.join("xin.lock")).unwrap();
+    let ours = fs::read_to_string(dir.join("xin.lock")).unwrap();
+    assert!(
+        lock.contains("\"dl\"") && !ours.contains("dl"),
+        "{lock}{ours}"
+    );
+}

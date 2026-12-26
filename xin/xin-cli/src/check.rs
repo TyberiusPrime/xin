@@ -379,6 +379,8 @@ struct Scope {
     time_ms: Option<i64>,
     graph: Graph,
     lock: Option<Oh>,
+    /// Those of nested projects (D-194), by folder.
+    nested_locks: BTreeMap<String, Oh>,
     entries: BTreeMap<String, BTreeMap<String, Value>>,
     /// The jobs of the kinds asked for, sorted.
     ids: Vec<String>,
@@ -555,6 +557,7 @@ fn scope(
         time_ms,
         graph,
         lock,
+        nested_locks: crate::snapshot::nested_locks(&m),
         entries,
         ids,
         above,
@@ -648,6 +651,23 @@ impl Outcome {
             Outcome::Skipped(_) => "skipped",
         }
     }
+}
+
+/// The locks of the nested projects (D-194) of the snapshot's graph, copies next to `ours`: as
+/// that build left them.
+fn nested_locks(store: &Store, sc: &Scope, ours: &Path) -> Res<BTreeMap<String, TempLock>> {
+    let mut out = BTreeMap::new();
+    for n in sc.graph.nested.values() {
+        if out.contains_key(&n.project) {
+            continue;
+        }
+        let lock = TempLock(ours.with_extension(format!("{}.lock", out.len())));
+        if let Some(oh) = sc.nested_locks.get(&n.project) {
+            fs::write(&lock.0, fs::read(store.object_path(oh)).pass()?).pass()?;
+        }
+        out.insert(n.project.clone(), lock);
+    }
+    Ok(out)
 }
 
 /// Deleted when dropped: the lock the check evaluates with (a copy of the snapshot's).
@@ -953,6 +973,7 @@ fn run(
         if let Some(oh) = &sc.lock {
             fs::write(&lock.0, fs::read(store.object_path(oh)).pass()?).pass()?;
         }
+        let nested_locks = nested_locks(store, &sc, &lock.0)?;
         let host_line = crate::build::host_line;
         let deadline = a.budget.map(|d| Instant::now() + d);
         let rounds = order.iter().map(|&i| todo[i].need).max().unwrap_or(0);
@@ -1003,6 +1024,10 @@ fn run(
                 session: session.clone(),
                 cold: a.cold,
                 deadline,
+                nested_locks: nested_locks
+                    .iter()
+                    .map(|(p, l)| (p.clone(), l.0.clone()))
+                    .collect(),
             };
             let cx = xin_graph::Context {
                 store,

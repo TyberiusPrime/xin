@@ -104,6 +104,12 @@ type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
 
 One of a job's `inputs=`: a reference, or a list or dict of them.
 
+## `xin.types.Nested` {#Nested}
+
+A nested project, from [`xin.nest`](graph.md#nest): the results of its `default` export, by name.
+
+- `exports: Mapping[str, Results]`: The results of each of its exports: `r.exports["qc"]["counts"]`.
+
 ## `xin.types.NixValue` {#NixValue}
 
 ```python
@@ -139,6 +145,27 @@ Its signed results count as built and are downloaded where needed. Not a place f
 - `url: str`
 - `keys: tuple[str, ...]`: The public keys (`<name>:<base64>`, as `xin key public` prints them) the project trusts.
 - `ssh: str | None`: Where `xin push` copies to: `[user@]host:/absolute/path/of/the/store`.
+
+## `xin.types.Results` {#Results}
+
+The results of an export of a nested project, by their place in its `results/`.
+
+### `Results[…]` {#Results.__getitem__}
+
+```python
+def Results.__getitem__(name: str) -> Node | Output
+```
+
+The result at `name`: `r["counts"]`, or `r["plot/pdf"]` for one of a job's several
+outputs.
+
+### `Results.get` {#Results.get}
+
+```python
+def Results.get(name: str, default: Any = None) -> Any
+```
+
+The result at `name`, or `default` if there is none.
 
 ## `xin.types.Secret` {#Secret}
 

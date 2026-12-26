@@ -82,12 +82,12 @@ CRAN and Bioconductor, as they were on a date, use
 ## Unfree packages, nixpkgs config, overlays
 
 ```python
-unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
-tool = unfree.pkg("some-unfree-tool")          # /unfree/some-unfree-tool
+unfree = nixpkgs.with_(under="unfree", allow_unfree=True)
+tool = unfree.pkg("some-unfree-tool")          # unfree/some-unfree-tool
 
-cuda = nixpkgs.with_(under="/cuda", config={"cudaSupport": True})
+cuda = nixpkgs.with_(under="cuda", config={"cudaSupport": True})
 patched = nixpkgs.with_(
-    under="/patched",
+    under="patched",
     overlays=[t"final: prev: {{ mytool = prev.mytool.overrideAttrs {{ src = inputs.src; }}; }}"],
     inputs={"src": xin.fetch("src/mytool", git="https://example.org/mytool.git", rev="v2.1")},
 )

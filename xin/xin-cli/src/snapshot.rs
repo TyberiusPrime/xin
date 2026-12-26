@@ -684,6 +684,19 @@ fn jj_op(m: &BTreeMap<String, Value>) -> Option<String> {
     Some(s(j, "op").chars().take(12).collect())
 }
 
+/// The locks of nested projects (D-194) after a snapshot's build, by folder.
+pub(crate) fn nested_locks(m: &BTreeMap<String, Value>) -> BTreeMap<String, Oh> {
+    m.get("nested_locks")
+        .and_then(obj)
+        .into_iter()
+        .flatten()
+        .filter_map(|(project, oh)| match oh {
+            Value::Str(oh) => Some((project.clone(), Oh::parse(oh).ok()?)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The sources recorded in a snapshot (D-66): path → oh, `None` if the file was gone.
 fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Oh>> {
     m.get("sources")
@@ -730,9 +743,19 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     let graph = object("graph")?.context("the snapshot has no graph")?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let (mut gone, mut skipped) = (Vec::new(), Vec::new());
-    for (path, oh) in sources(m) {
+    let mut all = sources(m);
+    // A nested project's lock (D-194) is a source as it was before the build; after it, it has
+    // the pins that build made.
+    all.extend(
+        nested_locks(m)
+            .into_iter()
+            .map(|(p, oh)| (format!("{p}/xin.lock"), Some(oh))),
+    );
+    for (path, oh) in all {
         match oh {
             _ if !inside(&path) || path == "xin.json" || path == "xin.lock" => skipped.push(path),
+            // A nested project (D-194) that pins nothing.
+            None if path.ends_with("/xin.lock") => {}
             None => gone.push(path),
             Some(oh) => files.push((path, fs::read(store.object_path(&oh)).pass()?)),
         }
@@ -1757,6 +1780,13 @@ pub fn diff(store: &Store, (a, a_given): (&Snap, &str), (b, b_given): (&Snap, &s
     }
     if s(&ma, "config_after") != s(&mb, "config_after") {
         println!("~ the lock file changed");
+    }
+    let (na, nb) = (nested_locks(&ma), nested_locks(&mb));
+    for (project, _) in nb
+        .iter()
+        .filter(|(p, oh)| na.get(*p).is_some_and(|a| a != *oh))
+    {
+        println!("~ {project}/xin.lock changed");
     }
     // A job gone from `a` and one new in `b` with the same IH, the only such pair for that IH:
     // renamed (its result is found by IH, so it ran nothing).

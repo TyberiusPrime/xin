@@ -83,6 +83,7 @@ from ._core import (
     where,
 )
 from ._io import read_csv, read_dir, read_json, read_lines, read_text, read_toml, read_tsv
+from ._nest import nest
 from ._nix import Flake
 from ._write import build_text, pick_file, symlink_join
 
@@ -101,6 +102,7 @@ __all__ = [
     "here",
     "ingest",
     "literal",
+    "nest",
     "netbuild",
     "nix",
     "node",

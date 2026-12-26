@@ -84,6 +84,7 @@ Prefixes, exports, changing many nodes at once, code in other files.
 | [`xin.unexport`](graph.md#unexport) | Take out of the export `name` what was added to it, here or by a library. |
 | [`xin.exports`](graph.md#exports) | All exports, by name, to take one into another: `xin.exports["qc"]`. |
 | [`xin.use`](graph.md#use) | Make Python code importable, then `import` it as usual. |
+| [`xin.nest`](graph.md#nest) | Another xin project, with its jobs and results, as part of this one. |
 | [`xin.node`](graph.md#node) | The node with the job id `path`, which may be declared later. |
 
 ## [Nodes and outputs](nodes.md)
@@ -125,10 +126,12 @@ What the declaring functions return.
 | [`xin.types.Exports`](types.md#Exports) | All exports, by name, to take one into another: `xin.exports["qc"]`. |
 | [`xin.types.Here`](types.md#Here) | A path next to the code that wrote it, from [`xin.here`](data.md#here). |
 | [`xin.types.InputValue`](types.md#InputValue) | One of a job's `inputs=`: a reference, or a list or dict of them. |
+| [`xin.types.Nested`](types.md#Nested) | A nested project, from [`xin.nest`](graph.md#nest): the results of its `default` export, by name. |
 | [`xin.types.NixValue`](types.md#NixValue) | What a Nix expression's t-string takes as a value: data, or Nix code as a t-string. |
 | [`xin.types.Read`](types.md#Read) | A question to xin about a node's output, to await: from [`xin.read`](reads.md#read), `node.version`, …. |
 | [`xin.types.Ref`](types.md#Ref) | What stands for a job's output: a node, one of its outputs, code from [`xin.use`](graph.md#use), or a job id. |
 | [`xin.types.Remote`](types.md#Remote) | A xin server, from [`xin.project.remote`](project.md#remote). |
+| [`xin.types.Results`](types.md#Results) | The results of an export of a nested project, by their place in its `results/`. |
 | [`xin.types.Secret`](types.md#Secret) | A secret, by name, from [`xin.secret`](jobs.md#secret). |
 | [`xin.types.Selection`](types.md#Selection) | The nodes a `tree[...]` pattern matches. |
 | [`xin.types.Store`](types.md#Store) | One of the project's other stores, from [`xin.project.store`](project.md#store). |

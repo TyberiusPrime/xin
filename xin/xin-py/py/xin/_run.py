@@ -550,17 +550,18 @@ def _task(loop: Any, coro: Any, *, context: Any = None, **kwargs: Any) -> Any:
     return asyncio.Task(coro, loop=loop, context=context, **kwargs)
 
 
-def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
+def main(project: str, program: str, stubs: bool, profile: bool = False, nested: str | None = None) -> int:
     """Run the graph program `program` (`xinfile.py`, D-74) and send the graph to the parent.
     `stubs`: send the stubs too (`.xin/py/xin/__init__.pyi`). `profile`: under cProfile, and
-    send where its time went (D-131), also when it fails."""
+    send where its time went (D-131), also when it fails. `nested`: for the program of another
+    project, which has this one in that folder (D-194): send the nodes for `xin.nest` instead."""
     global PROJECT
     PROJECT = project
     import _xin
 
     from . import _core
 
-    _core.PROJECT, _core.PROGRAM = project, program
+    _core.PROJECT, _core.PROGRAM, _core.SHOWN = project, program, nested or ""
     sys.stdout, sys.stderr = _Lines("stdout"), _Lines("stderr")
     prof = None
     if profile:
@@ -602,13 +603,21 @@ def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
         for root, (job, _, stack) in _core.STATE.editors.items():
             if job not in graph["nodes"]:
                 raise _core.XinError(f"xin.project.editor: {job} (for {root!r}) is not a node of the graph\n{_core.where(stack, 'declared')}")
-        for w in _core.STATE.flake_warnings() + _core.STATE.replace_warnings() + _core.STATE.redeclared():
+        packed = None
+        if nested is not None:
+            from . import _nest
+
+            packed = _nest.pack(graph)
+        for w in () if nested is not None else _core.STATE.flake_warnings() + _core.STATE.replace_warnings() + _core.STATE.redeclared():
             _message("warning", w.removeprefix("warning: "))
     except BaseException as e:  # noqa: BLE001
         _report(e)
         _send_profile(prof, program)
         return 1
     _send_profile(prof, program)
+    if packed is not None:
+        _xin.send(json.dumps({"t": "done", "nested": packed}))
+        return 0
     modules = [{"name": n, "path": p} for n, p in sorted(_core.STATE.modules.items())]
     msg: dict[str, Any] = {
         "t": "done",

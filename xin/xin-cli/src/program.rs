@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use fs_err as fs;
 use xin_store::{Pass, Report, passed};
 
+use crate::context::Ctx;
 use crate::{build, err, error, interrupt, style, watch};
 
 /// What the graph program needs from the CLI (D-74, D-77): its editors' build, evaluated here
@@ -27,6 +28,25 @@ struct ProgramHost<'a> {
     profile: Option<PathBuf>,
     /// How long the program waited for answers to its reads, if it asked for a build.
     waited: Option<Duration>,
+    /// The programs that nest this one (D-194), outermost first, and itself: canonical.
+    chain: Vec<PathBuf>,
+}
+
+impl ProgramHost<'_> {
+    /// The own store of the nested project in `root`, unless it is ours.
+    fn own_store(&self, root: &Path) -> Option<PathBuf> {
+        let own = root.join(".xin/store");
+        if !own.join(xin_store::store::HEADER).exists() {
+            return None;
+        }
+        let ours = match (&self.builds.rounds, &self.builds.store) {
+            (Some(r), _) => r.store().root().to_owned(),
+            (None, Some(given)) => given.clone(),
+            (None, None) => self.builds.root.join(".xin/store"),
+        };
+        let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        (real(&own) != real(&ours)).then_some(own)
+    }
 }
 
 /// How the program's builds run: in this process with `rounds` (D-126), else as children.
@@ -38,6 +58,8 @@ struct Builds<'a> {
     rounds: Option<&'a build::Rounds<'a>>,
     /// The project root.
     root: PathBuf,
+    /// The project that nests this one (D-194), whose store a child `xin build` uses.
+    outer: Option<PathBuf>,
 }
 
 impl Builds<'_> {
@@ -65,6 +87,11 @@ impl Builds<'_> {
         let mut cmd = Command::new(exe);
         if let Some(s) = &self.store {
             cmd.arg("--store").arg(s);
+        } else if let Some(outer) = &self.outer {
+            let ours = Ctx::new(None)
+                .project_store(outer)
+                .map_err(|e| e.to_string())?;
+            cmd.arg("--store").arg(ours.root());
         }
         // Our status line stays ours: the child's output scrolls above it.
         cmd.args([
@@ -209,6 +236,55 @@ impl xin_py::Host for ProgramHost<'_> {
             .build_export(graph, xin_py::editor::EDITOR_EXPORT, None)
     }
 
+    fn nest(&mut self, id: &str, program: &Path, shown: &str) -> xin_py::Nested {
+        let root = program.parent().expect("a file has a parent").to_owned();
+        if let Some(i) = self.chain.iter().position(|p| p == program) {
+            let through: Vec<String> = self.chain[i..]
+                .iter()
+                .chain([&program.to_owned()])
+                .map(|p| p.display().to_string())
+                .collect();
+            return xin_py::Nested::failed(format!(
+                "a project can't be nested in itself: {}",
+                through.join(" → ")
+            ));
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => return xin_py::Nested::failed(format!("can't find xin itself: {e}")),
+        };
+        let own = self.own_store(&root);
+        // Its builds for reads: into our store, with its paths and its lock.
+        let rounds = self
+            .builds
+            .rounds
+            .map(|r| r.nested(root.clone(), own.clone()));
+        let builds = Builds {
+            store: self.builds.store.clone(),
+            stopper: self.builds.stopper.clone(),
+            rounds: rounds.as_ref(),
+            root,
+            outer: own.is_none().then(|| {
+                let b = self.builds;
+                b.outer.as_ref().unwrap_or(&b.root).clone()
+            }),
+        };
+        let mut host = ProgramHost {
+            builds: &builds,
+            loaded: xin_py::MadeFrom::new(),
+            profile: None,
+            waited: None,
+            chain: [&self.chain[..], &[program.to_owned()]].concat(),
+        };
+        let mut nested =
+            xin_py::evaluate_nested(program, &exe, &mut host, &ReadBuilds(&builds), shown);
+        if let (Some(ours), Some(its)) = (self.builds.rounds, &rounds) {
+            ours.take_builds_of(id, its);
+        }
+        nested.store = own;
+        nested
+    }
+
     fn note(&mut self, text: &str) {
         println!("{text}");
     }
@@ -289,12 +365,14 @@ pub(crate) fn run_program_loaded(
         stopper,
         rounds,
         root: root.clone(),
+        outer: None,
     };
     let mut host = ProgramHost {
         builds: &builds,
         loaded: xin_py::MadeFrom::new(),
         profile: profile.then_some(root),
         waited: None,
+        chain: fs::canonicalize(program).into_iter().collect(),
     };
     let start = Instant::now();
     let r = std::env::current_exe()
