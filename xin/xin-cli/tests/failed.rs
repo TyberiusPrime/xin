@@ -938,6 +938,133 @@ fn a_log_as_long_as_the_window() {
     }
 }
 
+/// `xin job show` of what isn't a built job: leaves say where their content came from, a
+/// failed job why and where its attempt is; and what has no script or nothing to enter.
+#[test]
+fn job_show_of_leaves_and_failures() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("bad", "r1", "echo > part; exit 3"),
+            ("after", "bad", "echo > f"),
+        ],
+    );
+    let up = dir.join("up.txt");
+    fs_err::write(&up, "x").unwrap();
+    let graph = fs_err::read_to_string(dir.join("xin.json")).unwrap();
+    let head = graph.strip_suffix("}}").unwrap();
+    let write = |url: &std::path::Path| {
+        let graph = format!(
+            r#"{head},
+"dl": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}},
+"salty": {{"kind": "build", "drv": {{"base": "base", "script": "echo > f", "salt": "2"}}}}}},
+"exports": {{"default": {{"bad": ["out"], "after": ["out"], "salty": ["out"], "dl": ["out"]}}, "other": {{"dl": ["out"]}}}}}}"#,
+            url.display()
+        );
+        fs_err::write(dir.join("xin.json"), graph).unwrap();
+    };
+    write(&up);
+    assert!(!xin(dir, &["build"]).status.success());
+    let show = |args: &[&str]| {
+        let o = xin(dir, &[&["job", "show"], args].concat());
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        out
+    };
+    let line = |out: &str, head: &str| {
+        let l = out.lines().find(|l| l.starts_with(&format!("{head:<9}")));
+        l.map(|l| l[9..].to_owned())
+    };
+
+    // An ingest: no ih, no run, not exported; its source.
+    let out = show(&["r1"]);
+    assert_eq!(
+        line(&out, "from").as_deref(),
+        Some(dir.join("r1").to_str().unwrap())
+    );
+    for head in ["ih", "recipe", "exports", "ran", "nix", "store"] {
+        assert_eq!(line(&out, head), None, "{out}");
+    }
+    let json = show(&["r1", "--json"]);
+    assert!(
+        !json.contains("\"why\"") && !json.contains("\"nix_path\""),
+        "{json}"
+    );
+    // A fetch: its URL.
+    let out = show(&["dl"]);
+    assert_eq!(
+        line(&out, "from"),
+        Some(format!("file://{}", up.display())),
+        "{out}"
+    );
+    assert_eq!(line(&out, "exports").as_deref(), Some("default, other"));
+    assert!(
+        line(&out, "ran").unwrap().ends_with("ok  (run 1 of 1)"),
+        "{out}"
+    );
+    assert!(
+        line(&out, "recipe").unwrap().contains(".xin/store/d/"),
+        "{out}"
+    );
+
+    // A salt shows, when there is one.
+    assert_eq!(line(&show(&["salty"]), "salt").as_deref(), Some("2"));
+    assert!(show(&["salty", "--json"]).contains("\"salt\": \"2\""));
+
+    // A failed job: why, no output, its attempt; and once that is deleted, that.
+    let out = show(&["bad"]);
+    assert!(
+        line(&out, "state")
+            .unwrap()
+            .starts_with("failed: exit code 3  ("),
+        "{out}"
+    );
+    assert_eq!(line(&out, "outputs").as_deref(), Some("out  -"));
+    assert_eq!(line(&out, "salt"), None);
+    let kept = line(&out, "failed").unwrap();
+    assert!(
+        kept.starts_with(".xin/store/failed/") && kept.ends_with('/'),
+        "{out}"
+    );
+    assert!(dir.join(&kept).is_dir(), "{kept}");
+    let json = show(&["bad", "--json"]);
+    assert!(
+        json.contains("\"why\": \"exit code 3\"")
+            && json.contains("\"exists\": true")
+            && !json.contains("\"salt\""),
+        "{json}"
+    );
+    let o = xin(dir, &["failed", "gc", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = show(&["bad"]);
+    assert!(
+        line(&out, "failed").unwrap().ends_with(": deleted"),
+        "{out}"
+    );
+    assert!(show(&["bad", "--json"]).contains("\"exists\": false"));
+
+    // Nothing to enter: its attempt is gone, or it never ran.
+    let o = xin(dir, &["job", "enter", "bad"]);
+    assert!(
+        !o.status.success()
+            && text(&o).contains("bad: failed without outputs and without a kept attempt"),
+        "{}",
+        text(&o)
+    );
+    let o = xin(dir, &["job", "show", "after"]);
+    assert!(
+        !o.status.success()
+            && text(&o).contains("after: no recipe in its snapshot entry (state skipped)"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// A fetch has a recipe, but no script and no sandbox to enter: `xin job show --script` and
 /// `xin job enter` say so, whether it succeeded or failed. `xin job show` shows a failed leaf,
 /// with why it failed.

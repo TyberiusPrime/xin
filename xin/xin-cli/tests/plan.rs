@@ -84,3 +84,66 @@ fn a_dry_run_says_what_comes_from_where_and_writes_nothing() {
     let o = xin(&two, &["build", "-n"]);
     assert!(text(&o).contains("ingest    r1  (new content)"));
 }
+
+/// Which graph a dry run plans with: `xin.json`, next to a program given with `--file` or here.
+/// It doesn't run the program, and says when that is newer than its graph.
+#[test]
+fn the_graph_a_dry_run_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let run = |args: &[&str]| {
+        let o = xin(dir, &[&["build", "-n"], args].concat());
+        (o.status.code(), text(&o))
+    };
+    let (code, out) = run(&[]);
+    assert!(
+        code == Some(1) && out.contains("no graph file (`xin.json`) here: `xin eval` writes it"),
+        "{out}"
+    );
+    fs::write(dir.join("xinfile.py"), "raise SystemExit('ran')\n").unwrap();
+    fs::create_dir(dir.join("sub")).unwrap();
+    for (args, json, program) in [
+        (&[][..], "xin.json", "xinfile.py"),
+        (&["-f", "sub/x.py"], "sub/xin.json", "sub/x.py"),
+    ] {
+        let (code, out) = run(args);
+        let says = format!("{json}: no graph yet; `xin eval` runs {program} and writes it");
+        assert!(code == Some(1) && out.contains(&says), "{out}");
+    }
+
+    let graph = r#"{"xin": 1, "nodes": {"dl": {"kind": "fetch", "drv": {"url": "https://example.org/x"}}}}"#;
+    fs::write(dir.join("xin.json"), graph).unwrap();
+    fs::write(dir.join("other.json"), graph.replace("dl", "other")).unwrap();
+    // The program as old as the graph, then older, then newer.
+    let at = |f: &str, secs: u64| {
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        let f = fs::File::options().write(true).open(dir.join(f)).unwrap();
+        f.into_parts().0.set_modified(t).unwrap();
+    };
+    at("xin.json", 1_000_000_000);
+    for (secs, warns) in [
+        (1_000_000_000, false),
+        (999_999_999, false),
+        (1_000_000_001, true),
+    ] {
+        at("xinfile.py", secs);
+        let (code, out) = run(&[]);
+        assert_eq!(code, Some(2), "{out}");
+        assert!(out.contains("fetch     dl"), "{out}");
+        assert_eq!(
+            out.contains("changed after xin.json was written"),
+            warns,
+            "{out}"
+        );
+        assert!(!out.contains("permission denied"), "{out}");
+    }
+    // A graph file is no program: nothing to compare it with. `-q`: only the summary.
+    let (code, out) = run(&["-f", "other.json", "-q"]);
+    assert_eq!(
+        (code, &out[..]),
+        (
+            Some(2),
+            "--- xin build would (nothing was done):\n    fetch 1 node\n"
+        )
+    );
+}

@@ -495,3 +495,288 @@ impl Report {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use xin_store::{Digest, Ih, Ingested, Referenced};
+
+    use super::*;
+
+    fn oh(s: &str) -> Oh {
+        Oh::new(Digest::of(s.as_bytes()))
+    }
+
+    /// The report on nodes `(id, status)`, whose missing outputs come from `sources`; `f…` are
+    /// fetches.
+    fn report(
+        nodes: Vec<(&str, Status)>,
+        sources: &[(&str, Source)],
+        walls: &[(&str, u64)],
+    ) -> Report {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+        let fetches: Vec<String> = nodes
+            .iter()
+            .filter(|(id, _)| id.starts_with('f'))
+            .map(|(id, _)| {
+                format!(
+                    r#""{id}": {{"kind": "fetch", "drv": {{"url": "https://example.org/{id}"}}}}"#
+                )
+            })
+            .collect();
+        let graph = xin_graph::parse(&format!(
+            r#"{{"xin": 1, "nodes": {{{}}}}}"#,
+            fetches.join(", ")
+        ))
+        .unwrap();
+        let eval = Evaluation {
+            nodes: nodes
+                .into_iter()
+                .map(|(id, st)| (id.to_owned(), st))
+                .collect(),
+            ..Evaluation::default()
+        };
+        let sources = sources.iter().map(|(s, x)| (oh(s), x.clone())).collect();
+        let walls = walls.iter().map(|(s, ms)| ((*s).to_owned(), *ms)).collect();
+        Report::new(&store, &graph, &eval, &sources, &walls)
+    }
+
+    fn known(outputs: &[&str]) -> Status {
+        Status::Known {
+            ih: Ih::new(Digest::of(b"x")),
+            outputs: outputs.iter().map(|o| ((*o).to_owned(), oh(o))).collect(),
+            from: None,
+            into: None,
+        }
+    }
+
+    fn cached(output: &str) -> Status {
+        Status::Cached {
+            ih: Ih::new(Digest::of(b"x")),
+            outputs: [("out".to_owned(), oh(output))].into(),
+            from: None,
+            into: None,
+        }
+    }
+
+    fn fetched(output: &str) -> Status {
+        Status::Fetched {
+            oh: oh(output),
+            ih: Ih::new(Digest::of(b"x")),
+            how: xin_sandbox::fetch::How::Cached,
+            pin: "p".into(),
+            from: None,
+            into: None,
+            download: None,
+        }
+    }
+
+    fn planned(what: Planned) -> Status {
+        Status::Planned { ih: None, what }
+    }
+
+    /// Two of each, so that a count is neither 0 nor 1.
+    fn twice(st: impl Fn() -> Status) -> Vec<(&'static str, Status)> {
+        vec![("a", st()), ("b", st())]
+    }
+
+    /// Each kind of status alone: its line, its line in the summary, the exit status.
+    #[test]
+    fn each_status_is_counted() {
+        let check = |nodes, line: Option<&str>, summary: &str, code: u8| {
+            let r = report(nodes, &[], &[]);
+            match line {
+                Some(l) => assert!(r.lines.len() == 2 && r.lines[1] == l, "{:?}", r.lines),
+                None => assert!(r.lines.is_empty(), "{:?}", r.lines),
+            }
+            assert_eq!(r.summary(), [summary]);
+            assert_eq!(r.exit_code(), code, "{summary}");
+        };
+        check(vec![], None, "do nothing", 0);
+        check(twice(|| cached("x")), None, "have 2 nodes here", 0);
+        let reference = || Status::Referenced {
+            oh: oh("x"),
+            how: Referenced::Unchanged,
+        };
+        check(twice(reference), None, "have 2 nodes here", 0);
+        check(
+            twice(|| known(&["x"])),
+            None,
+            "know 2 nodes without their bytes, which nothing needs",
+            0,
+        );
+        let ingested = || Status::Ingested {
+            oh: oh("x"),
+            how: Ingested::Copied,
+        };
+        check(
+            twice(ingested),
+            Some("ingest    b  (new content)"),
+            "ingest or write 2 nodes",
+            2,
+        );
+        let written = || Status::Written {
+            oh: oh("x"),
+            new: true,
+        };
+        check(
+            twice(written),
+            Some("write     b"),
+            "ingest or write 2 nodes",
+            2,
+        );
+        check(
+            twice(|| planned(Planned::Run)),
+            Some("run       b"),
+            "run 2 jobs",
+            2,
+        );
+        check(
+            twice(|| planned(Planned::Fetch)),
+            Some("fetch     b"),
+            "fetch 2 nodes",
+            2,
+        );
+        check(
+            twice(|| planned(Planned::Resolve)),
+            Some("resolve   b  (not pinned, or its flake changed)"),
+            "resolve 2 nodes with Nix",
+            2,
+        );
+        let unknown = || Status::Unknown {
+            behind: Default::default(),
+        };
+        check(
+            twice(unknown),
+            None,
+            "only then know the rest: 2 nodes wait for those",
+            2,
+        );
+        check(
+            vec![("a", unknown())],
+            None,
+            "only then know the rest: 1 node waits for those",
+            2,
+        );
+        let failed = || Status::Failed {
+            why: "no such file\n".into(),
+            ih: None,
+            record: None,
+            kept: None,
+            wall: Duration::ZERO,
+        };
+        check(
+            twice(failed),
+            Some("FAILED    b: no such file"),
+            "fail at 2 nodes",
+            1,
+        );
+        let blocked = || Status::Blocked {
+            ih: Ih::new(Digest::of(b"x")),
+        };
+        check(
+            twice(blocked),
+            Some(
+                "BLOCKED   b: conflicting realisations (builds of the same inputs gave different outputs)",
+            ),
+            "be blocked at 2 nodes by conflicting results",
+            1,
+        );
+        let skipped = || Status::Skipped {
+            because: "its input x failed".into(),
+        };
+        check(
+            twice(skipped),
+            Some("skipped   b: its input x failed"),
+            "skip 2 nodes",
+            1,
+        );
+    }
+
+    /// Where outputs that aren't here would come from.
+    #[test]
+    fn what_would_be_brought() {
+        let download = |bytes| Source::Download {
+            remote: "hub".into(),
+            bytes,
+        };
+        let r = report(
+            vec![
+                ("glued", cached("g")),
+                ("two", known(&["d1", "d2"])),
+                ("f/got", fetched("d3")),
+                ("f/again", fetched("again1")),
+                ("job", cached("again2")),
+                ("here", cached("here")),
+            ],
+            &[
+                ("g", Source::Glue("lab".into())),
+                ("d1", download(1024)),
+                ("d2", download(2048)),
+                ("d3", download(4096)),
+                ("again1", Source::Again("f/again".into())),
+                ("again2", Source::Again("job".into())),
+            ],
+            &[],
+        );
+        assert_eq!(
+            r.lines,
+            [
+                "glue      glued  from store lab".to_owned(),
+                format!("download  two  from remote hub, {}", human(3072)),
+                format!("download  f/got  from remote hub, {}", human(4096)),
+                "fetch     f/again  again (known, its content isn't here and no remote has it)"
+                    .to_owned(),
+                "run again job  (its outputs aren't here, and no remote has them)".to_owned(),
+            ]
+        );
+        assert_eq!(
+            r.summary(),
+            [
+                "have 1 node here".to_owned(),
+                "glue 1 object from store lab".to_owned(),
+                format!("download 3 objects, {}, from remote hub", human(7168)),
+                "run 1 job again for outputs that aren't here".to_owned(),
+                "fetch 1 node".to_owned(),
+            ]
+        );
+        assert_eq!(r.exit_code(), 2);
+    }
+
+    /// How long the jobs took before, if they ran before.
+    #[test]
+    fn how_long_jobs_took() {
+        let run = || planned(Planned::Run);
+        let r = report(twice(run), &[], &[("a", 60_000), ("b", 65_000)]);
+        assert_eq!(
+            r.lines,
+            [
+                format!(
+                    "run       a  (took {} before)",
+                    duration(Duration::from_secs(60))
+                ),
+                format!(
+                    "run       b  (took {} before)",
+                    duration(Duration::from_secs(65))
+                ),
+            ]
+        );
+        assert_eq!(
+            r.summary(),
+            [format!(
+                "run 2 jobs (they took {} before, in all)",
+                duration(Duration::from_secs(125))
+            )]
+        );
+        let mut nodes = twice(run);
+        nodes.push(("c", run()));
+        let r = report(nodes, &[], &[("a", 60_000)]);
+        assert_eq!(
+            r.summary(),
+            [format!(
+                "run 3 jobs (they took {} before, in all; 2 never ran)",
+                duration(Duration::from_secs(60))
+            )]
+        );
+    }
+}
