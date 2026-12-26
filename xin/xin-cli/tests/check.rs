@@ -939,3 +939,218 @@ fn a_check_leaves_what_likely_differs_for_last_and_builds_no_new_input() {
     assert!(out.contains("skipped   sum"), "{out}");
     assert_eq!(built(), before, "{out}");
 }
+
+/// What a check says: only the notes that apply, the summary with what each kind of difference
+/// means, the exit status; what it records; and the report's table.
+#[test]
+fn a_check_says_what_applies_and_nothing_else() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let noise = "head -c 8 /dev/urandom | od -x > noise";
+    let one = r#"{"resources": {"cpus": 1}}"#;
+    project(
+        dir,
+        &[
+            ("g/a", &[("r", "r1")], "cat $in_r > f", one),
+            ("g/b", &[("r", "r2")], "cat $in_r > f", one),
+            ("rand", &[], noise, one),
+        ],
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // Of the output: its lines but for the jobs' own (`same …`), without what varies.
+    let said = |args: &[&str]| {
+        let o = xin(dir, args);
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        let mut lines = Vec::new();
+        for l in out.lines() {
+            if l.starts_with("---") || (l.starts_with("    ") && !l.starts_with("     ")) {
+                let l = l.split("; session ").next().unwrap();
+                match l.split_once(" of snapshot ") {
+                    Some((a, b)) => lines.push(format!("{a} {}", &b[10..])),
+                    None => lines.push(l.to_owned()),
+                }
+            }
+        }
+        (o.status.code(), lines, out)
+    };
+
+    // One CPU can't be varied to two.
+    let o = xin(dir, &["check", "-j", "1", "--vary-cores", "g/a"]);
+    assert!(
+        !o.status.success() && text(&o).contains("this check may use only 1 (-j)"),
+        "{}",
+        text(&o)
+    );
+    // Without --vary-cores, -j 1 is fine. All the same: no notes, no hints.
+    let (code, lines, out) = said(&["check", "-j", "1", "g/a"]);
+    assert_eq!(
+        lines,
+        [
+            "--- checking 1 job no time limit",
+            "--- check done: 1 same, 0 differ"
+        ],
+        "{out}"
+    );
+    assert_eq!(code, Some(0));
+    assert!(out.contains("; session "), "{out}");
+
+    // One reproduced, one left out, one skipped.
+    let (code, lines, out) = said(&["check", "--per-group", "0", "--skip", "g/b"]);
+    assert_eq!(
+        lines,
+        [
+            "--- checking 0 jobs no time limit (1 job already reproduced, 1 left out by --per-group, 1 skipped by --skip, 3 ingests left out (--include ingests))",
+            "--- check done: 0 same, 0 differ, 1 reproduced before"
+        ],
+        "{out}"
+    );
+    assert_eq!(code, Some(0));
+    // Nothing ran: no session.
+    assert!(!out.contains("session"), "{out}");
+
+    // A build that differs, and what that means; `--cold` changes nothing here.
+    let blocks = "    a job that differs blocks the jobs that use it";
+    let (code, lines, out) = said(&["check", "--cold", "rand", "g/b"]);
+    assert_eq!(lines[0], "--- checking 2 jobs no time limit", "{out}");
+    assert_eq!(lines[1], "--- check done: 1 same, 1 differ", "{out}");
+    assert!(lines[2].starts_with(blocks) && lines.len() == 3, "{out}");
+    assert_eq!(code, Some(1));
+    assert!(out.contains("none of them has a prelude: --cold"), "{out}");
+    // Known already: still a failure, and nothing is said of `--cold` when nothing runs.
+    let (code, lines, out) = said(&["check", "--cold", "rand"]);
+    assert_eq!(
+        lines[..2],
+        [
+            "--- checking 0 jobs no time limit (1 job known to differ)",
+            "--- check done: 0 same, 1 differ"
+        ],
+        "{out}"
+    );
+    assert!(lines[2].starts_with(blocks) && lines.len() == 3, "{out}");
+    assert_eq!(code, Some(1));
+    assert!(!out.contains("prelude"), "{out}");
+
+    // An ingest that differs is another matter than a build.
+    fs::write(dir.join("r1"), "changed").unwrap();
+    let ingests = ["check", "--include", "ingests", "--exclude", "builds"];
+    let (code, lines, out) = said(&[&ingests[..], &["r1", "r2"]].concat());
+    assert_eq!(lines[1], "--- check done: 1 same, 1 differ", "{out}");
+    assert!(
+        lines[2].starts_with("    an ingest or reference that differs holds other data")
+            && lines.len() == 3,
+        "{out}"
+    );
+    assert_eq!(code, Some(1));
+    fs::write(dir.join("r1"), "one").unwrap();
+
+    // The records: a session of its own each, with what differed and how.
+    let mut sessions: Vec<_> = fs::read_dir(dir.join(".xin/store/refs/checks"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(sessions.len(), 3);
+    sessions.retain(|s| s.contains("\"rand\""));
+    assert_eq!(sessions.len(), 1);
+    assert!(
+        sessions[0].contains("\"outcome\": \"differs\"")
+            && sessions[0].contains("\"before\": {")
+            && sessions[0].contains("\"outputs\": {"),
+        "{}",
+        sessions[0]
+    );
+
+    // The report: counts by state, a dash for none.
+    let row = |out: &str, group: &str| -> Vec<String> {
+        let l = out.lines().find(|l| l.starts_with(group));
+        l.unwrap_or_else(|| panic!("{out}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    let (code, _, out) = said(&["check", "report"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(row(&out, "g/")[1..], ["2", "2", "-", "-", "-"], "{out}");
+    assert_eq!(row(&out, "*~")[1..], ["1", "-", "-", "1", "-"], "{out}");
+    assert!(
+        out.contains("1 job differs:") && !out.contains("not run again yet"),
+        "{out}"
+    );
+    // The last check, of two ingests, went to its end.
+    let last = out.lines().find(|l| l.starts_with("last check: "));
+    let last = last.unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        last.contains(" UTC, 2 jobs (session ") && !last.contains("interrupted"),
+        "{last}"
+    );
+    let (code, _, out) = said(&["check", "report", "g/*"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        !out.contains("differ:") && !out.contains("differs:"),
+        "{out}"
+    );
+}
+
+/// Two jobs that fail when checked: the record says why, the summary counts them, and one the
+/// budget left out is unchecked, not failed.
+#[test]
+fn a_failed_check_is_no_difference() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // Fails with another number of CPUs than two.
+    let script = "test $(nproc) = 2 && nproc > n";
+    let two = r#"{"resources": {"cpus": 2}}"#;
+    let one = r#"{"resources": {"cpus": 1}}"#;
+    project(
+        dir,
+        &[
+            ("j", &[], script, two),
+            ("k1", &[], "sleep 0.5; echo 1 > f", one),
+            ("k2", &[], "sleep 0.5; echo 2 > f", one),
+        ],
+    );
+    let bin = dir.join("base/bin");
+    for a in ["test", "echo"] {
+        let _ = fs_err::os::unix::fs::symlink("busybox", bin.join(a));
+    }
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["check", "--vary-cores", "j"]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("a failed run says nothing about reproducibility")
+            && out.contains("--- check done: 0 same, 0 differ, 1 failed; session"),
+        "{out}"
+    );
+    let record = |args: &[&str]| {
+        let o = xin(dir, args);
+        let out = text(&o);
+        let id = out
+            .split("; session ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{out}"));
+        let id = id.split_whitespace().next().unwrap().to_owned();
+        let mut all = fs::read_dir(dir.join(".xin/store/refs/checks"))
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap());
+        (out, all.find(|s| s.contains(&id)).unwrap())
+    };
+    // One at a time, longer than the budget each: the second never starts.
+    let (out, rec) = record(&["check", "-j", "1", "--budget", "100ms", "k1", "k2"]);
+    assert!(
+        out.contains(" same, 0 differ, ") && out.contains(" unchecked; session"),
+        "{out}"
+    );
+    assert!(
+        rec.contains("\"outcome\": \"unchecked\"")
+            && rec.contains("\"why\": \"the time budget (--budget) was used up\""),
+        "{rec}"
+    );
+}

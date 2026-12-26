@@ -844,3 +844,96 @@ fn a_failed_job_shows_whole_lines_of_a_long_log() {
         );
     }
 }
+
+/// `xin job log` takes a job by its hash, an output's hash, or a piece of either; a path that
+/// a `--history` can't take is an error, and a hash that matches nothing isn't a job.
+#[test]
+fn the_log_by_hash() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("j", "r1", "echo made; cat $in_r > f")]);
+    assert!(xin(dir, &["build"]).status.success());
+    let o = xin(dir, &["job", "show", "--json", "j"]);
+    let json = String::from_utf8_lossy(&o.stdout).into_owned();
+    let hash = |kind: &str| {
+        // The job's own outputs, not its inputs.
+        let from = json.find("\"outputs\"").filter(|_| kind == "oh_");
+        let json = &json[from.unwrap_or(0)..];
+        let at = json.find(kind).unwrap_or_else(|| panic!("{json}"));
+        json[at..].split('"').next().unwrap().to_owned()
+    };
+    let (ih, oh) = (hash("ih_"), hash("oh_"));
+    // `ih_` with 4 characters is the shortest; bare hex and capitals do too.
+    for what in [
+        &ih[..],
+        &ih[..7],
+        &oh[..15],
+        &ih[3..15],
+        &ih[3..].to_uppercase(),
+    ] {
+        let o = xin(dir, &["job", "log", what, "--stdout"]);
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "made\n",
+            "{what}: {}",
+            text(&o)
+        );
+    }
+    let o = xin(dir, &["job", "log", &ih[..6]]);
+    assert!(
+        !o.status.success() && text(&o).contains("not a hash prefix (≥ 4 hex characters)"),
+        "{}",
+        text(&o)
+    );
+
+    // `xin job history`: a hash that nothing matches is an error of its own; bare hex is then
+    // taken as a job id.
+    for (what, says) in [
+        ("ih_000000000000", "nothing in the store matches"),
+        ("oh_000000000000", "nothing in the store matches"),
+        ("000000000000", "not in the last 1 snapshot(s)"),
+    ] {
+        let o = xin(dir, &["job", "history", what]);
+        let out = text(&o);
+        assert!(out.contains(says), "{what}: {out}");
+        assert_eq!(
+            out.contains("nothing in the store matches"),
+            what.contains('_'),
+            "{out}"
+        );
+    }
+    let o = xin(dir, &["job", "log", "j:out", "--history"]);
+    assert!(
+        !o.status.success() && text(&o).contains("--history takes a job id, not an output: j"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// A log longer than the 64 kB its end is looked for in, and one exactly that long: the number
+/// of lines is that of the whole log, and no line shown is a cut one.
+#[test]
+fn a_log_as_long_as_the_window() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // 65536 bytes in two lines: 20 of `a`, the rest of `b`.
+    for (extra, more) in [(0, false), (1, true)] {
+        let script = format!(
+            "echo aaaaaaaaaaaaaaaaaaa >&2; head -c {} /dev/zero | tr '\\\\0' b >&2; echo >&2; exit 1",
+            65536 - 20 - 1 + extra
+        );
+        project(dir, &[("j", "r1", &script)]);
+        let bin = dir.join("base/bin");
+        let _ = fs_err::os::unix::fs::symlink("busybox", bin.join("tr"));
+        fs_err::create_dir_all(dir.join("base/dev")).unwrap();
+        let out = text(&xin(dir, &["build"]));
+        assert_eq!(out.contains("│ aaaaaaaaaaaaaaaaaaa"), !more, "{out}");
+        assert!(out.contains("bbbbbbbb"), "{out}");
+    }
+}

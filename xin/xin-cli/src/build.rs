@@ -1540,4 +1540,79 @@ mod tests {
         }));
         assert!(!unremarkable(&Status::Blocked { ih }));
     }
+
+    /// …for each kind of leaf: unchanged, or something happened.
+    #[test]
+    fn quiet_leaves_out_unchanged_leaves() {
+        use xin_sandbox::{fetch, nix};
+        use xin_store::{Ingested, Referenced};
+        let ih = xin_store::Ih::new(xin_store::Digest::of(b"x"));
+        let oh = Oh::new(xin_store::Digest::of(b"y"));
+
+        let ingested = |how| unremarkable(&Status::Ingested { oh, how });
+        assert!(ingested(Ingested::Cached));
+        assert!(!ingested(Ingested::Copied));
+        assert!(!ingested(Ingested::Glued { from: "lab".into() }));
+
+        let written = |new| unremarkable(&Status::Written { oh, new });
+        assert!(written(false) && !written(true));
+
+        let referenced = |how| unremarkable(&Status::Referenced { oh, how });
+        assert!(referenced(Referenced::Unchanged));
+        assert!(!referenced(Referenced::Rehashed) && !referenced(Referenced::Pinned));
+
+        let fetched = |how, from: Option<&str>| {
+            unremarkable(&Status::Fetched {
+                oh,
+                ih,
+                how,
+                pin: "p".into(),
+                from: from.map(str::to_owned),
+                into: None,
+                download: None,
+            })
+        };
+        assert!(fetched(fetch::How::Cached, None));
+        assert!(!fetched(fetch::How::Cached, Some("lab")));
+        assert!(!fetched(fetch::How::Downloaded, None));
+        assert!(!fetched(fetch::How::Pinned, None));
+
+        let path =
+            xin_store::NixPath::new("/nix/store/00000000000000000000000000000000-x").unwrap();
+        let resolved = |how| {
+            unremarkable(&Status::Resolved {
+                path: path.clone(),
+                how,
+            })
+        };
+        assert!(resolved(nix::How::Pinned) && resolved(nix::How::Unchanged));
+        assert!(unremarkable(&Status::Known {
+            ih,
+            outputs: Default::default(),
+            from: None,
+            into: None
+        }));
+    }
+
+    #[test]
+    fn stores_and_remotes_tell_evaluations_apart() {
+        let graph = |stores: &str| {
+            xin_graph::parse(&format!(r#"{{"xin": 1, {stores} "nodes": {{}}}}"#)).unwrap()
+        };
+        let none = stores_of(&graph(""));
+        assert_eq!(none, stores_of(&graph(r#""exports": {},"#)));
+        let lab = stores_of(&graph(r#""stores": [{"name": "lab", "path": "/lab"}],"#));
+        let moved = stores_of(&graph(r#""stores": [{"name": "lab", "path": "/l"}],"#));
+        assert!(none != lab && lab != moved);
+    }
+
+    #[test]
+    fn a_snapshot_is_named_if_there_is_one() {
+        assert_eq!(snap_suffix(None), "");
+        let snap = Snap::new(xin_store::Digest::of(b"x"));
+        assert_eq!(
+            snap_suffix(Some(&snap)),
+            format!("; snapshot {}", crate::format::snap8(&snap))
+        );
+    }
 }

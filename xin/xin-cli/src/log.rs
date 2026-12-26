@@ -1071,3 +1071,69 @@ pub(crate) fn log_tail(store: &Store, record: &str, which: &str, n: usize) -> Op
         total: total_lines,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(json: &str) -> BTreeMap<String, Value> {
+        match Value::decode_lenient(json.as_bytes()).unwrap() {
+            Value::Object(m) => m,
+            v => panic!("{v:?}"),
+        }
+    }
+
+    /// What a run used, short for the list and labelled for `xin job show`.
+    #[test]
+    fn what_a_run_used() {
+        let rec = record(
+            r#"{"resources": {
+                "requested": {"memory_bytes": 4294967296},
+                "used": {"cpu_user_us": 3000000, "cpu_system_us": 1000000,
+                         "memory_peak_bytes": 1048576, "read_bytes": 2048, "write_bytes": 1024,
+                         "pids_peak": 7, "oom_kills": 1}}}"#,
+        );
+        let human = crate::format::human;
+        let s = usage_short(&rec);
+        assert_eq!(
+            s,
+            format!("cpu {:>8}  peak {:>10}", secs(4_000_000), human(1 << 20))
+        );
+        assert_eq!(
+            usage_parts(&rec).unwrap(),
+            [
+                (
+                    "cpu",
+                    format!(
+                        "{} (user {}, system {})",
+                        secs(4_000_000),
+                        secs(3_000_000),
+                        secs(1_000_000)
+                    )
+                ),
+                (
+                    "memory",
+                    format!("{} peak of {} reserved", human(1 << 20), human(1 << 32))
+                ),
+                ("io", format!("read {}, wrote {}", human(2048), human(1024))),
+                ("processes", "7 at most".to_owned()),
+                ("oom", "1 killed for lack of memory".to_owned()),
+            ]
+        );
+
+        // Nothing killed, nothing reserved: neither is said.
+        let rec = record(
+            r#"{"resources": {"used": {"cpu_user_us": 1, "cpu_system_us": 2,
+                "memory_peak_bytes": 1024, "oom_kills": 0}}}"#,
+        );
+        let parts = usage_parts(&rec).unwrap();
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert_eq!(parts[1].1, format!("{} peak", human(1024)));
+
+        // Not measured: blank, as wide as a measurement.
+        let none = record(r#"{"resources": {"requested": {}}}"#);
+        assert_eq!(usage_parts(&none), None);
+        assert!(usage_short(&none).trim().is_empty());
+        assert_eq!(usage_short(&none).len(), s.len());
+    }
+}

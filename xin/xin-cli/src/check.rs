@@ -1547,3 +1547,108 @@ pub fn report(
         ExitCode::SUCCESS
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use xin_store::Digest;
+
+    use super::*;
+
+    #[test]
+    fn the_state_of_the_evidence() {
+        let state = |agree, differ, conflicted| {
+            Evidence {
+                agree,
+                differ,
+                conflicted,
+                ..Evidence::default()
+            }
+            .state()
+        };
+        assert_eq!(state(0, 0, false), "no local runs");
+        assert_eq!(state(1, 0, false), "unchecked");
+        assert_eq!(state(2, 0, false), "reproduced");
+        assert_eq!(state(3, 0, false), "reproduced");
+        assert_eq!(state(3, 1, false), "differs");
+        assert_eq!(state(3, 0, true), "differs");
+    }
+
+    #[test]
+    fn another_number_of_cpus() {
+        assert_eq!([1, 2, 3, 4, 8].map(varied), [2, 1, 2, 2, 4]);
+    }
+
+    #[test]
+    fn ids_are_shortened() {
+        let oh = Oh::new(Digest::of(b"x"));
+        assert_eq!(abbrev(&format!("oh_{}", oh.digest.to_hex())), short(&oh));
+        assert_eq!(abbrev("0123456789abcdef"), "0123456789ab");
+        assert_eq!(abbrev("main"), "main");
+    }
+
+    /// What a check says about a job it needs but doesn't check.
+    #[test]
+    fn lines_of_needed_jobs() {
+        let ih = Ih::new(Digest::of(b"x"));
+        let oh = Oh::new(Digest::of(b"y"));
+        let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
+        let built = |claim| Status::Built {
+            ih,
+            outputs: outputs.clone(),
+            claim,
+            wall: Duration::from_millis(1500),
+            into: None,
+            again_for: None,
+        };
+        let line = |st: &Status| needed_line("a", st);
+        let has = |st: &Status, label: &str, what: &str| {
+            let l = line(st).unwrap();
+            assert!(l.starts_with(label) && l.contains(what), "{l}");
+        };
+        has(
+            &built(ClaimOutcome::Same),
+            "built",
+            "1.5s  (its outputs were gone)",
+        );
+        has(
+            &built(ClaimOutcome::Conflict {
+                canonical: BTreeMap::new(),
+            }),
+            "built",
+            "CONFLICT: differs from its result",
+        );
+        let failed = Status::Failed {
+            why: "exit code 3\nmore\n".into(),
+            ih: None,
+            record: None,
+            kept: None,
+            wall: Duration::ZERO,
+        };
+        has(&failed, "FAILED", "a: exit code 3");
+        assert!(!line(&failed).unwrap().contains("more"));
+        has(
+            &Status::Blocked { ih },
+            "BLOCKED",
+            "a: an earlier run of it differs",
+        );
+        let differs = Status::Differs {
+            ih,
+            before: BTreeMap::new(),
+            now: BTreeMap::new(),
+            record: None,
+        };
+        has(&differs, "DIFFERS", "other content than its pin");
+        let because = "b failed".into();
+        has(&Status::Skipped { because }, "skipped", "a: b failed");
+        // Nothing was done for it: no line.
+        let cached = Status::Cached {
+            ih,
+            outputs,
+            from: None,
+            into: None,
+        };
+        assert_eq!(line(&cached), None);
+    }
+}

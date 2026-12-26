@@ -214,12 +214,12 @@ impl Status {
         }
     }
 
-    /// Whether jobs of an earlier version are still running or about to.
     /// `xin watch`.
     pub fn watching(&self) -> bool {
         self.read(|st| st.watching)
     }
 
+    /// Whether jobs of an earlier version are still running or about to.
     pub fn busy(&self) -> bool {
         self.read(|st| st.load.as_ref().is_some_and(busy))
     }
@@ -997,5 +997,151 @@ mod tests {
         assert_eq!(fit(&parts, 100), "abcdefgh");
         assert_eq!(clock(Duration::from_secs(75)), "1:15");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
+    }
+
+    /// Each count alone keeps a version busy; with `x` only what still runs does (D-122).
+    #[test]
+    fn what_counts_as_busy() {
+        let idle = Load {
+            total: 3,
+            done: 3,
+            ..Load::default()
+        };
+        assert!(!busy(&idle));
+        let with = |f: fn(&mut Load)| {
+            let mut l = idle.clone();
+            f(&mut l);
+            let running = busy(&l);
+            l.draining = true;
+            (running, busy(&l))
+        };
+        assert_eq!(with(|l| l.done = 2), (true, false));
+        assert_eq!(with(|l| l.queued = 1), (true, false));
+        assert_eq!(with(|l| l.deciding = 1), (true, false));
+        assert_eq!(with(|l| l.running = 1), (true, true));
+        assert_eq!(with(|l| l.stopping = 1), (true, true));
+        // Counts add up, they don't cancel out.
+        let two = |l: &mut Load| (l.running, l.queued, l.stopping) = (1, 1, 1);
+        assert_eq!(with(two), (true, true));
+        // A download that `x` lets finish is a running task, though no running job.
+        let task = |l: &mut Load| {
+            l.jobs = vec![Task {
+                id: "dl".to_owned(),
+                started: Instant::now(),
+                network: true,
+                expected: None,
+            }]
+        };
+        assert!(with(task).1);
+
+        let s = Status::new(false);
+        assert!(!s.watching() && !s.between_versions() && !s.busy());
+        s.broken(Some("xinfile.py failed".into()));
+        assert!(s.between_versions());
+        s.load(&idle);
+        assert!(s.between_versions() && !s.busy());
+        s.load(&Load { done: 1, ..idle });
+        assert!(!s.between_versions() && s.busy());
+    }
+
+    /// `f` lists what is blocked and what differs from its pin too, and why.
+    #[test]
+    fn everything_that_went_wrong_is_listed() {
+        let s = Status::new(false);
+        let ih = xin_store::Ih::new(xin_store::Digest::of(b"x"));
+        s.settled("blocked", &xin_graph::Status::Blocked { ih });
+        s.settled(
+            "pinned",
+            &xin_graph::Status::Differs {
+                ih,
+                before: Default::default(),
+                now: Default::default(),
+                record: None,
+            },
+        );
+        for id in ["s1", "s2"] {
+            let because = "blocked failed".into();
+            s.settled(id, &xin_graph::Status::Skipped { because });
+        }
+        let r = s.failed_report();
+        assert!(
+            r[0].ends_with(" failed: 2 job(s) (2 skipped: an input went wrong)"),
+            "{r:?}"
+        );
+        assert!(
+            r[1].starts_with("    blocked: conflicting realisations"),
+            "{r:?}"
+        );
+        assert_eq!(
+            r[3],
+            "    pinned: the network gave other content than its pin"
+        );
+        assert_eq!(r.len(), 5);
+    }
+
+    /// `q` (D-169) shows, and a skipped count only when there is one.
+    #[test]
+    fn exit_and_all_well() {
+        let s = Status::new(true);
+        s.exit(true);
+        s.load(&Load {
+            total: 2,
+            done: 2,
+            ..Load::default()
+        });
+        assert_eq!(
+            line(&s, None),
+            "✔ done · q: then exit │ ✔2 ✘0 ∑2 │ watching"
+        );
+        assert!(
+            s.running_report()[0]
+                .ends_with(" nothing is running: ✔ 2 ok, ✘ 0 failed, of ∑ 2; watching for changes")
+        );
+        s.exit(false);
+        assert_eq!(line(&s, None), "✔ done │ ✔2 ✘0 ∑2 │ watching");
+    }
+
+    /// The clocks move in whole seconds from the version's start.
+    #[test]
+    fn clocks_tick_together() {
+        let ago = Duration::from_millis(2_500);
+        let start = Instant::now().checked_sub(ago).unwrap();
+        let st = State {
+            since: Some(start),
+            ..State::default()
+        };
+        let ticked = st.tick() - start;
+        assert_eq!(ticked.subsec_nanos(), 0);
+        assert!(ticked >= Duration::from_secs(2), "{ticked:?}");
+        let left = st.until_tick();
+        assert!(
+            !left.is_zero() && left <= Duration::from_secs(1),
+            "{left:?}"
+        );
+    }
+
+    /// Only one of times and usage there is: no turns. Several messages: the later ones go
+    /// first.
+    #[test]
+    fn shortens_several_messages() {
+        let part = |t: &str| (t.to_owned(), None);
+        let line = Line {
+            messages: vec![part("x: finishing"), part("xinfile.py failed")],
+            counts: vec![vec![part("✔1 ✘0 ∑10")]],
+            times: vec![part("0:42")],
+            usage: vec![],
+        };
+        let at = |w| text(layout(&line, w, true));
+        let all = "x: finishing · xinfile.py failed │ ✔1 ✘0 ∑10 │ 0:42";
+        assert_eq!(at(all.chars().count()), all);
+        assert_eq!(
+            at(all.chars().count() - 6),
+            "x: finishing · xinfile.py… │ ✔1 ✘0 ∑10 │ 0:42"
+        );
+        // One column over: the end of the last message.
+        assert_eq!(
+            at(all.chars().count() - 1),
+            "x: finishing · xinfile.py fail… │ ✔1 ✘0 ∑10 │ 0:42"
+        );
     }
 }
