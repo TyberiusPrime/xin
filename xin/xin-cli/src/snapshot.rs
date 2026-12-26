@@ -1503,7 +1503,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
         if older > 0 {
             let cmd = job.map_or_else(
                 || "snapshot list".to_owned(),
-                |j| format!("job history {j}"),
+                |j| format!("job history {}", xin_graph::shell_word(j)),
             );
             let hint = format!("… {older} older snapshot(s) not shown: `xin {cmd} -n {total}`");
             if tty() {

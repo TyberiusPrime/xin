@@ -289,8 +289,9 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
                 Some(log::PathIs::Run(ih)) => {
                     return Err(err!(
                         "{job} is job ih_{}, which ran but is in no snapshot (built for the graph \
-                         program's reads before it failed?): `xin job log {job}` shows its runs",
-                        crate::format::short(&ih)
+                         program's reads before it failed?): `xin job log {}` shows its runs",
+                        crate::format::short(&ih),
+                        xin_graph::shell_word(&job)
                     ));
                 }
                 None => job,
