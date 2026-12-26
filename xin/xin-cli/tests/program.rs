@@ -4215,6 +4215,26 @@ fn fork_host_lines_and_logs() {
         "{out}"
     );
 
+    let o = xin(dir, &["job", "show", "align/prelude", "--json"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    let Value::Object(v) = Value::decode_lenient(out.as_bytes()).unwrap() else {
+        panic!("{out}");
+    };
+    let Value::Array(hosts) = &v["hosts"] else {
+        panic!("{out}");
+    };
+    let [Value::Object(host)] = &hosts[..] else {
+        panic!("{out}");
+    };
+    assert_eq!(host["cpus"], Value::Int(1), "{out}");
+    assert_eq!(host["runs"], Value::Int(1), "{out}");
+    let Value::Str(script) = &host["script"] else {
+        panic!("{out}");
+    };
+    let o = xin(dir, &["job", "show", "align/prelude", "--script"]);
+    assert_eq!(&String::from_utf8_lossy(&o.stdout), script);
+    assert!(script.contains("/tmp/xin-run.py"), "{script}");
+
     // Rebuilt cold: the same.
     let o = xin(dir, &["check", "--cold", "align/r2"]);
     let out = text(&o);

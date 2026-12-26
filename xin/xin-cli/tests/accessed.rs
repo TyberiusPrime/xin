@@ -144,3 +144,49 @@ fn logs_of_what_never_ran() {
         text(&o)
     );
 }
+
+/// More files than the record keeps the paths of: all are counted, and `--paths` says how many
+/// it leaves out. One unused input is an `it`.
+#[test]
+fn more_paths_than_are_kept() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    fs::create_dir(dir.join("many")).unwrap();
+    for i in 0..1010 {
+        fs::write(dir.join(format!("many/{i}")), "x").unwrap();
+    }
+    let json = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let job = r#""nodes": {"many": {"kind": "ingest", "drv": {"path": "many"}},
+        "t": {"kind": "build", "drv": {"base": "base", "inputs": {"m": "many", "r": "r1"},
+        "script": "cat $in_m/* > f"}, "meta": {"trace": true}},"#;
+    fs::write(dir.join("xin.json"), json.replacen(r#""nodes": {"#, job, 1)).unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["job", "accessed", "t", "--paths"]);
+    let out = text(&o);
+    let row = out
+        .lines()
+        .find(|l| l.starts_with("  m "))
+        .unwrap_or_else(|| panic!("{out}"));
+    let opened: usize = row.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(opened >= 1010, "{row}");
+    let of_m = out.split_once(row).unwrap().1;
+    let kept = of_m
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with("      ") && !l.contains('…'))
+        .count();
+    assert_eq!(kept, 1000);
+    assert!(
+        of_m.contains(&format!("\n      … and {} more\n", opened - kept)),
+        "{row}"
+    );
+    assert!(
+        out.contains("not used: r\n  Nothing in it was opened"),
+        "{row}"
+    );
+}

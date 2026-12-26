@@ -1125,3 +1125,57 @@ fn leaves_have_no_script_also_failed_ones() {
         "{out}"
     );
 }
+
+/// `xin failed list` says why each kept attempt failed; `xin failed gc` deletes them only with
+/// `--yes`.
+#[test]
+fn kept_attempts_have_their_reason() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("code", "r1", "echo a > f; exit 3"),
+            ("signal", "r1", "echo b > f; kill -9 $$"),
+        ],
+    );
+    assert!(!xin(dir, &["build"]).status.success());
+    let list = || {
+        let o = xin(dir, &["failed", "list"]);
+        assert!(o.status.success(), "{}", text(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let out = list();
+    let reasons: std::collections::BTreeSet<&str> = out
+        .lines()
+        .map(|l| {
+            let (rel, why) = l.split_once("  ").expect(l);
+            assert!(dir.join(".xin/store").join(rel).is_dir(), "{l}");
+            why
+        })
+        .collect();
+    assert!(reasons.contains("exit 3"), "{out}");
+    assert_eq!(reasons.len(), 2, "{out}");
+    assert!(!out.contains('?'), "{out}");
+    // Only said, then done.
+    for args in [&["failed", "gc"][..], &["failed", "gc", "-n", "--yes"]] {
+        let o = xin(dir, args);
+        assert!(
+            o.status.success() && text(&o).contains("failed:    2 attempt(s) would be removed"),
+            "{}",
+            text(&o)
+        );
+        assert_eq!(text(&o).contains("--yes"), args.len() == 2, "{}", text(&o));
+    }
+    assert_eq!(list(), out);
+    let o = xin(dir, &["failed", "gc", "--yes"]);
+    assert!(
+        text(&o).contains("failed:    2 attempt(s) removed") && !text(&o).contains("--yes"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(list(), "no kept failures\n");
+}
