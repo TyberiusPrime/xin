@@ -178,6 +178,8 @@ impl Watchdog {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -299,6 +301,154 @@ mod tests {
         for p in [stuck, sleeping, timed] {
             reap(p);
         }
+    }
+
+    /// Wait until `pid` is where it blocks for good.
+    fn blocked(pid: i32) {
+        let start = Instant::now();
+        let waits = |p: &Path| fs::read_to_string(p).is_ok_and(|l| stuck_syscall(&l));
+        while !waits(Path::new(&format!("/proc/{pid}/syscall"))) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Wait on a private futex, without a timeout, for ever.
+    fn wait_for_ever() {
+        let word = 0u32;
+        loop {
+            let op = libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG;
+            let none = std::ptr::null::<libc::timespec>();
+            // SAFETY: `word` outlives the call.
+            unsafe { libc::syscall(libc::SYS_futex, &raw const word, op, 0u32, none) };
+        }
+    }
+
+    /// A process waiting like a stuck one isn't, if a timer or a signal may wake it.
+    #[test]
+    fn a_timer_or_a_signal_may_wake_it() {
+        let stuck = child(wait_for_ever);
+        let timer = child(|| {
+            // SAFETY: plain libc calls; the timer goes off long after the test.
+            unsafe {
+                let mut t: libc::timer_t = std::mem::zeroed();
+                assert_eq!(
+                    libc::timer_create(libc::CLOCK_MONOTONIC, std::ptr::null_mut(), &mut t),
+                    0
+                );
+                let mut at: libc::itimerspec = std::mem::zeroed();
+                at.it_value.tv_sec = 3600;
+                assert_eq!(libc::timer_settime(t, 0, &at, std::ptr::null_mut()), 0);
+            }
+            wait_for_ever();
+        });
+        // A signal it blocks stays pending.
+        let signal = child(|| {
+            // SAFETY: plain libc calls.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigaddset(&mut set, libc::SIGUSR1);
+                libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            }
+            wait_for_ever();
+        });
+        for p in [stuck, timer, signal] {
+            blocked(p);
+        }
+        assert!(probe(stuck).is_some() && probe(signal).is_some());
+        // SAFETY: our child.
+        unsafe { libc::kill(signal, libc::SIGUSR1) };
+        assert_eq!(probe(signal), None);
+        // Without CONFIG_CHECKPOINT_RESTORE there is no file, and no telling.
+        if Path::new("/proc/self/timers").exists() {
+            assert_eq!(probe(timer), None);
+        }
+        for p in [stuck, timer, signal] {
+            reap(p);
+        }
+    }
+
+    /// Only once it has been stuck for the whole duration, each process from when it was
+    /// first seen so; and looked at no more often than asked.
+    #[test]
+    fn the_watchdog_waits_its_time() {
+        let first = child(wait_for_ever);
+        blocked(first);
+        let after = Duration::from_millis(400);
+        let start = Instant::now();
+        let mut w = Watchdog::new(after);
+        let mut looks = 0;
+        let mut until = |pids: &[i32], w: &mut Watchdog| loop {
+            let look = || {
+                looks += 1;
+                Ok::<_, ()>(pids.to_vec())
+            };
+            if let Some(s) = w.poll(look).unwrap() {
+                break s.pid;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(until(&[first], &mut w), i64::from(first));
+        assert!(start.elapsed() >= after, "{:?}", start.elapsed());
+
+        // Another one, once the first is gone: its own time counts.
+        reap(first);
+        let second = child(wait_for_ever);
+        blocked(second);
+        let seen = Instant::now();
+        assert_eq!(until(&[first, second], &mut w), i64::from(second));
+        assert!(seen.elapsed() >= after, "{:?}", seen.elapsed());
+        let most = start.elapsed().as_millis() / 100;
+        assert!(looks <= most, "looked {looks} times, at most {most}");
+        reap(second);
+    }
+
+    /// A process's CPU time is its user and its system time together.
+    #[test]
+    fn the_cpu_time_of_a_process() {
+        let pid = std::process::id() as i32;
+        // In clock ticks, from the kernel's other account of it.
+        let used = || {
+            // SAFETY: plain libc calls.
+            let (u, hz) = unsafe {
+                let mut u: libc::rusage = std::mem::zeroed();
+                assert_eq!(libc::getrusage(libc::RUSAGE_SELF, &mut u), 0);
+                (u, libc::sysconf(libc::_SC_CLK_TCK))
+            };
+            let ticks = |t: libc::timeval| (t.tv_sec * hz + t.tv_usec * hz / 1_000_000) as u64;
+            (ticks(u.ru_utime), ticks(u.ru_stime))
+        };
+        let (key, _) = stat(pid).unwrap();
+        // Enough of both that no other sum of them comes near.
+        let mut zeros = fs::File::open("/dev/zero").unwrap();
+        let mut buf = vec![0u8; 1 << 20];
+        let start = Instant::now();
+        while used().1 < 10 {
+            std::io::Read::read_exact(&mut zeros, &mut buf).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(60));
+        }
+        while used().0 < 10 {
+            for i in 0..10_000u64 {
+                std::hint::black_box(i * i);
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+        }
+        let before = used();
+        let (again, cpu) = stat(pid).unwrap();
+        let after = used();
+        assert_eq!((again, key.0), (key, pid));
+        // Each part is rounded down.
+        let (low, high) = (before.0 + before.1, after.0 + after.1 + 2);
+        assert!(
+            (low.saturating_sub(2)..=high).contains(&cpu),
+            "{low} {cpu} {high}"
+        );
+        // Started after us.
+        let later = child(wait_for_ever);
+        let (k, _) = stat(later).unwrap();
+        assert!(k.0 == later && k.1 >= key.1 && key.1 > 1, "{k:?} {key:?}");
+        reap(later);
     }
 
     #[test]

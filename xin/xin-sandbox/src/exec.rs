@@ -2204,6 +2204,141 @@ pub fn ingest_busybox(store: &Store, busybox: &Path, applets: &[&str]) -> Result
 mod tests {
     use super::*;
 
+    #[test]
+    fn scripts_are_told_from_commands() {
+        let argv = |rest: &[&str]| -> Vec<Vec<u8>> {
+            let rest = rest.iter().map(|a| a.as_bytes().to_vec());
+            SCRIPT_PREFIX
+                .iter()
+                .map(|p| p.to_vec())
+                .chain(rest)
+                .collect()
+        };
+        let none: &[Vec<u8>] = &[];
+        assert_eq!(split_script(&argv(&["x"])), Some((&b"x"[..], none)));
+        assert_eq!(
+            split_script(&argv(&["x", SCRIPT_FILE, "a", "b"])),
+            Some((&b"x"[..], &[b"a".to_vec(), b"b".to_vec()][..]))
+        );
+        // Another `$0` than the script's file: someone's own command.
+        assert_eq!(split_script(&argv(&["x", "me", "a"])), None);
+        assert_eq!(split_script(&argv(&[])), None);
+        assert_eq!(split_script(&[b"true".to_vec()]), None);
+    }
+
+    /// A secret is found wherever it is in a file, also across the pieces it is read in; not a
+    /// part of one.
+    #[test]
+    fn a_secret_across_pieces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("f");
+        let secrets = [
+            Secret::test("a", b"short-one"),
+            Secret::test("b", b"a-much-longer-secret"),
+        ];
+        let piece = 1 << 20;
+        for s in &secrets {
+            let v = s.value();
+            for before in [0, 1, piece - v.len(), piece - v.len() + 1, piece - 1, piece] {
+                let mut text = vec![b'.'; before];
+                text.extend(v);
+                text.extend([b'.'; 100]);
+                fs::write(&f, &text).unwrap();
+                assert!(file_holds(&f, &secrets).unwrap(), "{s:?} at {before}");
+                text.remove(before + 3);
+                fs::write(&f, &text).unwrap();
+                assert!(!file_holds(&f, &secrets).unwrap(), "{s:?} at {before}");
+            }
+        }
+        fs::write(&f, "").unwrap();
+        assert!(!file_holds(&f, &secrets).unwrap());
+    }
+
+    /// Something there, or a link on the way that may lead somewhere only in the sandbox.
+    #[test]
+    fn what_is_inside_an_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join("d/f"), "").unwrap();
+        for (to, link) in [("d", "good"), ("/nix/store/nowhere", "gone")] {
+            fs_err::os::unix::fs::symlink(to, root.join(link)).unwrap();
+        }
+        for sub in ["d", "d/f", "good/f", "gone", "gone/a", "gone/a/b"] {
+            assert!(has_inside(root, sub), "{sub}");
+        }
+        for sub in ["x", "d/x", "x/f", "good/x", "d/f/x"] {
+            assert!(!has_inside(root, sub), "{sub}");
+        }
+    }
+
+    /// As much as Linux takes for one string, and no more: asked of the kernel itself.
+    #[test]
+    fn the_longest_string_of_a_command() {
+        let starts = |env: &[(OsString, OsString)], argv: &[OsString]| {
+            let r = Command::new("/proc/self/exe")
+                .args(["--list", "--exact"])
+                .args(argv)
+                .envs(env.iter().cloned())
+                .stdout(std::process::Stdio::null())
+                .status();
+            assert!(
+                !r.as_ref()
+                    .is_err_and(|e| e.raw_os_error() != Some(libc::E2BIG))
+            );
+            r.is_ok()
+        };
+        let text = |n: usize| OsString::from("x".repeat(n));
+        // With the 0 at the end, and for a variable `VAR=`.
+        for (n, fits) in [(MAX_ARG_STRLEN, true), (MAX_ARG_STRLEN + 1, false)] {
+            let argv = ["a".into(), text(n - 1)];
+            assert_eq!(
+                (starts(&[], &argv), check_sizes(&[], &argv).is_ok()),
+                (fits, fits)
+            );
+            let env = [("VAR".into(), text(n - 5))];
+            assert_eq!(
+                (starts(&env, &[]), check_sizes(&env, &[]).is_ok()),
+                (fits, fits)
+            );
+        }
+        let e = |env: &[(OsString, OsString)], argv: &[OsString]| {
+            check_sizes(env, argv).unwrap_err().to_string()
+        };
+        let long = 200 * 1024;
+        assert_eq!(
+            e(&[], &["a".into(), text(long)]),
+            "argument 1 of the command is 201 KiB, more than Linux allows for one argument (128 KiB): pass it in a file"
+        );
+        assert_eq!(
+            e(&[("VAR".into(), text(long))], &[]),
+            "env VAR is 201 KiB, more than Linux allows for one environment variable (128 KiB)"
+        );
+        for name in ["in_logs", "in_logs_labels"] {
+            let e = e(&[(name.into(), text(long))], &[]);
+            assert!(
+                e.starts_with(&format!("input logs: ${name} is 201 KiB")),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn at_most_ten_lines() {
+        let gone = |n: usize| NotInside {
+            input: "logs".into(),
+            nth: n,
+            place: format!("logs[{n}]"),
+            of: "oh_1".into(),
+            sub: "a/b".into(),
+        };
+        assert_eq!(lines(&[gone(3)]), "logs[3]: oh_1 has nothing at a/b");
+        let all = |n: usize| lines(&(0..n).collect::<Vec<_>>());
+        let ten = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9";
+        assert_eq!(all(10), ten);
+        assert_eq!(all(12), format!("{ten}\n… and 2 more"));
+    }
+
     /// bwrap takes at most 9,000 arguments, three per mounted object: a job with more inputs
     /// fails before it starts, saying so (instead of bwrap's "Exceeded maximum number of
     /// arguments"). A unit test: an end-to-end one would commit thousands of objects.
@@ -2294,6 +2429,20 @@ mod tests {
         };
         let v = Value::decode_canonical(&job.recipe().encode()).unwrap();
         assert_eq!(BuildJob::from_recipe(&v).unwrap(), job);
+        // Listed inputs in the environment are the default, and not in the recipe.
+        assert!(job.recipe().encode().windows(8).any(|w| w == b"list_env"));
+        let listed = BuildJob {
+            list_env: true,
+            ..job.clone()
+        };
+        assert!(
+            !listed
+                .recipe()
+                .encode()
+                .windows(8)
+                .any(|w| w == b"list_env")
+        );
+        assert_eq!(BuildJob::from_recipe(&listed.recipe()).unwrap(), listed);
         // No secrets: no `secrets` in the recipe, so older recipes keep their hash.
         assert!(!job.recipe().encode().windows(7).any(|w| w == b"secrets"));
         let net = BuildJob {

@@ -414,6 +414,51 @@ fn xin_root_for_scripts_that_cd() {
     assert_eq!(read_out(&e, &built(&o).0["out"], "count").trim(), "2");
 }
 
+/// A built job's sandbox again, with copies of its outputs that can be changed: the result
+/// stays as it is.
+#[test]
+fn enter_built_with_copies() {
+    if !scoped("enter_built_with_copies") {
+        return;
+    }
+    let e = env();
+    let script = "mkdir -p d; echo made > d/f; ln -s d/f link; echo two > $out_two/t";
+    let job = sh(&e, script, &[], &["out", "two"]);
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let outputs = built(&o).0.clone();
+    // What is in this process's directory for temporary files.
+    let tmp = || -> std::collections::BTreeSet<PathBuf> {
+        let ls = |d: PathBuf| fs::read_dir(d).unwrap().map(|e| e.unwrap().path());
+        ls(e.store.root().join("tmp")).flat_map(ls).collect()
+    };
+    let before = tmp();
+    let enter = |outputs: &BTreeMap<String, Oh>, script: &str| {
+        let argv = ["/bin/sh", "-ec", script].map(Into::into).to_vec();
+        enter_built(&e.store, &e.sup, &o.ih, outputs, Some(argv)).unwrap()
+    };
+    let st = enter(
+        &outputs,
+        r#"
+        [ "$(cat link)" = made ]; [ -L link ]
+        [ "$(cat $out_two/t)" = two ]; grep -q 'echo made' /etc/xin/rerun
+        echo more >> d/f; [ "$(wc -l < d/f)" = 2 ]
+        echo new > new; echo new > d/new"#,
+    );
+    assert!(st.success(), "{st}");
+    let out = e.store.object_path(&outputs["out"]);
+    assert_eq!(read_out(&e, &outputs["out"], "d/f"), "made\n");
+    assert!(!out.join("new").exists() && !out.join("d/new").exists());
+    // The command's own exit status; an output that isn't there is an empty directory.
+    let only_two = [("two".to_owned(), outputs["two"])].into();
+    let st = enter(
+        &only_two,
+        r#"[ -z "$(ls -A .)" ]; [ -f $out_two/t ]; exit 7"#,
+    );
+    assert_eq!(st.code(), Some(7));
+    // Nothing is left behind.
+    assert_eq!(tmp(), before);
+}
+
 #[test]
 fn enter_failed_attempt_and_gc() {
     if !scoped("enter_failed_attempt_and_gc") {

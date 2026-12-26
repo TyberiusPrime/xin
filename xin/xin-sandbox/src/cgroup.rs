@@ -361,3 +361,120 @@ impl Drop for JobCgroup {
         }
     }
 }
+
+/// With a directory of plain files in place of a cgroup: no delegation needed, and both ways to
+/// limit the cores, of which a machine has one.
+#[cfg(test)]
+mod tests {
+    use std::mem::ManuallyDrop;
+
+    use super::*;
+
+    /// Not dropped: that waits for the kernel to let the directory go.
+    fn fake(files: &[(&str, &str)]) -> (tempfile::TempDir, ManuallyDrop<JobCgroup>) {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            fs::write(tmp.path().join(name), text).unwrap();
+        }
+        let dir = tmp.path().to_owned();
+        let affinity = None;
+        (tmp, ManuallyDrop::new(JobCgroup { dir, affinity }))
+    }
+
+    #[test]
+    fn usage_is_read_and_summed_over_devices() {
+        let (_tmp, cg) = fake(&[
+            (
+                "cpu.stat",
+                "usage_usec 30\nuser_usec 20\nsystem_usec 10\nnr_periods 0\n",
+            ),
+            ("memory.events", "low 0\nmax 7\noom 2\noom_kill 3\n"),
+            ("memory.peak", "4096\n"),
+            ("memory.current", "1024\n"),
+            ("pids.peak", "5\n"),
+            (
+                "io.stat",
+                "8:0 rbytes=100 wbytes=10 rios=1 wios=1\n259:1 rbytes=23 wbytes=4 rios=9 wios=9\n",
+            ),
+        ]);
+        assert_eq!(
+            cg.usage().unwrap(),
+            Usage {
+                cpu_user_usec: 20,
+                cpu_system_usec: 10,
+                memory_peak_bytes: 4096,
+                read_bytes: 123,
+                write_bytes: 14,
+                pids_peak: 5,
+                oom_kills: 3,
+            }
+        );
+        assert_eq!(cg.memory_current().unwrap(), 1024);
+        assert_eq!(cpu_and_memory(cg.path()), Some((30, 1024)));
+        fs::remove_file(cg.path().join("memory.current")).unwrap();
+        assert_eq!(cpu_and_memory(cg.path()), None);
+    }
+
+    #[test]
+    fn limits_are_written_for_both_methods() {
+        let limits = Limits {
+            cpus: vec![1, 3],
+            memory_bytes: Some(4096),
+            pids: Some(7),
+        };
+        let text = |cg: &JobCgroup, f: &str| fs::read_to_string(cg.path().join(f)).ok();
+        for (method, name) in [
+            (CoresMethod::Cpuset, "cpuset"),
+            (CoresMethod::Affinity, "affinity"),
+        ] {
+            assert_eq!(method.as_str(), name);
+            let (_tmp, mut cg) = fake(&[("memory.zswap.max", "max")]);
+            cg.affinity = cg.apply(&limits, method).unwrap();
+            for (file, value) in [
+                ("memory.max", "4096"),
+                ("memory.swap.max", "0"),
+                ("memory.zswap.max", "0"),
+                ("memory.oom.group", "1"),
+                ("pids.max", "7"),
+            ] {
+                assert_eq!(text(&cg, file).as_deref(), Some(value), "{file}");
+            }
+            let cores = (text(&cg, "cpuset.cpus"), text(&cg, "cpu.max"));
+            match method {
+                CoresMethod::Cpuset => {
+                    assert_eq!(cores, (Some("1,3".into()), None));
+                    assert_eq!(cg.affinity(), None);
+                }
+                // Two CPUs' worth of time, and pinned to these two.
+                CoresMethod::Affinity => {
+                    assert_eq!(cores, (None, Some("200000 100000".into())));
+                    assert_eq!(cg.affinity(), Some(&[1, 3][..]));
+                }
+            }
+        }
+        // No limits: all CPUs, and no file for what the kernel doesn't have.
+        let (_tmp, cg) = fake(&[]);
+        assert_eq!(
+            cg.apply(&Limits::default(), CoresMethod::Affinity).unwrap(),
+            None
+        );
+        assert_eq!(fs::read_dir(cg.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn killing_waits_until_the_cgroup_is_empty() {
+        let (_tmp, cg) = fake(&[("cgroup.events", "populated 1\nfrozen 0\n")]);
+        let e = cg.kill_and_wait(Duration::from_millis(30)).unwrap_err();
+        assert!(matches!(e.current_context(), CgroupError::KillTimeout(d) if d == cg.path()));
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| cg.kill_and_wait(Duration::from_secs(60)));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.is_finished());
+            // Replaced whole, as the kernel's file never reads as half written.
+            let new = cg.path().join("new");
+            fs::write(&new, "populated 0\nfrozen 0\n").unwrap();
+            fs::rename(&new, cg.path().join("cgroup.events")).unwrap();
+            waiting.join().unwrap().unwrap();
+        });
+    }
+}
