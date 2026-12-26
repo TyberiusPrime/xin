@@ -3692,6 +3692,41 @@ except PermissionError as e:
     );
 }
 
+/// A bookmark may begin like `HEAD`, but isn't called that: `HEAD` is the latest snapshot.
+#[test]
+fn bookmarks_like_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.literal(\"n.txt\", \"n\", export=True)\n",
+    )
+    .unwrap();
+    if !sandbox_tests() {
+        return;
+    }
+    assert!(xin(dir, &["build"]).status.success());
+    assert!(
+        xin(dir, &["snapshot", "bookmark", "HEADroom"])
+            .status
+            .success()
+    );
+    for what in ["HEADroom", "HEAD", "HEAD~0"] {
+        let o = xin(dir, &["snapshot", "show", what]);
+        assert!(o.status.success(), "{what}: {}", text(&o));
+    }
+    for what in ["HEADs", "HEAD~x"] {
+        assert!(!xin(dir, &["snapshot", "show", what]).status.success());
+    }
+    let o = xin(dir, &["snapshot", "bookmark", "HEAD"]);
+    assert!(
+        !o.status.success() && text(&o).contains("HEAD is the latest snapshot"),
+        "{}",
+        text(&o)
+    );
+    assert!(!dir.join("results@HEAD").exists());
+}
+
 /// Code from outside the project, as the error for `xin.use("../kit")` suggests: a symlink in
 /// the project. Its files are served through the link and recorded as the project's sources (so
 /// snapshots keep them, and a clone gets the snapshot's version); edits to them count.
