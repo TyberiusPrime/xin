@@ -794,7 +794,7 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
             .map(|o| s(o, "out").to_owned());
         match out
             .and_then(|o| Oh::parse(&o).ok())
-            .filter(|oh| store.has_object(oh))
+            .filter(|oh| store.available(oh))
         {
             Some(oh) => data.push((at, oh, name)),
             None => no_data.push(path),
@@ -856,7 +856,9 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
         }
         if there {
             // Our own sources, or linked already.
-            fill(&object, &link)?;
+            let mut from = store.mount_source(oh).pass()?;
+            from.extend(name);
+            fill(&from, &link)?;
             linked += 1;
             continue;
         }

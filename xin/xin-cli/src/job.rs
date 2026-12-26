@@ -476,7 +476,7 @@ fn output_at(store: &Store, placed: Option<&Placed>, oh: &Oh) -> (PathBuf, bool)
         _ => {
             let at = store.object_path(oh);
             // `exists` follows a stub to the object it stands for.
-            let present = store.has_object(oh) && at.exists();
+            let present = store.available(oh) && at.exists();
             (at, present)
         }
     }

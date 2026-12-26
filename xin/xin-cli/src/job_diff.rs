@@ -982,18 +982,15 @@ fn outputs_diff(
         // The data a source held is where it was, not in the store.
         if let Some(p) = changed
             .first()
-            .filter(|_| store.has_object(before) && store.has_object(now))
+            .filter(|_| store.available(before) && store.available(now))
         {
             let at = |oh: &Oh| {
                 let base = store.object_path(oh);
-                if p.is_empty() { base } else { base.join(p) }
+                let at = if p.is_empty() { base } else { base.join(p) };
+                xin_graph::shell_word(&at.to_string_lossy())
             };
             let tool = if diffoscope { "diffoscope" } else { "diff" };
-            println!(
-                "    compare: \"{tool} {} {}\"",
-                at(before).display(),
-                at(now).display()
-            );
+            println!("    compare: \"{tool} {} {}\"", at(before), at(now));
         }
     }
 }
