@@ -566,6 +566,102 @@ fn other_stores_or_remotes_start_the_watch_again() {
         .unwrap();
 }
 
+/// The same with a graph program, whose reads are built for it, here in the store it newly
+/// declares: the edit runs it once, and starting again once more; a job that runs meanwhile
+/// finishes, and a store that isn't there is waited out.
+#[test]
+fn a_program_with_another_store_starts_the_watch_again() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("p");
+    fs::create_dir(dir).unwrap();
+    let lab = tmp.path().join("lab");
+    let lab = lab.to_str().unwrap();
+    let o = xin(tmp.path(), &["store", "init", "--shared", lab]);
+    assert!(o.status.success(), "{}", text(&o));
+    base(dir);
+    let program = |store: &str, option: &str, read: &str| {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!(
+                r#"import xin
+{store}
+sh = xin.with_base(xin.ingest("base"))
+names = sh.build("names", script=t"echo {read} > f"{option})
+sh.build("keep", script=t"sleep 5; echo k > f")
+
+async def main():
+    for n in (await xin.read_text(names, "f")).split():
+        sh.build("j/" + n, script=t"echo got {{n}} > f")
+    print("program ran")
+"#
+            ),
+        )
+        .unwrap();
+    };
+    program("", "", "a");
+    let mut w = Watching::start(dir);
+    w.until("built     j/a", 60);
+    w.quiet(500);
+    w.seen.clear();
+    // While `keep` runs.
+    let declared = format!(r#"lab = xin.project.store("lab", "{lab}")"#);
+    program(&declared, ", store=lab", "b c");
+    w.until("xinfile.py changed: running xinfile.py", 10);
+    let line = w.until("starting again", 20);
+    assert_eq!(
+        line,
+        "--- other stores: starting again once the running jobs it keeps are done"
+    );
+    w.until("built     keep", 30);
+    let seen = w.seen.join("\n");
+    assert!(!seen.contains("  j/b"), "{seen}");
+    w.until("graph done: ✔", 30);
+    w.until("watching for changes", 10);
+    let seen = w.seen.join("\n");
+    assert_eq!(seen.matches("program ran").count(), 2, "{seen}");
+    assert_eq!(seen.matches("starting again").count(), 1, "{seen}");
+    assert_eq!(seen.matches("built     keep").count(), 1, "{seen}");
+    for (f, want) in [("j/b", "got b\n"), ("j/c", "got c\n"), ("keep", "k\n")] {
+        let f = dir.join("results").join(f).join("f");
+        assert_eq!(fs::read_to_string(f).unwrap(), want);
+    }
+    assert!(!dir.join("results/j/a").exists());
+    let names = fs::canonicalize(dir.join("results/names/f")).unwrap();
+    assert!(
+        names.starts_with(fs::canonicalize(lab).unwrap()),
+        "{names:?}"
+    );
+
+    // An edit is an ordinary version again.
+    w.seen.clear();
+    program(&declared, ", store=lab", "b d");
+    w.until("new version, snapshot", 20);
+    w.until("built     j/d", 30);
+    w.until("watching for changes", 10);
+    let seen = w.seen.join("\n");
+    assert_eq!(seen.matches("program ran").count(), 1, "{seen}");
+    assert!(!seen.contains("starting again"), "{seen}");
+
+    // A store that isn't there: the build for reads says so, and the next edit is taken.
+    let gone = declared.replace(lab, &format!("{lab}-gone"));
+    program(&gone, "", "b d");
+    w.until("xinfile.py failed: nothing runs until the next change", 30);
+    let seen = w.seen.join("\n");
+    assert!(seen.contains("lab-gone"), "{seen}");
+    program("", "", "e");
+    w.until("other stores: starting again", 20);
+    w.until("built     j/e", 30);
+    w.until("watching for changes", 10);
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(tmp.path())
+        .status()
+        .unwrap();
+}
+
 /// What wakes a watch of a graph file: a source's content, also in a directory made since, a
 /// source that comes back; not xin's own writes, nor a file that is no source.
 #[test]
