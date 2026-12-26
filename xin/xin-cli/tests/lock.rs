@@ -280,3 +280,78 @@ fn pins_listed_shown_and_forgotten() {
         assert_eq!(text(&o), want);
     }
 }
+
+/// What `xin lock adopt` pins the data for: a netbuild that never worked, by the recipe its
+/// last build tried; one pinned on another machine, by the lock alone; one with two pins, by
+/// the pin its latest build used.
+#[test]
+fn adopting_finds_the_recipe() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    let data = |name: &str| {
+        let d = tmp.path().join(name);
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("noise"), name).unwrap();
+        d.to_str().unwrap().to_owned()
+    };
+    let adopt = |path: &str| {
+        let o = xin(&dir, &["lock", "adopt", "net", path]);
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let used = || {
+        let o = xin(&dir, &["build"]);
+        assert!(o.status.success(), "{}", text(&o));
+        fs::read_to_string(dir.join("results/use/f")).unwrap()
+    };
+    let graph = |script: &str| {
+        netbuild_project(&dir, None);
+        let g = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let g = g.replacen("head -c 8 /dev/urandom > noise", script, 1);
+        fs::write(dir.join("xin.json"), g).unwrap();
+    };
+    let one = data("one");
+    // Only the job that has nothing to do with it: that makes the store.
+    let other = || {
+        let o = xin(&dir, &["build", "job"]);
+        assert!(o.status.success(), "{}", text(&o));
+    };
+    graph("exit 1");
+    other();
+    let o = xin(&dir, &["lock", "adopt", "net", &one]);
+    assert!(
+        !o.status.success() && text(&o).contains("no build of it in the history"),
+        "{}",
+        text(&o)
+    );
+    assert!(!xin(&dir, &["build"]).status.success());
+    let out = adopt(&one);
+    assert!(
+        out.contains("net: pinned oh_") && !out.contains("(was ") && !out.contains("forget"),
+        "{out}"
+    );
+    assert_eq!(used(), "one");
+
+    // Another machine: the lock, and an empty store.
+    fs::rename(dir.join(".xin"), tmp.path().join("old")).unwrap();
+    other();
+    let out = adopt(&one);
+    assert!(
+        out.contains(" (already its pin) in xin.lock, ") && !out.contains("forget"),
+        "{out}"
+    );
+    assert_eq!(used(), "one");
+
+    // Another recipe, and its own pin.
+    graph("echo made > noise");
+    assert_eq!(used(), "made\n");
+    let out = adopt(&data("two"));
+    assert!(out.contains("(was oh_"), "{out}");
+    assert_eq!(used(), "two");
+    graph("exit 1");
+    assert_eq!(used(), "one");
+}

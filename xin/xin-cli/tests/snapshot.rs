@@ -1655,3 +1655,61 @@ fn the_latest_build_is_one_with_a_result() {
         fails(args, "has no result (xin was killed, or is still running)");
     }
 }
+
+/// `xin job diff` file by file: directories without files, links, and outputs that are the
+/// same, or that only one side has.
+#[test]
+fn outputs_are_compared_file_by_file() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let build = |outputs: &str, script: &str| {
+        project(dir, &[]);
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let head = graph.strip_suffix("}}").unwrap();
+        fs::write(
+            dir.join("xin.json"),
+            format!(
+                r#"{head}, "j": {{"kind": "build", "drv": {{"base": "base", "outputs": [{outputs}], "script": "{script}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let o = xin(dir, &["build"]);
+        assert!(o.status.success(), "{}", text(&o));
+    };
+    build(
+        r#""a", "b", "old""#,
+        "cd $out_a; busybox mkdir empty full; echo 1 > full/f; busybox ln -s f link; echo same > s; echo one > n; echo b > $out_b/f; echo > $out_old/f",
+    );
+    build(
+        r#""a", "b", "new""#,
+        "cd $out_a; busybox mkdir full; echo 1 > full/f; busybox ln -s g link; echo same > s; echo three > n; echo x > more; echo b > $out_b/f; echo > $out_new/f",
+    );
+    let o = xin(dir, &["job", "diff", "j"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let at = out.find("  a: ").unwrap_or_else(|| panic!("{out}"));
+    let lines: Vec<&str> = out[at..].lines().collect();
+    assert_eq!(
+        lines[1..5],
+        [
+            "    only in run 1: empty/",
+            "    differs: link  (0 B each)",
+            "    differs: n  (4 B vs 6 B)",
+            "    only in run 2: more",
+        ],
+        "{out}"
+    );
+    assert!(lines[5].starts_with("    compare: "), "{out}");
+    assert_eq!(
+        lines[6..9],
+        [
+            "  b: the same",
+            "  new: only in run 2",
+            "  old: only in run 1"
+        ],
+        "{out}"
+    );
+}
