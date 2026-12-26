@@ -674,6 +674,8 @@ mod notify {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStringExt;
+
     use super::*;
 
     /// Run the filter as the kernel would.
@@ -735,6 +737,128 @@ mod tests {
         ] {
             assert_eq!(verdict(nr, [0; 6]), allow);
         }
+    }
+
+    /// A path is read from the job's memory up to its end, over pages, and not into one that
+    /// isn't mapped.
+    #[test]
+    fn a_path_is_read_page_by_page() {
+        const PAGE: usize = 4096;
+        let pid = rustix::process::getpid().as_raw_pid();
+        // Three pages, the last of them out of reach.
+        // SAFETY: a mapping of our own, for the length of the test.
+        let base = unsafe {
+            let p = libc::mmap(
+                std::ptr::null_mut(),
+                3 * PAGE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            assert_ne!(p, libc::MAP_FAILED);
+            assert_eq!(libc::munmap(p.byte_add(2 * PAGE), PAGE), 0);
+            p.cast::<u8>()
+        };
+        let read = |at: usize, text: &[u8]| {
+            // SAFETY: within the two pages.
+            unsafe {
+                assert!(at + text.len() <= 2 * PAGE);
+                std::ptr::copy_nonoverlapping(text.as_ptr(), base.add(at), text.len());
+            }
+            read_path(pid, base as u64 + at as u64)
+        };
+        let path = |n: usize| {
+            [
+                &b"/"[..],
+                &(1..n).map(|i| b'a' + (i % 26) as u8).collect::<Vec<_>>(),
+            ]
+            .concat()
+        };
+        for (at, n) in [
+            (0, 10),
+            // Over the border, by one byte, and with only its end behind it.
+            (PAGE - 5, 10),
+            (PAGE - 9, 10),
+            (PAGE - 10, 10),
+            // To the last byte that is mapped, over both pages.
+            (2 * PAGE - 11, 10),
+            (100, PATH_MAX - 1),
+        ] {
+            let p = path(n);
+            assert_eq!(
+                read(at, &[&p[..], b"\0"].concat()).as_ref(),
+                Some(&p),
+                "{at} {n}"
+            );
+        }
+        assert_eq!(read(7, b"\0"), Some(vec![]));
+        // Longer than a path can be; without an end; not mapped at all.
+        assert_eq!(read(0, &[&path(PATH_MAX)[..], b"\0"].concat()), None);
+        assert_eq!(read(2 * PAGE - 10, &path(10)), None);
+        assert_eq!(read_path(pid, base as u64 + 2 * PAGE as u64), None);
+        // SAFETY: as above.
+        unsafe { libc::munmap(base.cast(), 2 * PAGE) };
+    }
+
+    /// Relative to a directory or the working directory, through links or not, and the nearest
+    /// directory of what isn't there.
+    #[test]
+    fn a_path_is_resolved_as_the_call_would() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(dir.join("a/b")).unwrap();
+        fs::write(dir.join("a/f"), "").unwrap();
+        fs_err::os::unix::fs::symlink("a/f", dir.join("link")).unwrap();
+        fs_err::os::unix::fs::symlink("nowhere", dir.join("dangling")).unwrap();
+        let pid = rustix::process::getpid().as_raw_pid();
+        let open = std::fs::File::open(dir.join("a")).unwrap();
+        let (cwd, a) = (libc::AT_FDCWD, open.as_raw_fd());
+        let there = |p: &str| Some((true, dir.join(p)));
+        let missing = |p: &str| Some((false, dir.join(p)));
+        let abs = |p: &str| dir.join(p).to_str().unwrap().to_owned();
+        for (dirfd, path, follow, expected) in [
+            (cwd, abs("a/f"), true, there("a/f")),
+            (cwd, abs("link"), true, there("a/f")),
+            (cwd, abs("link"), false, there("link")),
+            (cwd, abs("dangling"), false, there("dangling")),
+            (cwd, abs("dangling"), true, Some((false, dir.clone()))),
+            // An absolute path doesn't care for the directory.
+            (a, abs("a/b"), true, there("a/b")),
+            (a, "f".into(), true, there("a/f")),
+            (a, "../link".into(), false, there("link")),
+            (a, String::new(), true, there("a")),
+            (a, "x".into(), true, missing("a")),
+            (a, "x/y/z".into(), true, missing("a")),
+            // Below a file: the file was looked at.
+            (a, "f/x".into(), true, missing("a/f")),
+            (
+                cwd,
+                "/xin-no-such-directory/x".into(),
+                true,
+                Some((false, "/".into())),
+            ),
+            (
+                cwd,
+                ".".into(),
+                true,
+                Some((true, std::env::current_dir().unwrap())),
+            ),
+            // Not open.
+            (9999, "f".into(), true, None),
+        ] {
+            let got = resolve(pid, dirfd, path.as_bytes(), follow).map(|r| {
+                let (there, p) = match r {
+                    Resolved::Exists(p) => (true, p),
+                    Resolved::Missing(p) => (false, p),
+                };
+                (there, std::ffi::OsString::from_vec(p).into())
+            });
+            assert_eq!(got, expected, "{dirfd} {path} {follow}");
+        }
+        // A pipe has no directory.
+        let (r, _w) = std::io::pipe().unwrap();
+        assert!(resolve(pid, r.as_raw_fd(), b"f", true).is_none());
     }
 
     /// D-57: a rename anywhere on the machine while a path with `..` is resolved makes
