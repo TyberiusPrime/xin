@@ -641,7 +641,7 @@ impl Transfers {
             .unwrap_or_default()
     }
 
-    /// A remote hit was used for job `ih` (D-50): it is claimed here as soon as its outputs
+    /// A remote hit was used for job or fetch `ih` (D-50): it is claimed here as soon as its outputs
     /// are, in the store the job is placed in (`store`) if they are there, else in the project
     /// store. A later run finds it here; `xin check` compares with it.
     pub(super) fn remote_hit(
@@ -983,5 +983,19 @@ mod tests {
         let why = remake_failure("e", &expected, &Ok((built, None)));
         assert!(why.starts_with("it gave other outputs (out: "), "{why}");
         assert!(why.contains("e isn't deterministic"), "{why}");
+    }
+
+    /// The user is pointed at the logs of the job that failed: it has an IH once looked up.
+    #[test]
+    fn a_waiting_jobs_ih_is_known() {
+        let ih = Ih::new(Digest::of(b"job"));
+        let hit = Status::Cached {
+            ih,
+            outputs: BTreeMap::new(),
+            from: None,
+            into: None,
+        };
+        assert_eq!(ih_of(&After::Finish(hit, None)), Some(ih));
+        assert_eq!(ih_of(&finish()), None);
     }
 }

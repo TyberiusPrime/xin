@@ -372,4 +372,18 @@ mod tests {
             "its inputs a, b and 1 more failed, d was skipped"
         );
     }
+
+    /// A blocked input (D-22) is said to be blocked.
+    #[test]
+    fn a_blocked_input_is_named_as_such() {
+        let mut s = sched();
+        for (id, letter) in [("a", b"a"), ("b", b"b")] {
+            let ih = xin_store::Ih::new(Digest::of(letter));
+            s.statuses.insert(id.into(), Status::Blocked { ih });
+        }
+        let one = s.why_skipped(&["a"]);
+        assert!(one.contains("its input a is blocked"), "{one}");
+        let both = s.why_skipped(&["a", "b"]);
+        assert!(both.contains("a and b are blocked"), "{both}");
+    }
 }

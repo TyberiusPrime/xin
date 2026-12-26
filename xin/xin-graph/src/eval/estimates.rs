@@ -287,4 +287,89 @@ mod tests {
         e.load_job(&store, "a/3");
         assert_eq!(e.get("a/3", "a/*").unwrap().memory_peak, Some(300));
     }
+
+    const GRAPH: &str = r#"{"xin":1,"nodes":{
+        "src":{"kind":"ingest","drv":{"path":"src"}},
+        "long":{"kind":"build","drv":{"base":"src","argv":["/bin/sh"]}},
+        "short":{"kind":"build","drv":{"base":"src","argv":["/bin/true"]}},
+        "end":{"kind":"build","drv":{"base":"long","inputs":{"s":"short"},"argv":["/bin/sh"]},
+               "meta":{"resources":{"memory":"2M"}}}
+    }}"#;
+
+    #[test]
+    fn a_reservation_is_declared_or_learned_or_the_default() {
+        let graph = crate::format::parse(GRAPH).unwrap();
+        let build = |id: &str| match &graph.nodes[id] {
+            Node::Build(b) => b,
+            _ => panic!("{id}"),
+        };
+        let used = |m: Option<u64>| {
+            Some(Learned {
+                memory_peak: m,
+                wall_ms: Some(1),
+            })
+        };
+        assert_eq!(reservation(build("end"), used(Some(100))), 2 << 20);
+        assert_eq!(reservation(build("long"), used(Some(100))), 125);
+        assert_eq!(reservation(build("long"), used(None)), 1 << 30);
+        assert_eq!(reservation(build("long"), None), 1 << 30);
+    }
+
+    /// D-53: what the longest chain of dependents takes decides who goes first.
+    #[test]
+    fn priorities_are_critical_paths_from_earlier_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+        let graph = crate::format::parse(GRAPH).unwrap();
+        let order = crate::format::topo_order(&graph, None).unwrap();
+        let needs = graph.needs(order.iter().map(String::as_str));
+        let paths = |e: &Estimates| {
+            let (p, own) = critical_paths(&graph, &needs, &order, e);
+            (["src", "long", "short", "end"].map(|id| p[id]), own)
+        };
+        // Nothing known: a millisecond each.
+        assert_eq!(paths(&learn(&store, &graph, &order)).0, [3, 2, 2, 1]);
+        let mut e = Estimates::default();
+        for (id, wall_ms) in [("long", 500), ("short", 20), ("end", 7)] {
+            let Node::Build(b) = &graph.nodes[id] else {
+                panic!("{id}")
+            };
+            let l = Learned {
+                memory_peak: None,
+                wall_ms: Some(wall_ms),
+            };
+            e.record(&store, &b.group(id), id, l);
+        }
+        let (p, own) = paths(&learn(&store, &graph, &order));
+        assert_eq!(p, [508, 507, 27, 7]);
+        assert_eq!((own["long"], own["short"], own.len()), (500, 20, 3));
+        // A new version knows what was read of the jobs' own runs.
+        let mut next = Estimates::default();
+        next.keep_jobs(&mut e);
+        assert_eq!(next.get("long", "none").unwrap().wall_ms, Some(500));
+    }
+
+    #[test]
+    fn a_group_keeps_its_latest_runs() {
+        let mut e = Estimates::default();
+        let l = |m: u64| Learned {
+            memory_peak: Some(m),
+            wall_ms: None,
+        };
+        e.add("g", l(1000));
+        for _ in 1..GROUP_RUNS {
+            e.add("g", l(1));
+        }
+        assert_eq!(e.get("x", "g").unwrap().memory_peak, Some(1000));
+        e.add("g", l(1));
+        assert_eq!(e.get("x", "g").unwrap().memory_peak, Some(1));
+    }
+
+    #[test]
+    fn a_broken_estimate_is_none() {
+        let v = Value::object([("a", Value::Int(-1)), ("b", Value::Int(0))]);
+        assert_eq!(num(&v, &["a"]), None);
+        assert_eq!(num(&v, &["b"]), Some(0));
+        assert_eq!(num(&v, &["c"]), None);
+    }
 }

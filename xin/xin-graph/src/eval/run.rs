@@ -339,3 +339,47 @@ fn wanted(needs: &Needs, order: &[String], linked: &BTreeSet<String>) -> BTreeSe
 fn trace_turned_on(old: &Node, new: &Node) -> bool {
     matches!((old, new), (Node::Build(o), Node::Build(n)) if n.trace && !o.trace)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::parse;
+
+    const GRAPH: &str = r#"{"xin":1,"nodes":{
+        "src":{"kind":"ingest","drv":{"path":"src"}},
+        "mid":{"kind":"build","drv":{"base":"src","argv":["/bin/sh"]}},
+        "end":{"kind":"build","drv":{"base":"mid","argv":["/bin/sh"]}}
+    }}"#;
+
+    #[test]
+    fn what_the_view_links_and_what_nothing_uses_is_wanted() {
+        let graph = parse(GRAPH).unwrap();
+        let wanted = |targets: Option<&[String]>, linked: &[&str]| {
+            let order = topo_order(&graph, targets).unwrap();
+            let needs = graph.needs(order.iter().map(String::as_str));
+            let linked = linked.iter().map(|s| (*s).to_owned()).collect();
+            super::wanted(&needs, &order, &linked)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(wanted(None, &[]), ["end"]);
+        assert_eq!(wanted(None, &["src"]), ["end", "src"]);
+        // `end` isn't evaluated: its use of `mid` doesn't count.
+        assert_eq!(wanted(Some(&["mid".to_owned()]), &[]), ["mid"]);
+    }
+
+    #[test]
+    fn only_a_trace_switched_on_runs_a_job_again() {
+        let plain = parse(GRAPH).unwrap();
+        let traced = GRAPH.replace(
+            r#""end":{"kind":"build","#,
+            r#""end":{"kind":"build","meta":{"trace":true},"#,
+        );
+        let traced = parse(&traced).unwrap();
+        let (off, on) = (&plain.nodes["end"], &traced.nodes["end"]);
+        assert!(trace_turned_on(off, on));
+        assert!(!trace_turned_on(on, on));
+        assert!(!trace_turned_on(on, off));
+        assert!(!trace_turned_on(off, off));
+    }
+}

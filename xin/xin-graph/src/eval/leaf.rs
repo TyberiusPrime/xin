@@ -743,4 +743,17 @@ mod tests {
         let (committed, _) = write_literal(&store, &files).unwrap();
         assert_eq!(literal_oh(&files).unwrap(), committed);
     }
+
+    /// D-181: a source with a name was a file when the program declared it.
+    #[test]
+    fn a_named_source_is_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("f");
+        fs::write(&file, "x").unwrap();
+        let name = Some("f".to_owned());
+        assert_eq!(not_a_file(&file, &name), None);
+        assert_eq!(not_a_file(tmp.path(), &None), None);
+        let why = not_a_file(tmp.path(), &name).unwrap();
+        assert!(why.contains("is no longer a file"), "{why}");
+    }
 }
