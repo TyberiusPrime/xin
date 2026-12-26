@@ -957,6 +957,76 @@ fn nix_flake_input_overrides() {
     );
 }
 
+/// Only what is local is read again: a remote override of a local flake stays as pinned, however
+/// much upstream moves, and so does a remote flake with a local override.
+#[test]
+fn nix_remote_parts_of_a_local_flake_stay_pinned() {
+    if !nix_ok("nix_remote_parts_of_a_local_flake_stay_pinned")
+        || !scoped("nix_remote_parts_of_a_local_flake_stay_pinned")
+    {
+        return;
+    }
+    let e = env();
+    let tmp = e._tmp.path();
+    let mut lock = LockFile::load(&tmp.join("xin.lock")).unwrap();
+    let said = |r: &Resolved| fs::read_to_string(r.paths[0].as_path()).unwrap();
+    // "Remote": a tarball's url, whose content can change as a branch does.
+    let tarball = |name: &str| {
+        let f = tmp.join(format!("{name}.tar"));
+        let st = Command::new("tar")
+            .arg("-C")
+            .arg(tmp)
+            .arg("-cf")
+            .arg(&f)
+            .arg(name)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        format!("tarball+file://{}", f.display())
+    };
+    let b1 = msg_flake(&tmp.join("b1"), "from-b1");
+    let local = flake_with_dep(&tmp.join("a"), &b1);
+
+    // A local flake, a remote override.
+    msg_flake(&tmp.join("up"), "upstream");
+    let up = tarball("up");
+    let spec = NixSpec {
+        overrides: BTreeMap::from([("dep".to_owned(), up)]),
+        ..NixSpec::attr(&local, None)
+    };
+    let first = resolve(&e.store, &mut lock, &spec, None).unwrap();
+    assert_eq!(said(&first), "upstream\n");
+    msg_flake(&tmp.join("up"), "upstream-moved");
+    tarball("up");
+    assert_eq!(
+        nix::planned(&lock, &spec).unwrap(),
+        Some(first.paths.clone())
+    );
+    let again = resolve(&e.store, &mut lock, &spec, None).unwrap();
+    assert_eq!((again.how, said(&again)), (How::Unchanged, said(&first)));
+
+    // A remote flake, a local override: an edit of the override is seen, upstream isn't.
+    let far = tarball("a");
+    let b2 = msg_flake(&tmp.join("b2"), "from-b2");
+    let spec = NixSpec {
+        overrides: BTreeMap::from([("dep".to_owned(), b2)]),
+        ..NixSpec::attr(&far, None)
+    };
+    let first = resolve(&e.store, &mut lock, &spec, None).unwrap();
+    assert_eq!(said(&first), "from-b2\n");
+    fs::write(tmp.join("a/moved"), "").unwrap();
+    tarball("a");
+    let again = resolve(&e.store, &mut lock, &spec, None).unwrap();
+    assert_eq!((again.how, &again.locked), (How::Unchanged, &first.locked));
+    msg_flake(&tmp.join("b2"), "from-b2-edited");
+    assert_eq!(nix::planned(&lock, &spec).unwrap(), None);
+    let edited = resolve(&e.store, &mut lock, &spec, None).unwrap();
+    assert_eq!(
+        (edited.how, said(&edited).as_str(), &edited.locked),
+        (How::Resolved, "from-b2-edited\n", &first.locked)
+    );
+}
+
 #[test]
 fn nix_tool_on_path_with_its_closure_only() {
     if !nix_ok("nix_tool_on_path_with_its_closure_only")
