@@ -785,6 +785,13 @@ fn records(store: &Store, ih: &Ih) -> Res<Vec<Entry>> {
     Ok(runs)
 }
 
+/// The latest of [`records`] that ran, and its number among them (from 1), the one `xin job
+/// log --list` gives it: a copy of the result is listed there too, but nothing ran (D-45).
+fn latest(runs: &[Entry]) -> Option<(usize, &Entry)> {
+    let i = runs.iter().rposition(|r| !xin_store::is_copy(r))?;
+    Some((i + 1, &runs[i]))
+}
+
 /// `<time> UTC, <wall>s, <status>[: detail]` of a run.
 fn ran_text(r: &Entry) -> String {
     let int = |k: &str| match r.get(k) {
@@ -831,7 +838,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     };
     let outs = outputs(j);
     // Where the content came from: a fetch's URL (its latest run's), an ingest's path.
-    let from = match runs.last().map(|r| s(r, "source")) {
+    let from = match latest(&runs).map(|(_, r)| s(r, "source")) {
         Some(src) if !src.is_empty() => Some(src.to_owned()),
         _ => outs.values().find_map(|oh| {
             store.producers(oh).ok()?.into_iter().find_map(|p| match p {
@@ -876,7 +883,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         put("runs", Value::Int(runs.len() as i64));
         put(
             "latest_run",
-            runs.last().cloned().map_or(Value::Null, Value::Object),
+            latest(&runs).map_or(Value::Null, |(_, r)| Value::Object(r.clone())),
         );
         put_store(&mut m, placed.as_ref());
         std::io::Write::write_all(&mut std::io::stdout(), &Value::Object(m).pretty()).pass()?;
@@ -918,10 +925,10 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
             &format!("{o:<width$}  {}", output_text(store, placed.as_ref(), oh)),
         );
     }
-    if let Some(r) = runs.last() {
+    if let Some((n, r)) = latest(&runs) {
         row(
             "ran",
-            &format!("{}  (run {n} of {n})", ran_text(r), n = runs.len()),
+            &format!("{}  (run {n} of {})", ran_text(r), runs.len()),
         );
     }
     Ok(())
@@ -980,7 +987,10 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
 /// ended, its outputs and kept attempt.
 fn show_run(store: &Store, ih: &Ih, how: ShowAs) -> Res<()> {
     let runs = records(store, ih)?;
-    let r = runs.last().context("no runs")?;
+    let r = latest(&runs)
+        .map(|(_, r)| r)
+        .or(runs.last())
+        .context("no runs")?;
     let job = match s(r, "job_id") {
         "" => format!("ih_{}", crate::format::short(ih)),
         id => id.to_owned(),
@@ -1146,7 +1156,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         put("runs", Value::Int(runs.len() as i64));
         put(
             "latest_run",
-            runs.last().cloned().map_or(Value::Null, Value::Object),
+            latest(&runs).map_or(Value::Null, |(_, r)| Value::Object(r.clone())),
         );
         if !kept.is_empty() {
             let at = store.root().join(kept);
@@ -1265,11 +1275,11 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
             .map_or("-".to_owned(), |oh| output_text(store, placed.as_ref(), oh));
         col.line("outputs", &format!("{o:<width$}  {at}"));
     }
-    match runs.last() {
-        Some(r) => {
+    match latest(&runs) {
+        Some((n, r)) => {
             row(
                 "ran",
-                &format!("{}  (run {n} of {n})", ran_text(r), n = runs.len()),
+                &format!("{}  (run {n} of {})", ran_text(r), runs.len()),
             );
             let parts = crate::log::usage_parts(r).unwrap_or_default();
             let width = parts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
