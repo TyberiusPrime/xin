@@ -245,7 +245,7 @@ pub fn status(line: &str) -> String {
         "cached" | "known" => DIM,
         "FAILED" | "BLOCKED" => FAILED,
         "skipped" => SKIPPED,
-        "ingested" | "referenced" | "fetched" | "nix" | "placed" | "host" => BLUE,
+        "ingested" | "written" | "referenced" | "fetched" | "nix" | "placed" | "host" => BLUE,
         _ => return line.to_owned(),
     };
     let (rest, conflict) = rest.split_at(rest.find("CONFLICT").unwrap_or(rest.len()));
