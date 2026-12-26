@@ -345,3 +345,28 @@ fn keep_word(k: xin_store::Keep) -> &'static str {
         xin_store::Keep::Last | xin_store::Keep::LastOfTarget => "kept by retention",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retention_in_words() {
+        let words = |days, last, last_per_target| {
+            retention_words(&xin_store::Retention {
+                days,
+                last,
+                last_per_target,
+            })
+        };
+        assert_eq!(
+            words(Some(30), 10, 3),
+            "today, the last day with changes and 30 earlier ones, the last 10, the last 3 of each set of targets"
+        );
+        assert_eq!(words(None, 1, 0), "no days with changes, the last 1");
+        assert_eq!(
+            words(None, 0, 1),
+            "no days with changes, the last 1 of each set of targets"
+        );
+    }
+}

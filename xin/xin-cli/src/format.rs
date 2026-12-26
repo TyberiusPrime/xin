@@ -292,6 +292,40 @@ mod tests {
     }
 
     #[test]
+    fn outputs_and_seconds() {
+        let oh = |c: &str| Oh::parse(&format!("oh_{}", c.repeat(64))).unwrap();
+        let one = |n: &str| BTreeMap::from([(n.to_owned(), oh("a"))]);
+        assert_eq!(outs(&one("out")), "aaaaaaaaaaaa");
+        assert_eq!(outs(&one("bam")), "bam=aaaaaaaaaaaa");
+        let mut two = one("out");
+        two.insert("log".into(), oh("b"));
+        assert_eq!(outs(&two), "log=bbbbbbbbbbbb out=aaaaaaaaaaaa");
+        assert_eq!(secs(1_540_000), "1.5s");
+    }
+
+    /// Where a line just fits, just doesn't, and where it can't be broken.
+    #[test]
+    fn wrapping_at_the_edges() {
+        let w = |line, width| wrap(line, 2, Some(width));
+        assert_eq!(w("a bbbb cccc dddd", 16), ["a bbbb cccc dddd"]);
+        assert_eq!(w("a bbbb cccc dddd", 15), ["a bbbb cccc", "  dddd"]);
+        assert_eq!(w("a bbbbb ccccccc dddd", 15), ["a bbbbb ccccccc", "  dddd"]);
+        // The continuation has its indentation in the width.
+        assert_eq!(
+            w("aaaa bbbb cccc dddddd eeeeee ffff", 15),
+            ["aaaa bbbb cccc", "  dddddd eeeeee", "  ffff"]
+        );
+        // Too narrow to wrap at all; one column more is enough.
+        assert_eq!(w("aaaa bbbb cccc", 12), ["aaaa bbbb cccc"]);
+        assert_eq!(w("aaaa bbbb cccc", 13), ["aaaa bbbb", "  cccc"]);
+        // A word longer than the line stays whole.
+        assert_eq!(
+            w("aaaa bbbbbbbbbbbbbbbbbbbb cc", 15),
+            ["aaaa", "  bbbbbbbbbbbbbbbbbbbb", "  cc"]
+        );
+    }
+
+    #[test]
     fn status_lines() {
         assert_eq!(status("built", "a  0.1s"), "built     a  0.1s");
         assert_eq!(status("referenced", "a"), "referenced a");
