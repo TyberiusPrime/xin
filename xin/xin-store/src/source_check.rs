@@ -113,3 +113,24 @@ impl Store {
         Ok(SourceChecked { ih, got, record })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::Digest;
+
+    /// Records of checks are found by the hash of this: it stays as it is.
+    #[test]
+    fn a_source_has_a_fixed_identity() {
+        let oh = Oh::new(Digest::of(b""));
+        for (kind, word) in [
+            (SourceKind::Ingest, "ingest"),
+            (SourceKind::Reference, "reference"),
+        ] {
+            assert_eq!(
+                String::from_utf8(source_identity(kind, &oh).encode()).unwrap(),
+                format!(r#"{{"kind":"{word}","outputs":{{"out":"{oh}"}},"v":1}}"#)
+            );
+        }
+    }
+}

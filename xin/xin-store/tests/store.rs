@@ -791,6 +791,39 @@ fn a_file_ingested_under_a_name() {
 /// D-181: a referenced file is a directory holding it under its name, nothing copied: the
 /// stub leads to a link to the data. The pin is the data's alone, so one made before (or under
 /// another name) holds.
+/// A chain all of which is to go goes: what is referred to only from within isn't kept.
+#[test]
+fn forget_removes_a_whole_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let mut chain = vec![
+        s.commit(&stage_dir(&s, "first"), &ScanSpec::default())
+            .unwrap()
+            .oh,
+    ];
+    for i in 0..3 {
+        let below = chain[i].digest;
+        let st = s.stage().unwrap();
+        fs::write(st.payload(), format!("{i}: ../../{}", below.sharded_path())).unwrap();
+        let scan = ScanSpec {
+            candidates: [below].into(),
+            ..Default::default()
+        };
+        chain.push(s.commit(&st, &scan).unwrap().oh);
+    }
+    let all: std::collections::BTreeSet<Oh> = chain.iter().copied().collect();
+    // Without the last one, each is kept by the next.
+    let most = chain[..3].iter().copied().collect();
+    let kept = s.forget(&most, false, false).unwrap();
+    for i in 0..3 {
+        assert_eq!(kept[&chain[i]], [chain[i + 1]]);
+        assert!(s.has_object(&chain[i]));
+    }
+    let done = s.forget(&all, false, false).unwrap();
+    assert!(done.values().all(Vec::is_empty), "{done:?}");
+    assert!(!all.iter().any(|oh| s.has_object(oh)));
+}
+
 #[test]
 fn a_file_referenced_under_a_name() {
     use xin_store::Referenced;

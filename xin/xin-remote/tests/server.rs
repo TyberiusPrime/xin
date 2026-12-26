@@ -193,6 +193,11 @@ fn requests_at_and_over_the_limits() {
     fails(ask(10_001), 400, "at most 10000 ihs");
     fails(post("/v1/lookup", "[]"), 400, "expected an object");
     fails(
+        post("/v1/lookup", &" ".repeat((64 << 20) + 1)),
+        413,
+        "request too big",
+    );
+    fails(
         post("/v1/lookup", "{}"),
         400,
         "unsupported protocol version",

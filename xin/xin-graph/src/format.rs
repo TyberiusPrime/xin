@@ -3204,6 +3204,25 @@ mod tests {
         "#);
     }
 
+    /// Only `oh_` and 64 hex digits is an object: a job may be named much like one.
+    #[test]
+    fn a_job_id_like_an_object() {
+        let hex = "ab".repeat(32);
+        for id in ["oh_cafe".to_owned(), format!("oh_{}", "xy".repeat(32))] {
+            let g = |input: &str| {
+                parse(&format!(
+                    r#"{{"xin":1,"nodes":{{"{id}":{{"kind":"literal","drv":{{"files":{{"f":"x"}}}}}},
+                    "u":{{"kind":"build","drv":{{"base":"{id}","script":"x","inputs":{{"i":"{input}"}}}}}}}}}}"#
+                ))
+                .unwrap()
+            };
+            for input in [id.clone(), format!("{id}:out")] {
+                assert_eq!(g(&input).nodes["u"].deps(), [id.as_str()].into());
+            }
+        }
+        assert!(!valid_job_id(&format!("oh_{hex}")));
+    }
+
     #[test]
     fn retention_is_read_and_checked() {
         let mut errors = Vec::new();
@@ -3234,6 +3253,10 @@ mod tests {
                 last_per_target: 3
             }
         );
+        // The smallest there is.
+        let r = parse(&g(r#"{"last":1,"last_per_target":1}"#)).unwrap();
+        let keep = r.retention.unwrap().keep;
+        assert_eq!((keep.last, keep.last_per_target), (1, 1));
         errors.push(err(&g(r#"{"last":0}"#)));
         errors.push(err(&g(r#"{"keep":1}"#)));
         insta::assert_snapshot!(errors.join("\n"), @"

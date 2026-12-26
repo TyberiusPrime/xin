@@ -339,6 +339,56 @@ fn a_kept_ephemeral_job_is_made_again_for_the_new_version() {
     }
 }
 
+/// A remote with two results for a job blocks it, as here (D-22). One whose result has other
+/// outputs than the job declares has none for it.
+#[test]
+fn what_a_remote_says_must_fit_the_job() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = World::new(tmp.path()).unwrap();
+    w.remote("lab").unwrap();
+    let g = graph(&[("a", &[]), ("b", &["a"]), ("c", &[])], &[]);
+    // Their recipes, from a world of their own.
+    let other = World::new(&tmp.path().join("other")).unwrap();
+    other.run(&g, None, 0).unwrap();
+    let ih = |id: &str| other.builder.runs().iter().find(|r| r.id == id).unwrap().ih;
+    let lab = &w.remotes[0].store;
+    let [x, y] = ["x", "y"].map(|b| lab.put_bytes_object(b.as_bytes()).unwrap());
+    for oh in [x, y] {
+        lab.claim(&ih("a"), &[("out".to_owned(), oh)].into(), None)
+            .unwrap();
+    }
+    lab.claim(&ih("c"), &[("log".to_owned(), x)].into(), None)
+        .unwrap();
+    for seed in 0..5 {
+        let out = w.run(&g, None, seed).unwrap();
+        assert_eq!(state(&out, "a"), "blocked");
+        assert_eq!(state(&out, "b"), "skipped");
+        assert_eq!(state(&out, "c"), ["built", "cached"][usize::from(seed > 0)]);
+    }
+    assert_eq!(w.builder.runs().len(), 1);
+}
+
+/// What is removed after a build (D-151): not the outputs of a job that differed from its
+/// result, which are there to be compared.
+#[test]
+fn a_conflicting_ephemeral_job_is_not_spent() {
+    use xin_store::ClaimOutcome;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = World::new(tmp.path()).unwrap();
+    let g = graph(&[("e", &[])], &["e"]);
+    let mut out = w.run(&g, None, 0).unwrap();
+    let (_, eval) = out.versions.last_mut().unwrap();
+    assert_eq!(eval.spent_ephemeral(&g).keys().collect::<Vec<_>>(), ["e"]);
+    let (_, e) = eval.nodes.iter_mut().find(|(id, _)| id == "e").unwrap();
+    let Status::Built { claim, .. } = e else {
+        panic!("{e:?}")
+    };
+    *claim = ClaimOutcome::Conflict {
+        canonical: BTreeMap::new(),
+    };
+    assert!(eval.spent_ephemeral(&g).is_empty());
+}
+
 /// Every scenario in `tests/scenarios/` (the scenario language: `xin_graph::sim`'s docs).
 #[test]
 fn scenarios() {
@@ -394,4 +444,22 @@ fn fuzz_small_worlds() {
             Err(_) => panic!("XIN_FUZZ_SEED={k} XIN_FUZZ=1: panicked\n--- scenario ---\n{text}"),
         }
     }
+}
+
+/// Busy with the network: all that is looked up, downloaded, fetched and netbuilt. The rest,
+/// less what is done, running and queued, waits for its inputs.
+#[test]
+fn the_network_part_of_a_load() {
+    let l = xin_graph::eval::Load {
+        total: 100,
+        done: 1,
+        running: 2,
+        queued: 4,
+        deciding: 8,
+        downloading: 5,
+        fetching: 9,
+        netbuilding: 3,
+        ..Default::default()
+    };
+    assert_eq!((l.network(), l.blocked()), (25, 68));
 }
