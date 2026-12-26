@@ -45,6 +45,15 @@ fn a_traced_job_says_what_it_used() {
         assert_eq!(row(unused)[1..3], ["-", "-"], "{out}");
     }
     assert_ne!(row("(base)")[1], "-", "the shell comes from there: {out}");
+    assert!(row("d")[3].starts_with("oh_"), "{out}");
+    // Everything is an input here, and the paths weren't asked for.
+    assert!(
+        !out.contains("runtime dependencies") && !out.contains("\n      used\n"),
+        "{out}"
+    );
+    let calls = out.split_once(" UTC: ").unwrap().1;
+    let calls: u32 = calls.split(' ').next().unwrap().parse().unwrap();
+    assert!(calls > 1, "{out}");
     assert!(
         out.contains("not used: l[0], l[1], m.k\n") && out.contains("Nothing in them was opened"),
         "{out}"
@@ -53,7 +62,9 @@ fn a_traced_job_says_what_it_used() {
     let o = xin(dir, &["job", "accessed", "t:out", "--paths"]);
     let out = text(&o);
     assert!(
-        out.contains("\n      used\n") && !out.contains("\n      unused\n"),
+        out.contains("\n      used\n")
+            && !out.contains("\n      unused\n")
+            && !out.contains(" more\n"),
         "{out}"
     );
 

@@ -131,3 +131,73 @@ fn failure_reason(s: &Store, ih: &Ih, rel: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A kept attempt, from each way to name it; the newest where several fit.
+    #[test]
+    fn an_attempt_by_path_directory_or_ih() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+        let ih = |start: &str| Ih::parse(&format!("ih_{start:0<64}")).unwrap();
+        for (name, start, attempt) in [
+            ("aa11", "aa11", "100-x"),
+            ("aa11", "aa11", "200-y"),
+            ("aa22", "aa22", "150-z"),
+        ] {
+            let dir = s.root().join("failed").join(name);
+            fs::create_dir_all(dir.join(attempt)).unwrap();
+            fs::write(dir.join("ih"), ih(start).to_string()).unwrap();
+        }
+        for (which, want) in [
+            ("failed/aa11/100-x", "failed/aa11/100-x"),
+            (
+                "/some/failed/.xin/store/failed/aa11/100-x/",
+                "failed/aa11/100-x",
+            ),
+            ("failed/aa11", "failed/aa11/200-y"),
+            ("failed/aa22/", "failed/aa22/150-z"),
+            ("ih_aa1", "failed/aa11/200-y"),
+            ("aa2", "failed/aa22/150-z"),
+        ] {
+            assert_eq!(resolve_attempt(&s, which).unwrap(), want, "{which}");
+        }
+        for (which, why) in [
+            ("failed/aa11/300-n", "no failed attempt"),
+            ("failed/aa", "no failed attempt"),
+            ("notfailed/aa11", "no failed attempt matches"),
+            ("aa", "is ambiguous (2 jobs' attempts)"),
+            ("bb", "no failed attempt matches"),
+        ] {
+            let e = resolve_attempt(&s, which).unwrap_err().to_string();
+            assert!(e.contains(why), "{which}: {e}");
+        }
+    }
+
+    /// The run that kept an attempt says why; other runs of the job don't.
+    #[test]
+    fn why_an_attempt_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+        let ih = Ih::parse(&format!("ih_{:0<64}", "ab")).unwrap();
+        for (rel, status, detail) in [
+            ("failed/ab/1", "exit", Value::Int(3)),
+            ("failed/ab/2", "timeout", Value::str("after 1s")),
+            ("failed/ab/3", "oom", Value::Null),
+        ] {
+            let r = Value::object([
+                ("failed", Value::str(rel)),
+                ("status", Value::str(status)),
+                ("detail", detail),
+            ]);
+            s.put_exec_record(&ih, &r).unwrap();
+        }
+        let why = |rel| failure_reason(&s, &ih, rel);
+        assert_eq!(why("failed/ab/1").as_deref(), Some("exit 3"));
+        assert_eq!(why("failed/ab/2").as_deref(), Some("timeout: after 1s"));
+        assert_eq!(why("failed/ab/3").as_deref(), Some("oom"));
+        assert_eq!(why("failed/ab/4"), None);
+    }
+}

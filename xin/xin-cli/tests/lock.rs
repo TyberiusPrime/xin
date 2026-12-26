@@ -119,6 +119,14 @@ fn adopted_data_replaces_a_netbuilds_pin() {
     let o = xin(dir, &["lock", "show", "net"]);
     assert!(text(&o).contains(&adopted), "{}", text(&o));
 
+    // Again: it is the pin already.
+    let o = xin(dir, &["lock", "adopt", "net", fixed.to_str().unwrap()]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("already pinned to") && out.contains("nothing to do"),
+        "{out}"
+    );
+
     // Only netbuilds.
     let o = xin(dir, &["lock", "adopt", "job", fixed.to_str().unwrap()]);
     assert!(!o.status.success());
@@ -225,4 +233,50 @@ fn jobs_that_share_a_pin_are_updated_together() {
         "{out}"
     );
     assert!(out.contains("removed 1 pin(s)"), "{out}");
+}
+
+/// What the lock commands print, and what they say when there is nothing.
+#[test]
+fn pins_listed_shown_and_forgotten() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let o = xin(dir, &["lock", "list"]);
+    assert!(
+        !o.status.success() && text(&o).contains("xin.lock: no lock file here"),
+        "{}",
+        text(&o)
+    );
+    fetch_project(dir);
+    let list = text(&xin(dir, &["lock", "list"]));
+    assert!(
+        list.contains("# used by one, two, pinned ") && list.contains("# used by three, pinned "),
+        "{list}"
+    );
+    let show = text(&xin(dir, &["lock", "show", "two"]));
+    assert!(
+        show.contains("shared.txt") && !show.contains("other.txt"),
+        "{show}"
+    );
+    let o = xin(dir, &["lock", "show", "thre"]);
+    let out = text(&o);
+    assert!(
+        !o.status.success()
+            && out.contains("no pin is used by thre")
+            && out.contains("did you mean: three?"),
+        "{out}"
+    );
+    let o = xin(dir, &["lock", "update", "nothing-like-it"]);
+    assert!(!o.status.success());
+    assert_eq!(text(&o), "xin: no pin is used by nothing-like-it\n");
+    for want in [
+        "removed 2 pin(s); the next build pins again\n",
+        "no pins to remove\n",
+    ] {
+        let o = xin(dir, &["lock", "update", "--all"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(text(&o), want);
+    }
 }

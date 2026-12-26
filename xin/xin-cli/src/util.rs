@@ -71,4 +71,10 @@ mod tests {
         assert!(parse_duration("1.5s").is_err());
         assert!(parse_duration("ms").is_err());
     }
+
+    #[test]
+    fn sizes_on_the_command_line() {
+        assert_eq!(parse_memory("512M"), Ok(512 << 20));
+        assert!(parse_memory("much").is_err_and(|e| e.contains("not a size: much")));
+    }
 }

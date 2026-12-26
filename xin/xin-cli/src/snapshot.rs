@@ -1363,6 +1363,20 @@ fn table_with(
         }
         return;
     }
+    for l in table_lines(header, rows, right, group, notes) {
+        println!("{l}");
+    }
+}
+
+/// The lines of [`table_with`] on a terminal.
+fn table_lines(
+    header: &[&str],
+    rows: &[Vec<String>],
+    right: usize,
+    group: Option<(usize, &str)>,
+    notes: &[(usize, String)],
+) -> Vec<String> {
+    let mut lines = Vec::new();
     // Columns empty in every row go (with a header only, there's nothing to show).
     let keep: Vec<usize> = (0..header.len())
         .filter(|&i| {
@@ -1401,7 +1415,8 @@ fn table_with(
                 out.extend(std::iter::repeat_n(' ', pad + 2));
             }
         }
-        println!("{}", out.trim_end());
+        out.truncate(out.trim_end().len());
+        out
     };
     if let Some((g, label)) = group
         && g < width.len()
@@ -1411,23 +1426,24 @@ fn table_with(
         let span: usize = width[g..].iter().map(|w| w + 2).sum::<usize>() - 2;
         let label = format!(" {label} ");
         let fill = span.saturating_sub(label.chars().count());
-        println!(
+        lines.push(format!(
             "{}{}{label}{}",
             " ".repeat(indent),
             "─".repeat(fill / 2),
             "─".repeat(fill - fill / 2)
-        );
+        ));
     }
-    line(&mut header.iter().copied());
+    lines.push(line(&mut header.iter().copied()));
     for (i, r) in rows.iter().enumerate() {
         for (_, n) in notes.iter().filter(|(at, _)| *at == i) {
-            println!("{n}");
+            lines.push(n.clone());
         }
-        line(&mut r.iter().map(String::as_str));
+        lines.push(line(&mut r.iter().map(String::as_str)));
     }
     for (_, n) in notes.iter().filter(|(at, _)| *at >= rows.len()) {
-        println!("{n}");
+        lines.push(n.clone());
     }
+    lines
 }
 
 /// Where snapshots were pruned (D-105), as notes for a history table: merged where nothing
@@ -2209,5 +2225,90 @@ mod tests {
             changes(&built, &job("built", "a", "j")),
             ["recipe changed, same outputs (early cutoff)"]
         );
+    }
+
+    fn entry(fields: &[(&str, &str)]) -> BTreeMap<String, Value> {
+        fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::str(*v)))
+            .collect()
+    }
+
+    fn parsed(json: &str) -> BTreeMap<String, Value> {
+        obj(&Value::decode_lenient(json.as_bytes()).unwrap())
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn a_jobs_line() {
+        assert_eq!(short("oh_123456789012"), "oh_123456789012");
+        assert_eq!(short("oh_1234567890123"), "oh_123456789012");
+        assert_eq!(short("odd"), "odd");
+        let ih = "ih_0123456789abcdef";
+        let mut built = parsed(r#"{"outputs": {"out": "oh_aa", "log": "oh_bb"}}"#);
+        built.extend(entry(&[("state", "built"), ("ih", ih), ("store", "lab")]));
+        built.insert("conflict".into(), Value::Bool(true));
+        let leaf = entry(&[("state", "resolved"), ("nix_path", "/nix/store/x")]);
+        let failed = entry(&[("state", "failed"), ("ih", ih), ("why", "exit 1\nmore")]);
+        let cols = Cols::of([&built, &leaf, &failed]);
+        assert_eq!(
+            [&built, &leaf, &failed].map(|j| job_line(j, cols)),
+            [
+                "built     ih_0123456789ab  log=oh_bb out=oh_aa  [store lab]  CONFLICT",
+                "resolved                   /nix/store/x",
+                "failed    ih_0123456789ab  (exit 1)",
+            ]
+        );
+        // Without a recipe among them, no column for one.
+        assert_eq!(job_line(&leaf, Cols::of([&leaf])), "resolved  /nix/store/x");
+    }
+
+    #[test]
+    fn the_version_control_a_snapshot_names() {
+        let jj = parsed(
+            r#"{"project_vcs": {"jj": {"change": "abcdefghijkl", "commit": "0123456789abcdef",
+                "op": "fedcba98765432"}}}"#,
+        );
+        assert_eq!(vcs_str(&jj), "jj abcdefgh 0123456789");
+        assert_eq!(jj_op(&jj).as_deref(), Some("fedcba987654"));
+        let git = |dirty| {
+            parsed(&format!(
+                r#"{{"project_vcs": {{"git": "0123456789abcdef", "dirty": {dirty}}}}}"#
+            ))
+        };
+        assert_eq!(vcs_str(&git(false)), "git 0123456789");
+        assert_eq!(vcs_str(&git(true)), "git 0123456789 (dirty)");
+        assert_eq!(jj_op(&git(true)), None);
+        assert_eq!(vcs_str(&parsed("{}")), "");
+    }
+
+    /// On a terminal: no empty columns, counts to the right under their label, notes between.
+    #[test]
+    fn a_table_on_a_terminal() {
+        let rows = [
+            ["mon", "", "x", "1", "", ""],
+            ["tuesday", "", "", "20", "", "3"],
+        ]
+        .map(|r| r.map(str::to_owned).to_vec());
+        let notes = [(1, "-- pruned".to_owned()), (2, "-- end".to_owned())];
+        assert_eq!(
+            table_lines(
+                &["WHEN", "REFS", "TAG", "BUILT", "CACHED", "FAILED"],
+                &rows,
+                3,
+                Some((3, "J")),
+                &notes
+            ),
+            [
+                "              ───── J ─────",
+                "WHEN     TAG  BUILT  FAILED",
+                "mon      x        1",
+                "-- pruned",
+                "tuesday          20       3",
+                "-- end",
+            ]
+        );
+        assert_eq!(table_lines(&["A", "B"], &[], 9, None, &[]), ["A  B"]);
     }
 }

@@ -848,6 +848,14 @@ fn job_diff_shows_how_a_job_changed() {
         !ok && out.contains("is the latest with a result of a: nothing to compare"),
         "{out}"
     );
+    let (ok, out) = diff(&["a", "3"]);
+    assert!(
+        !ok && out.contains("run 3 is a's latest successful run")
+            && out.contains("Its other successful runs: 1, 2 (see `xin job log 'a' --list`)"),
+        "{out}"
+    );
+    let (ok, out) = diff(&["a", "2", "2"]);
+    assert!(!ok && out.contains("both are run 2: "), "{out}");
     let (ok, out) = diff(&["a", "9"]);
     assert!(!ok && out.contains("a has no run 9 (it has 3"), "{out}");
     // Cached: the run that made it, and the same result. Failed: nothing to compare.

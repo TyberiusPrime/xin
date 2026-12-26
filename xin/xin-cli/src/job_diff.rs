@@ -1081,4 +1081,52 @@ mod tests {
             ]
         );
     }
+
+    /// Lists of one length item by item, others whole; the changed places of a long script.
+    #[test]
+    fn lists_and_long_scripts() {
+        let v = |s: &str| Value::decode_lenient(s.as_bytes()).unwrap();
+        let diff = |a: &Value, b: &Value| {
+            let mut out = vec![];
+            value_diff("x", Some(a), Some(b), &mut out);
+            out
+        };
+        assert_eq!(
+            diff(&v(r#"["a", "b"]"#), &v(r#"["a", "c"]"#)),
+            ["x[1]: \"b\"", "    → \"c\""]
+        );
+        // The second line of a value is under its first.
+        assert_eq!(
+            diff(&v(r#"["a"]"#), &v("[]")),
+            ["x: [\n       \"a\"\n     ]", " → []"]
+        );
+        let lines = |changed: &[usize]| {
+            let l = (0..20).map(|i| match changed.contains(&i) {
+                true => format!("new {i}\n"),
+                false => format!("{i}\n"),
+            });
+            Value::str(l.collect::<String>())
+        };
+        let out = diff(&lines(&[]), &lines(&[0, 19]));
+        assert_eq!(
+            out,
+            [
+                "x:",
+                "  - 0",
+                "  + new 0",
+                "    1",
+                "    2",
+                "  ...",
+                "    17",
+                "    18",
+                "  - 19",
+                "  + new 19",
+            ]
+        );
+        // One line that became several is a line diff too.
+        assert_eq!(
+            diff(&Value::str("a\n"), &Value::str("b")),
+            ["x:", "  - a", "  + b"]
+        );
+    }
 }
