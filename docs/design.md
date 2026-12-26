@@ -5746,10 +5746,11 @@ How it is made:
 - A snapshot's result has the nested locks after the build (`nested_locks`); `xin snapshot clone` and
   `xin check` use them. `xin lock show`, `update` and `adopt` find a nested job's lock.
 - `xin store nix archive` covers our own lock only.
+- **What our snapshots keep** of it follows the same rules as for our own jobs, and as in the project itself: the
+  build closure (D-148) without what is `ephemeral` there (D-115). No cutoff at the nested exports: whoever finds
+  an intermediate too big marks it, in the nested project or from outside (`set(ephemeral=True)`). What its own
+  store has is used there, not copied; our root in that store keeps it.
 
 **Open** (D-190 to D-194):
-- What our snapshots keep of a nested project. Now each keeps its whole build closure (D-148), all of the
-  nested intermediates included. A cutoff at the nested exports, to be chosen per `nest`, would be a new kind
-  of keeping, which D-148 did away with. With a shared store, the nested project's own history keeps them.
 - Export names and job ids share a namespace on the command line (`xin build qc`; a job and an export `qc` are
   an error, D-61).

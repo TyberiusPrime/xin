@@ -421,3 +421,40 @@ s["one"].export("s")
         ["nixpkgs/less", "s/nixpkgs/busybox", "s/nixpkgs/more"]
     );
 }
+
+/// What is ephemeral in the nested project (D-115) is in ours, whichever store it was built in, and
+/// what its own store has isn't copied.
+#[test]
+fn ephemeral_jobs_stay_so() {
+    let Some(p) = Projects::new() else { return };
+    let program = r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+big = sh.build("big", script=t"echo big > b", ephemeral=True)
+mid = sh.build("mid", script=t"cat {big}/b > m")
+sh.build("counts", script=t"cat {mid}/m > n.txt", export=True)
+"#;
+    p.run("shared", program);
+    p.run("own", &program.replace("echo big", "echo own"));
+    let (ok, out) = p.xin_in("runs/own", &["build"]);
+    assert!(ok, "{out}");
+    p.program("for n in ('shared', 'own'):\n    xin.nest(n, f'runs/{n}', export=True)\n");
+    p.ok(&["build"]);
+    p.ok(&["store", "gc"]);
+    let out = p.ok(&["build"]);
+    assert!(!out.contains("built "), "{out}");
+    for run in ["shared", "own"] {
+        let big = p.ok(&["job", "show", &format!("{run}/big")]);
+        assert!(
+            big.contains("ephemeral") && big.contains("not in the store"),
+            "{big}"
+        );
+        let mid = p.ok(&["job", "show", &format!("{run}/mid")]);
+        assert!(!mid.contains("not in the store"), "{mid}");
+        assert_eq!(
+            mid.contains("runs/own/.xin/store/o/"),
+            run == "own",
+            "{mid}"
+        );
+    }
+}

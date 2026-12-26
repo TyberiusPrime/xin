@@ -55,6 +55,10 @@ Everything runs as `xin build` in that folder would run it: with its paths, its 
 `xin.project.follow` doesn't reach in) and its `xin.lock`. New pins are written to that lock, so
 the project gives the same results on its own.
 
+Intermediates are kept as in the project itself: a job that is `ephemeral` there is here, too. To
+drop more of them, mark them from here: `xin.node("batch1/sorted").set(ephemeral=True)`. What
+the project's own store has isn't copied into yours, but used where it is.
+
 `xin watch` rebuilds when the nested programs or their data change, and your snapshots keep their
 programs and locks with yours.
 
