@@ -99,24 +99,27 @@ pub(crate) fn run(cx: &Ctx, cmd: LockCmd) -> Res<ExitCode> {
         }
         LockCmd::Update { jobs, all, lock } => {
             let mut l = LockFile::load(&lock).pass()?;
-            let mut n = if all { l.unpin_all() } else { 0 };
-            let mut missing = 0;
-            for j in &jobs {
-                let k = l.unpin_job(j);
-                if k == 0 {
-                    eprintln!("xin: {}", not_found(&l, j));
-                    missing += 1;
-                }
-                n += k;
+            // Said before anything is removed: jobs may share a pin, which goes with the first.
+            let missing: Vec<&String> = jobs
+                .iter()
+                .filter(|j| !l.entries().any(|(_, e)| e.used_by.contains(*j)))
+                .collect();
+            for j in &missing {
+                eprintln!("xin: {}", not_found(&l, j));
             }
+            let n: usize = if all {
+                l.unpin_all()
+            } else {
+                jobs.iter().map(|j| l.unpin_job(j)).sum()
+            };
             if n > 0 {
                 l.save().pass()?;
                 println!("removed {n} pin(s); the next build pins again");
             }
-            if n == 0 && missing == 0 {
+            if n == 0 && missing.is_empty() {
                 println!("no pins to remove");
             }
-            if missing > 0 {
+            if !missing.is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
         }
