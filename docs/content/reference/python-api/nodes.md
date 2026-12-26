@@ -78,13 +78,17 @@ carries everything its jobs need.
 ### `Node.export` {#Node.export}
 
 ```python
-def Node.export(export: Export = True) -> Node
+def Node.export(export: Export = True, *, name: str | None = None) -> Node
 ```
 
 Add this node to an export, as `export=` where it is declared does ([`Export`](types.md#Export)): `True`
 its `out` to `default`, `"tools"` to `tools`, `{"out": True, "dev": True}` those outputs
 to `default`, `False` nothing. The node, for chaining:
 `tool = nixpkgs.pkg("samtools").export()`.
+
+`name` is the result's name, its job id if not given: `count.export(name="counts")` is
+`results/counts`, whatever the job is called and however it is renamed. Like an id, it is
+below the current `under`. One export can't have two jobs under one name.
 
 ### `Node.set` {#Node.set}
 
@@ -184,11 +188,11 @@ The interpreter at `sub` in this output; see [`Node.builder`](#Node.builder).
 ### `Output.export` {#Output.export}
 
 ```python
-def Output.export(export: Export = True) -> Output
+def Output.export(export: Export = True, *, name: str | None = None) -> Output
 ```
 
 Add this output to an export: `True` to `default`, `"figures"` to `figures`, `False`
-nothing; see [`Node.export`](#Node.export).
+nothing; see [`Node.export`](#Node.export), also for `name`.
 
 ## `xin.XinError` {#XinError}
 

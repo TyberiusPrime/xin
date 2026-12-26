@@ -1088,6 +1088,95 @@ fn configure_fetch_twice() {
     );
 }
 
+/// `export(name=)`: results have names of their own (D-193).
+#[test]
+fn exports_name_their_results() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    let head = r#"import xin
+a = xin.ingest("raw/a", "a.txt")
+b = xin.literal("deep/b", "b\n")
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        let graph: String = fs::read_to_string(dir.join("xin.json"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        (o.status.success(), text(&o), graph)
+    };
+    let (ok, out, graph) = eval(
+        r#"
+a.export(name="counts").export("qc", name="tables/a").export("qc")
+with xin.under("lib"):
+    b.out("out").export(name="b")
+xin.export("all", xin.exports["default"], xin.exports["qc"])
+xin.unexport("all", a)
+b.export("two", name="x")
+b.export("two", name="y")
+xin.unexport("two", xin.exports["one"])
+b.export("one", name="x")
+"#,
+    );
+    assert!(ok, "{out}");
+    for want in [
+        r#""default":{"counts":{"job":"raw/a","outputs":["out"]},"lib/b":{"job":"deep/b","outputs":["out"]}}"#,
+        r#""qc":{"raw/a":["out"],"tables/a":{"job":"raw/a","outputs":["out"]}}"#,
+        r#""all":{"lib/b":{"job":"deep/b","outputs":["out"]}}"#,
+        r#""two":{"y":{"job":"deep/b","outputs":["out"]}}"#,
+    ] {
+        assert!(graph.contains(want), "{want}: {graph}");
+    }
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("results/counts/a.txt")).unwrap(),
+        "a"
+    );
+    assert!(fs::exists(dir.join("results/lib/b")).unwrap());
+    assert!(!fs::exists(dir.join("results/raw")).unwrap());
+    let o = xin(dir, &["build", "qc", "deep/b"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(fs::exists(dir.join("results-adhoc/tables/a/a.txt")).unwrap());
+    let o = xin(dir, &["job", "show", "raw/a"]);
+    assert!(
+        text(&o).contains("exports  default as counts, qc as raw/a and tables/a"),
+        "{}",
+        text(&o)
+    );
+
+    for (program, says) in [
+        (
+            "a.export(name='n')\nb.export(name='n')",
+            &[
+                "export 'default': two results are named 'n', the jobs raw/a and deep/b",
+                "xinfile.py:4",
+                "xinfile.py:5",
+            ][..],
+        ),
+        (
+            "a.export(name='n')\nb.export(name='n/m')",
+            &["'n/m' lies inside 'n'"],
+        ),
+        ("a.export(name='/n')", &["doesn't start with `/`"]),
+        (
+            "a.export(name='n m')",
+            &["Node('raw/a').export('n m'): want the result's name"],
+        ),
+    ] {
+        let (ok, out, _) = eval(program);
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
+}
+
 /// `export=` on every kind of node, and `node.export()` (D-90).
 #[test]
 fn export_from_any_node() {

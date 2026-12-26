@@ -388,15 +388,30 @@ fn graph_of(store: &Store, snap: &Snap) -> Option<xin_graph::Graph> {
     xin_graph::parse(&text).ok()
 }
 
-/// The exports (D-61) of the graph that have `job`.
-fn exports_of(graph: Option<&xin_graph::Graph>, job: &str) -> Vec<String> {
+/// The exports (D-61) of the graph that have `job`, and its names there (D-193).
+fn exports_of(graph: Option<&xin_graph::Graph>, job: &str) -> Vec<(String, Vec<String>)> {
     graph.map_or_else(Vec::new, |g| {
         g.exports
             .iter()
-            .filter(|(_, e)| e.contains_key(job))
-            .map(|(n, _)| n.clone())
+            .map(|(n, e)| {
+                let names = e.iter().filter(|(_, r)| r.job == job);
+                (n.clone(), names.map(|(name, _)| name.clone()).collect())
+            })
+            .filter(|(_, names): &(_, Vec<String>)| !names.is_empty())
             .collect()
     })
+}
+
+/// `default, qc as counts`: the names only where they aren't the job's id.
+fn exports_row(job: &str, exports: &[(String, Vec<String>)]) -> String {
+    let one = |(n, names): &(String, Vec<String>)| {
+        if names.iter().eq([job]) {
+            n.clone()
+        } else {
+            format!("{n} as {}", names.join(" and "))
+        }
+    };
+    exports.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 /// Is `job` ephemeral (D-115) in the graph: no snapshot keeps its outputs.
@@ -819,7 +834,10 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
         put("snapshot", Value::str(snap.to_string()));
         put("declared", strs(&declared));
         put("changed", changes_json(&changes));
-        put("exports", strs(&exports));
+        put(
+            "exports",
+            Value::Array(exports.iter().map(|(n, _)| Value::str(n)).collect()),
+        );
         put("ephemeral", Value::Bool(ephemeral));
         put("ih", ih.map_or(Value::Null, Value::id));
         put("from", opt(from));
@@ -848,7 +866,7 @@ fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> R
     }
     print_changes(&changes);
     if !exports.is_empty() {
-        row("exports", &exports.join(", "));
+        row("exports", &exports_row(job, &exports));
     }
     if let Some(ih) = &ih {
         row("ih", &style::faint(&ih.to_string()));
@@ -1054,7 +1072,10 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         );
         put("declared", strs(&declared));
         put("changed", changes_json(&changes));
-        put("exports", strs(&exports));
+        put(
+            "exports",
+            Value::Array(exports.iter().map(|(n, _)| Value::str(n)).collect()),
+        );
         put("ephemeral", Value::Bool(ephemeral));
         put("ih", Value::id(ih));
         put("recipe", Value::str(abs_path(&store.recipe_path(&ih))));
@@ -1160,7 +1181,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
     }
     print_changes(&changes);
     if !exports.is_empty() {
-        row("exports", &exports.join(", "));
+        row("exports", &exports_row(job, &exports));
     }
     row("ih", &style::faint(&ih.to_string()));
     row(

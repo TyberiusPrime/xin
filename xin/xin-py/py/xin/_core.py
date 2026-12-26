@@ -332,12 +332,16 @@ class Node:
         carries everything its jobs need."""
         return Builder(SubPath(self, sub), lang, base)
 
-    def export(self, export: Export = True) -> Node:
+    def export(self, export: Export = True, *, name: str | None = None) -> Node:
         """Add this node to an export, as `export=` where it is declared does (`Export`): `True`
         its `out` to `default`, `"tools"` to `tools`, `{"out": True, "dev": True}` those outputs
         to `default`, `False` nothing. The node, for chaining:
-        `tool = nixpkgs.pkg("samtools").export()`."""
-        return export_as(self, export)
+        `tool = nixpkgs.pkg("samtools").export()`.
+
+        `name` is the result's name, its job id if not given: `count.export(name="counts")` is
+        `results/counts`, whatever the job is called and however it is renamed. Like an id, it is
+        below the current `under`. One export can't have two jobs under one name."""
+        return export_as(self, export, name)
 
     def set(self, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build` (of a fetch:
@@ -443,10 +447,10 @@ class Output:
         """The interpreter at `sub` in this output; see `Node.builder`."""
         return Builder(SubPath(self, sub), lang, base)
 
-    def export(self, export: Export = True) -> Output:
+    def export(self, export: Export = True, *, name: str | None = None) -> Output:
         """Add this output to an export: `True` to `default`, `"figures"` to `figures`, `False`
-        nothing; see `Node.export`."""
-        export_as(self, export)
+        nothing; see `Node.export`, also for `name`."""
+        export_as(self, export, name)
         return self
 
     def __eq__(self, other: object) -> bool:
@@ -2317,10 +2321,17 @@ class State:
             if name not in self.exports:
                 raise XinError(f"xin.unexport({name!r}): there is no such export{known_exports(self)}\n{where(ops[0].stack, 'unexported')}")
         exported = {name: self._export(name) for name in sorted(self.exports)}
-        kept = self.kept({id for jobs in exported.values() for id in jobs})
+        kept = self.kept({r.job for results in exported.values() for r in results.values()})
         g = self.graph(kept, checked=False)
         if exported:
-            g["exports"] = exported
+            g["exports"] = {
+                name: {
+                    # The short form for one named after its job.
+                    as_: sorted(r.outputs) if as_ == r.job else {"job": r.job, "outputs": sorted(r.outputs)}
+                    for as_, r in results.items()
+                }
+                for name, results in exported.items()
+            }
         self.check_sets()
         self.check_replaces()
         for id, (snap, stack) in self.frozen.items():
@@ -2345,43 +2356,49 @@ class State:
         return g
 
 
-    def export_jobs(self, name: str, chain: tuple[str, ...]) -> dict[str, tuple[set[str], Stack]]:
-        """Export `name`'s jobs: job id → (outputs, where it was added). Its additions (other
+    def export_results(self, name: str, chain: tuple[str, ...]) -> dict[str, Result]:
+        """Export `name`'s results, by their names (D-193). Its additions (other
         exports, `xin.exports[...]`, taken in whole), then its removals (`xin.unexport`).
         `chain`: the exports that take this one in, to find cycles."""
         if name in chain:
             raise XinError(f"exports take each other in: {' → '.join((*chain, name))}\n{where(self.exports[name][0].stack, 'exported')}")
-        jobs: dict[str, tuple[set[str], Stack]] = {}
+        results: dict[str, Result] = {}
         for op in self.exports[name]:
-            for id, out in op.resolve(self, (*chain, name)):
+            for as_, id, out in op.resolve(self, (*chain, name)):
                 n = self.nodes[id]
                 outs = self.effective(n).get("outputs", ["out"]) if n.kind in BUILDS else ["out"]
                 if out not in outs:
                     hint = ': name the outputs (`export={"pdf": True}`, or `node.out("pdf")`)' if out == "out" else ""
                     raise XinError(f"export {name!r}: {id} has no output {out!r} (it has: {', '.join(outs)}){hint}\n{where(op.stack, 'exported')}")
-                jobs.setdefault(id, (set(), op.stack))[0].add(out)
+                r = results.setdefault(as_, Result(id, set(), op.stack))
+                if r.job != id:
+                    raise XinError(
+                        f"export {name!r}: two results are named {as_!r}, the jobs {r.job} and {id}\n"
+                        f"{where(r.stack, r.job)}\n{where(op.stack, id)}"
+                    )
+                r.outputs.add(out)
         for op in self.unexports.get(name, []):
-            op.remove(self, name, jobs, (*chain, name))
-        return jobs
+            op.remove(self, name, results, (*chain, name))
+        return results
 
-    def _export(self, name: str) -> dict[str, list[str]]:
-        """An export as the graph writes it, checked as xin checks it, with stacks."""
+    def _export(self, name: str) -> dict[str, Result]:
+        """An export's results, checked as xin checks them, with stacks."""
         ops = self.exports[name]
         if name in self.nodes:
             raise XinError(f"export {name!r}: a node has this id too\n{self.nodes[name].declared()}\n{where(ops[0].stack, 'exported')}")
         if name == "adhoc" or name.endswith(("-live", "-partial")):
             raise XinError(f"export {name!r}: names can't be `adhoc` or end in `-live` or `-partial`\n{where(ops[0].stack, 'exported')}")
-        jobs = self.export_jobs(name, ())
-        for id, (_, st) in sorted(jobs.items()):
-            parent = id
+        results = dict(sorted(self.export_results(name, ()).items()))
+        for as_, r in results.items():
+            parent = as_
             while "/" in parent:
                 parent = parent.rsplit("/", 1)[0]
-                if parent in jobs:
+                if parent in results:
                     raise XinError(
-                        f"export {name!r}: {id!r} lies inside {parent!r}, which is exported too (a link can't hold entries)\n"
-                        f"{where(jobs[parent][1], parent)}\n{where(st, id)}"
+                        f"export {name!r}: {as_!r} lies inside {parent!r}, which is exported too (a link can't hold entries)\n"
+                        f"{where(results[parent].stack, parent)}\n{where(r.stack, as_)}"
                     )
-        return {id: sorted(outs) for id, (outs, _) in sorted(jobs.items())}
+        return results
 
 
 def _drv(kind: str) -> tuple[str, ...]:
@@ -2591,10 +2608,14 @@ def under(
             _prefix.reset(tok)
 
 
-def _clone_id(id: object, what: str, stack: Stack) -> str:
+def _own_id(id: object, what: str, whose: str, verb: str, stack: Stack) -> str:
     if not isinstance(id, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", s) for s in no_slash(id).split("/")):
-        raise XinError(f"{what}({id!r}): want the copy's job id: `/`-separated segments of [A-Za-z0-9._+-]\n{where(stack, 'cloned')}")
+        raise XinError(f"{what}({id!r}): want {whose}: `/`-separated segments of [A-Za-z0-9._+-]\n{where(stack, verb)}")
     return full_id(id)
+
+
+def _clone_id(id: object, what: str, stack: Stack) -> str:
+    return _own_id(id, what, "the copy's job id", "cloned", stack)
 
 
 class Selection:
@@ -2724,21 +2745,29 @@ type Exportable = Node | Output | Selection | ExportRef | str
 a job id."""
 
 
+class Result(NamedTuple):
+    """One of an export's results: a job's outputs, and where it was first added."""
+
+    job: str
+    outputs: set[str]
+    stack: Stack
+
+
 class ExportOp:
-    __slots__ = ("stack", "what")
+    __slots__ = ("name", "stack", "what")
 
-    def __init__(self, what: Exportable, stack: Stack) -> None:
-        self.what, self.stack = what, stack
+    def __init__(self, what: Exportable, stack: Stack, name: str | None = None) -> None:
+        self.what, self.stack, self.name = what, stack, name
 
-    def resolve(self, state: State, chain: tuple[str, ...]) -> list[tuple[str, str]]:
-        """(job id, output) pairs; globs, ids and other exports are matched now, when the graph
+    def resolve(self, state: State, chain: tuple[str, ...]) -> list[tuple[str, str, str]]:
+        """(result's name, job id, output); globs, ids and other exports are matched now, when the graph
         is written."""
         match self.what:
             case ExportRef():
                 if self.what.name not in state.exports:
                     raise XinError(f"xin.exports[{self.what.name!r}]: there is no such export{known_exports(state)}\n{where(self.stack, 'exported')}")
-                jobs = state.export_jobs(self.what.name, chain)
-                return [(id, out) for id, (outs, _) in sorted(jobs.items()) for out in sorted(outs)]
+                results = state.export_results(self.what.name, chain)
+                return [(as_, r.job, out) for as_, r in sorted(results.items()) for out in sorted(r.outputs)]
             case Node():
                 pairs = [(self.what.id, "out")]
             case Output():
@@ -2753,45 +2782,49 @@ class ExportOp:
         for id, _ in pairs:
             if id not in state.nodes:
                 raise XinError(f"exports {id!r}, which is never declared\n{where(self.stack, 'exported')}")
-        return pairs
+        return [(self.name or id, id, out) for id, out in pairs]
 
-    def remove(self, state: State, name: str, jobs: dict[str, tuple[set[str], Stack]], chain: tuple[str, ...]) -> None:
-        """Take this out of export `name`'s `jobs` (`xin.unexport`): a node, id or glob the whole
+    def remove(self, state: State, name: str, results: dict[str, Result], chain: tuple[str, ...]) -> None:
+        """Take this out of export `name`'s `results` (`xin.unexport`): a node, id or glob the whole
         job, an output that output, an export what it has. What isn't in it is an error."""
+        def drop(as_: str, out: str) -> None:
+            results[as_].outputs.discard(out)
+            if not results[as_].outputs:
+                del results[as_]
+
         def missing(what: str) -> XinError:
             return XinError(f"xin.unexport({name!r}): {what} isn't in the export\n{where(self.stack, 'unexported')}")
 
         match self.what:
             case Output():
-                outs = jobs.get(self.what.id, (set[str](), ()))[0]
-                if self.what.name not in outs:
+                names = [as_ for as_, r in results.items() if r.job == self.what.id and self.what.name in r.outputs]
+                if not names:
                     raise missing(f"{self.what.id}:{self.what.name}")
-                outs.discard(self.what.name)
-                if not outs:
-                    del jobs[self.what.id]
+                for as_ in names:
+                    drop(as_, self.what.name)
             case Selection():
                 rx = _glob(self.what.pattern)
-                ids = [id for id in jobs if rx.fullmatch(id)]
-                if not ids:
+                names = [as_ for as_, r in results.items() if rx.fullmatch(r.job)]
+                if not names:
                     raise missing(f"nothing that {self.what.pattern!r} matches")
-                for id in ids:
-                    del jobs[id]
+                for as_ in names:
+                    del results[as_]
             case ExportRef():
                 if self.what.name not in state.exports:
                     raise XinError(f"xin.exports[{self.what.name!r}]: there is no such export{known_exports(state)}\n{where(self.stack, 'unexported')}")
-                pairs = [(id, out) for id, (outs, _) in state.export_jobs(self.what.name, chain).items() for out in outs]
-                if not any(out in jobs.get(id, (set[str](), ()))[0] for id, out in pairs):
+                other = state.export_results(self.what.name, chain)
+                both = [(as_, o) for as_, r in other.items() if as_ in results and results[as_].job == r.job for o in r.outputs & results[as_].outputs]
+                if not both:
                     raise missing(f"nothing of export {self.what.name!r}")
-                for id, out in pairs:
-                    if id in jobs:
-                        jobs[id][0].discard(out)
-                        if not jobs[id][0]:
-                            del jobs[id]
+                for as_, out in both:
+                    drop(as_, out)
             case Node() | str():
                 id = self.what.id if isinstance(self.what, Node) else self.what
-                if id not in jobs:
+                names = [as_ for as_, r in results.items() if r.job == id]
+                if not names:
                     raise missing(id)
-                del jobs[id]
+                for as_ in names:
+                    del results[as_]
 
 
 class ExportRef:
@@ -2842,10 +2875,10 @@ def export(name: str, *what: Exportable) -> None:
     `xin.tree["qc/*"]` (each match's `out`); ids and globs are resolved when the graph is
     written. A job that exports only `out` appears at its job id, otherwise each output at
     `<job id>/<output>`. Exporting a job twice adds up its outputs; a job id inside another
-    exported one (`a` and `a/b`) is an error.
+    exported one (`a` and `a/b`) is an error. For another name than the job id:
+    `node.export("qc", name="counts")` (`Node.export`).
     """
-    stack = user_stack()
-    _export_ops(STATE.exports, "export", name, what, stack)
+    _export_ops(STATE.exports, "export", name, what, user_stack())
 
 
 def unexport(name: str, *what: Exportable) -> None:
@@ -2864,7 +2897,7 @@ def unexport(name: str, *what: Exportable) -> None:
     _export_ops(STATE.unexports, "unexport", name, what, user_stack())
 
 
-def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Sequence[Exportable], stack: Stack) -> None:
+def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Sequence[Exportable], stack: Stack, as_: str | None = None) -> None:
     if not isinstance(name, str) or not name.strip("/"):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise XinError(f"{verb}: the export's name is a non-empty str (\"default\", \"qc\"), not {name!r}\n{where(stack, verb + 'ed')}")
     mapped = mapped_export(name.lstrip("/"), stack)
@@ -2880,7 +2913,7 @@ def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Seq
             raise XinError(
                 f"{verb} {mapped!r}: can't {verb} {w!r} (a node, an output, a job id, xin.tree[...] or xin.exports[...])\n{where(stack, verb + 'ed')}"
             )
-        ops.append(ExportOp(w, stack))
+        ops.append(ExportOp(w, stack, as_))
 
 
 type Export = bool | str | Mapping[str, bool]
@@ -2889,8 +2922,14 @@ export; an export's name (`"tools"`): its `out` there; a dict of outputs (`{"pdf
 True}`): those to `default`; `False`: nowhere."""  # D-90
 
 
-def export_as[N: (Node, Output)](n: N, export_: Export) -> N:
-    """Apply an `Export` to `n`, a node or one output; `n`, for chaining."""
+def export_as[N: (Node, Output)](n: N, export_: Export, name: str | None = None) -> N:
+    """Apply an `Export` to `n`, a node or one output; `n`, for chaining. `name`: of the result (D-193)."""
+    stack = user_stack()
+    as_ = _own_id(name, f"{n!r}.export", "the result's name", "exported", stack) if name is not None else None
+
+    def export(to: str, *what: Node | Output) -> None:
+        _export_ops(STATE.exports, "export", to, what, stack, as_)
+
     if export_ is True:
         export("default", n)
     elif isinstance(export_, str) and export_:
@@ -2902,8 +2941,8 @@ def export_as[N: (Node, Output)](n: N, export_: Export) -> N:
         export("default", *(n.out(o) for o, on in export_.items() if on))
     elif export_ is not False:
         what = "True, False or an export's name" if isinstance(n, Output) else "True, False, an export's name, or a dict of outputs"
-        name = f"{n.id}^{n.name}" if isinstance(n, Output) else n.id
-        raise XinError(f"{name}: export is {what}, not {export_!r}\n{where(user_stack(), 'declared')}")
+        at = f"{n.id}^{n.name}" if isinstance(n, Output) else n.id
+        raise XinError(f"{at}: export is {what}, not {export_!r}\n{where(user_stack(), 'declared')}")
     return n
 
 

@@ -242,6 +242,13 @@ with xin.under("qc/b", export={"default": "qc", "plots": False}):
 xin.unexport("default", xin.tree["qc/*/plot"])  # take out what you don't want
 ```
 
+A result appears under its job id. Give it a name of its own, and you can rename the job without
+moving the result:
+
+```python
+sh.build("count_v2", …).export(name="counts")   # results/counts; under "qc/a": results/qc/a/counts
+```
+
 ## A library from elsewhere
 
 `xin.use` takes a node too: a library fetched like data, pinned in `xin.lock`. This is how

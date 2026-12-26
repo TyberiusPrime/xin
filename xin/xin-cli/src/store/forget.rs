@@ -52,7 +52,9 @@ pub fn forget(
     let mut notes: Vec<String> = vec![];
     for w in what {
         let named: Option<Vec<String>> = match &graph {
-            Some(g) if g.exports.contains_key(w) => Some(g.exports[w].keys().cloned().collect()),
+            Some(g) if g.exports.contains_key(w) => {
+                Some(g.exports[w].values().map(|r| r.job.clone()).collect())
+            }
             Some(g) if xin_graph::glob::is_glob(w) => {
                 let glob = xin_graph::glob::glob_matcher(w).pass()?;
                 Some(

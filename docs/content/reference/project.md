@@ -21,7 +21,7 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 | `.xin/editor.json` | the roots whose `pyproject.toml` entries `xin.project.editor` wrote | no |
 | `.xin/views/xin-ifd/` | what the program read (`await xin.read…`) | no |
 | `.xin/views/xin-editor/` | the environments of `xin.project.editor` | no |
-| `results/` | the `default` export's results, by job id: links into the store | no |
+| `results/` | the `default` export's results, by name (the job id, unless you gave another): links into the store | no |
 | `results-<export>/` | another export's results | no |
 | `results-adhoc/` | what `xin build <job ids or patterns>` built | no |
 | `results-partial/` | a build that didn't complete: what it could make | no |

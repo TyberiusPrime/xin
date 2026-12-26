@@ -94,7 +94,8 @@ control 2 5.05
 treated 3 7.1
 ```
 
-Each export has its own results directory: `results-<name>/`, laid out by job id.
+Each export has its own results directory: `results-<name>/`, laid out by job id
+(or by the name you give a result: `count.export(name="counts")`).
 
 To see the script as it ran, with `{samples}` filled in:
 

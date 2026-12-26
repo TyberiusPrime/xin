@@ -91,7 +91,8 @@ Each of `what` is a node (its output `out`), an output (`node.out("pdf")`), a jo
 `xin.tree["qc/*"]` (each match's `out`); ids and globs are resolved when the graph is
 written. A job that exports only `out` appears at its job id, otherwise each output at
 `<job id>/<output>`. Exporting a job twice adds up its outputs; a job id inside another
-exported one (`a` and `a/b`) is an error.
+exported one (`a` and `a/b`) is an error. For another name than the job id:
+`node.export("qc", name="counts")` ([`Node.export`](nodes.md#Node.export)).
 
 ## `xin.unexport` {#unexport}
 

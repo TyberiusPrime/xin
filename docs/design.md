@@ -1904,7 +1904,7 @@ So the graph declares what a view shows, and where, and every build targets one 
 - **Job ids** are no longer result paths (§3.7): they name nodes, trees name files. Q-10 is
   about job ids only.
 
-**D-61. Exports: named lists of jobs, laid out by job id** (to be laid out by result name: D-193;
+**D-61. Exports: named lists of jobs, laid out by job id** (results may have names of their own: D-193;
 implemented: `xin-graph`
 `format.rs` (`exports`, `Graph::target`), the Python spike's `xin.export` and `build(export=)`;
 replaces D-60's tree nodes, `default` and `xin.results`). Trying D-60 on the spike's examples, declaring a tree was
@@ -5686,7 +5686,8 @@ word. Of nested `under`s the innermost won, so the library beat the project, aga
 - **Out of reach:** what is inside one Nix expression (`buildEnv` with samtools). Replace the environment.
 - **The cost:** a library's job may lack a tool on the caller's base. That is what "overwritable" means.
 
-**D-193. An export names its results** (decided, not built; refines D-61, D-90, D-98). An export was a list
+**D-193. An export names its results** (refines D-61, D-90, D-98; implemented: `Exported` in `xin-graph`
+`format.rs`, `Result`, `State.export_results` in `xin-py/py/xin/_core.py`; test: `exports_name_their_results`). An export was a list
 of jobs, found and laid out by job id, so renaming a job moved the result, and whoever used it had to know
 the id.
 - **`count.export(name="counts")`** gives `results/counts`, also with an export's name before it
@@ -5694,7 +5695,10 @@ the id.
 - The name is relative to `under` like an id: a library used twice gives `qc/a/counts` and `qc/b/counts`.
 - D-61's rules about layout (a job with several outputs, no name a `prefix/` of another) hold for the names.
   Two results of one name in an export are an error with both lines.
-- **Format:** `"exports": {"default": {"counts": {"job": "align/count", "outputs": ["out"]}}}`.
+- **Format:** `"exports": {"default": {"counts": {"job": "align/count", "outputs": ["out"]}}}`. A result named
+  after its job stays `"align/count": ["out"]`: the short form, which graphs in older snapshots have too.
+- One job may have several names, also in one export. `unexport` goes by job, and takes out all of them; an
+  export taken in keeps its names. `xin job show` says `exports  default as counts`.
 
 **D-194. `xin.nest`: another project's results, in this one** (decided, not built; refines D-99).
 `xin.use` loads functions written for others. `nest` takes a whole project that knows nothing of us, above
