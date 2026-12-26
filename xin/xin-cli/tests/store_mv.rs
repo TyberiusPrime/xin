@@ -282,3 +282,62 @@ fn a_clone_keeps_the_snapshots_the_project_looks_at() {
     let list = ok(p, &["snapshot", "list"]);
     assert!(list.contains(snap), "{snap} in {list}");
 }
+
+/// Result links lead into the store a job is placed in. When its copy there goes, they follow
+/// the result to its new store, in the project and in its clones.
+#[test]
+fn result_links_follow_a_result_to_its_new_store() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let p = &tmp.path().join("p");
+    fs::create_dir(p).unwrap();
+    let ok = |dir: &std::path::Path, args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    let place = |meta: &str| {
+        common::project(p, &[]);
+        fs::write(
+            p.join("xin.json"),
+            format!(
+                r#"{{"xin": 1, "stores": [{{"name": "lab", "path": "../lab"}}, {{"name": "lab2", "path": "../lab2"}}],
+"nodes": {{"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+"j": {{"kind": "build", "drv": {{"base": "base", "script": "echo one > f"}}, "meta": {{{meta}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    ok(p, &["store", "init", "../lab"]);
+    ok(p, &["store", "init", "../lab2"]);
+    place(r#""store": "lab""#);
+    ok(p, &["build"]);
+    ok(p, &["snapshot", "clone", "HEAD", "../clone"]);
+    let clone = tmp.path().join("clone");
+    // Where the link to `j` leads: the store's directory.
+    let leads_to = |dir: &std::path::Path, out: &str| {
+        let f = dir.join("results/j/f");
+        assert_eq!(
+            fs::read_to_string(&f).ok().as_deref(),
+            Some("one\n"),
+            "{out}"
+        );
+        let at = fs::canonicalize(&f).unwrap();
+        let rel = at
+            .strip_prefix(fs::canonicalize(tmp.path()).unwrap())
+            .unwrap();
+        rel.iter().next().unwrap().to_str().unwrap().to_owned()
+    };
+    assert_eq!(leads_to(p, "built"), "lab");
+    assert_eq!(leads_to(&clone, "cloned"), "lab");
+
+    for (meta, store) in [(r#""store": "lab2""#, "lab2"), ("", "p")] {
+        place(meta);
+        let out = ok(p, &["store", "locations", "makeitso", "--remove"]);
+        assert!(out.contains("1 object(s) (4 B) from lab"), "{out}");
+        assert_eq!(leads_to(p, &out), store, "{out}");
+        assert_eq!(leads_to(&clone, &out), store, "{out}");
+    }
+}
