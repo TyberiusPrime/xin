@@ -864,7 +864,7 @@ pub fn log(
             );
         }
         // Copies between stores (D-45) are runs too, without logs.
-        if r.str("kind") == "copy" {
+        if xin_store::is_copy(&r.rec) {
             let to = r.str("to");
             status = format!(
                 "copied to {} ({})",

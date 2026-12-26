@@ -77,6 +77,7 @@ pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached, open_attac
 pub use source_check::{SourceChecked, SourceKind, source_identity, source_ih};
 pub use store::{
     ClaimOutcome, Committed, InitOptions, Partial, Producer, Realisation, Stage, Store, StoreError,
+    is_copy,
 };
 pub use tree::{Node, TreeError, hash_path};
 pub use units::human;

@@ -369,6 +369,12 @@ impl Lease {
     }
 }
 
+/// Whether an execution record is of a copy of the result to another store or a remote (D-45):
+/// listed with the job's runs, but nothing ran, so it says nothing about what the job does.
+pub fn is_copy(record: &BTreeMap<String, Value>) -> bool {
+    matches!(record.get("kind"), Some(Value::Str(k)) if k == "copy")
+}
+
 impl Store {
     /// Create a new store at `root`. The directory must not exist or be empty.
     pub fn init(root: &Path, opts: InitOptions) -> Result<Store> {
@@ -1227,7 +1233,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Execution records of `ih`, oldest first: (store-relative path, record).
+    /// Execution records of `ih`, oldest first: (store-relative path, record). Copies of its
+    /// result are among them ([`is_copy`]).
     pub fn exec_records(&self, ih: &Ih) -> Result<Vec<(String, Value)>> {
         let rel_dir = format!("x/{}", ih.digest.sharded_path());
         let mut names: Vec<String> = match fs::read_dir(self.root.join(&rel_dir)) {

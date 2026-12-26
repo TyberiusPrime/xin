@@ -131,8 +131,10 @@ pub(super) fn lookup(
             let because = "not checked: its recipe isn't the one checked (its inputs changed since that build?)".to_owned();
             Ok(Err((ready.id, Status::Skipped { because })))
         }
-        // Its result, here or in the store it is placed in: it runs again.
-        (Some(j), Some((s @ Status::Cached { .. }, v))) if matches!(&s, Status::Cached { from, .. } if *from == j.placed) =>
+        // Its result, here or in the store it is placed in: it runs again. A placed job can have
+        // a claim here too, from before it was moved (D-45); the run is compared with the one
+        // where it is placed.
+        (Some(j), Some((s @ Status::Cached { .. }, v))) if matches!(&s, Status::Cached { from, .. } if from.is_none() || *from == j.placed) =>
         {
             ready.checked = Some(Box::new((s, v)));
             Ok(Ok((ready, None)))

@@ -202,6 +202,9 @@ pub fn evidence(store: &Store, claims: &Store, ih: &Ih) -> Res<Option<Evidence>>
     };
     for (_, r) in store.exec_records(ih).pass()? {
         let Value::Object(r) = r else { continue };
+        if xin_store::is_copy(&r) {
+            continue;
+        }
         // A netbuild or fetch the network answered with other content than its pin.
         if str_of(&r, "status") == "mismatch" {
             e.differ += 1;
@@ -1632,6 +1635,16 @@ mod tests {
         assert_eq!(e.hosts, ["h2", "h3"].map(str::to_owned).into());
         assert_eq!((e.wall_ms, e.cpus), (Some(80), Some(3)));
         assert_eq!(e.fork.as_deref(), Some("forked"));
+
+        // A copy of the result reproduces nothing.
+        let copy = [
+            recorded(a),
+            ("kind", Value::str("copy")),
+            ("wall_ms", Value::Int(1)),
+        ];
+        ran(&store, &ih, "ok", 8, &copy);
+        let e = evidence(&store, &store, &ih).unwrap().unwrap();
+        assert_eq!((e.agree, e.wall_ms, e.hosts.len()), (3, Some(80), 2));
 
         // A conflict whose runs were elsewhere: by its claims.
         let ih = Ih::new(Digest::of(b"other"));

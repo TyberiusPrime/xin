@@ -1317,7 +1317,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   D-43), GC roots for the Nix paths it references, the recipe, and a claim there.
 - **Logged like everything else:** every copy writes an execution record (`kind: copy`,
   `from`, `to`, objects copied, times) in the project store and at the destination, and
-  `xin job log` lists it with the job's runs. `makeitso` writes a **snapshot** whose job entries
+  `xin job log` lists it with the job's runs. It is no run (`xin_store::is_copy`): it
+  reproduces nothing for `xin check`. `makeitso` writes a **snapshot** whose job entries
   have state `placed` (`ih`, `outputs`, `from`, `store`), so `xin snapshot list` shows the move.
 - **`xin store locations makeitso`** copies every misplaced job to its wanted store. The
   project then uses that copy: its stubs are pointed there; a copy down replaces stubs with

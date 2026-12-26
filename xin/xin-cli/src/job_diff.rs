@@ -55,7 +55,7 @@ struct Side {
 
 /// A successful run's outputs (`None`: it isn't one: failed, a copy, a mismatch).
 fn run_outputs(r: &Run) -> Option<BTreeMap<String, Oh>> {
-    if r.str("status") != "ok" || r.str("kind") == "copy" {
+    if r.str("status") != "ok" || xin_store::is_copy(&r.rec) {
         return None;
     }
     match r.rec.get("outputs") {

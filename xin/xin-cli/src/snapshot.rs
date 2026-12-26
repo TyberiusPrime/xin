@@ -1057,7 +1057,7 @@ pub(crate) fn run_behind(
         .iter()
         .rposition(|r| !named.is_empty() && r.rel == named)
         .or_else(|| {
-            runs.retain(|r| r.str("kind") != "copy" && r.str("check").is_empty());
+            runs.retain(|r| !xin_store::is_copy(&r.rec) && r.str("check").is_empty());
             runs.iter().rposition(|r| r.str("snapshot") == of_snap)
         })
         .or_else(|| {
