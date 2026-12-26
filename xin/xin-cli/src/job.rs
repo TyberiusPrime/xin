@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
+use xin_graph::format::RefExpr;
 use xin_sandbox::{BuildJob, Input, Ref};
 use xin_store::{Ih, Oh, Pass, Snap, Store, Value};
 
@@ -366,13 +367,8 @@ fn producers(store: &Store, snap: &Snap) -> Res<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for (id, j) in jobs(store, snap)?.1 {
         for (o, oh) in outputs(&j) {
-            out.entry(oh.to_string()).or_insert_with(|| {
-                if o == "out" {
-                    id.clone()
-                } else {
-                    format!("{id}:{o}")
-                }
-            });
+            out.entry(oh.to_string())
+                .or_insert_with(|| output_name(&id, &o));
         }
         let nix = s(&j, "nix_path");
         if !nix.is_empty() {
@@ -380,6 +376,37 @@ fn producers(store: &Store, snap: &Snap) -> Res<BTreeMap<String, String>> {
         }
     }
     Ok(out)
+}
+
+/// The jobs the graph says `job`'s references come from (`job:output`): its base, under `""`,
+/// and each input's, in the order of [`Input::refs`]. Several jobs can have the same content:
+/// [`producers`] finds one of them, this the one that is meant.
+fn declared_producers(
+    graph: Option<&xin_graph::Graph>,
+    job: &str,
+) -> BTreeMap<String, Vec<Option<String>>> {
+    let Some(xin_graph::Node::Build(b)) = graph.and_then(|g| g.nodes.get(job)) else {
+        return BTreeMap::new();
+    };
+    let name = |r: &RefExpr| match r {
+        RefExpr::Node { id, output, .. } => Some(output_name(id, output)),
+        RefExpr::Object(_) | RefExpr::Nix(_) => None,
+    };
+    let inputs = b
+        .inputs
+        .iter()
+        .map(|(n, i)| (n.clone(), i.refs().into_iter().map(name).collect()));
+    std::iter::once((String::new(), vec![name(&b.base)]))
+        .chain(inputs)
+        .collect()
+}
+
+/// `<job>`, or `<job>:<output>` for another output than `out`.
+fn output_name(job: &str, output: &str) -> String {
+    match output {
+        "out" => job.to_owned(),
+        o => format!("{job}:{o}"),
+    }
 }
 
 /// The snapshot's graph. `None` when it can't be read: what it tells is only said, not needed.
@@ -1002,8 +1029,16 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
     let exports = exports_of(graph.as_ref(), job);
     let ephemeral = is_ephemeral(graph.as_ref(), job);
     let placed = Placed::of(store, graph.as_ref(), j);
-    let shown = |r: &Ref| Shown::new(store, &what, r);
-    let base = shown(&recipe.base);
+    let declared_refs = declared_producers(graph.as_ref(), job);
+    // Reference `i` of input `name` (the base: of `""`).
+    let shown = |name: &str, i: usize, r: &Ref| {
+        let mut s = Shown::new(store, &what, r);
+        if let Some(Some(p)) = declared_refs.get(name).and_then(|v| v.get(i)) {
+            s.producer = Some(p.clone());
+        }
+        s
+    };
+    let base = shown("", 0, &recipe.base);
     let args = shown_args(store, &what, &recipe, &args);
     let outs = outputs(j);
     let runs = records(store, &ih)?;
@@ -1041,11 +1076,17 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
             .iter()
             .map(|(n, i)| {
                 let v = match i {
-                    Input::One(r) => shown(r).json(),
-                    Input::List(rs) => Value::Array(rs.iter().map(|r| shown(r).json()).collect()),
+                    Input::One(r) => shown(n, 0, r).json(),
+                    Input::List(rs) => Value::Array(
+                        rs.iter()
+                            .enumerate()
+                            .map(|(i, r)| shown(n, i, r).json())
+                            .collect(),
+                    ),
                     Input::Labelled(m) => Value::Object(
                         m.iter()
-                            .map(|(l, r)| (l.clone(), shown(r).json()))
+                            .enumerate()
+                            .map(|(i, (l, r))| (l.clone(), shown(n, i, r).json()))
                             .collect(),
                     ),
                 };
@@ -1112,7 +1153,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
             let Some(Input::One(r)) = recipe.inputs.get(name) else {
                 unreachable!("script_file checks it")
             };
-            let mut o = shown(r).json();
+            let mut o = shown(name, 0, r).json();
             if let (Value::Object(o), Some(sub)) = (&mut o, sub) {
                 o.insert("file".to_owned(), Value::str(sub));
             }
@@ -1157,15 +1198,15 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         match input {
             Input::One(r) => col.line(
                 "inputs",
-                &format!("{n:<width$}  {}{on_path}", shown(r).text()),
+                &format!("{n:<width$}  {}{on_path}", shown(n, 0, r).text()),
             ),
             Input::List(rs) => {
                 col.line(
                     "inputs",
                     &format!("{n:<width$}  (a list of {}){on_path}", rs.len()),
                 );
-                for r in rs {
-                    col.line("", &format!("  {}", shown(r).text()));
+                for (i, r) in rs.iter().enumerate() {
+                    col.line("", &format!("  {}", shown(n, i, r).text()));
                 }
             }
             Input::Labelled(m) => {
@@ -1173,8 +1214,8 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
                     "inputs",
                     &format!("{n:<width$}  (labelled, {}){on_path}", m.len()),
                 );
-                for (l, r) in m {
-                    col.line("", &format!("  {l}: {}", shown(r).text()));
+                for (i, (l, r)) in m.iter().enumerate() {
+                    col.line("", &format!("  {l}: {}", shown(n, i, r).text()));
                 }
             }
         }
@@ -1241,7 +1282,7 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
             let Some(Input::One(r)) = recipe.inputs.get(name) else {
                 unreachable!("script_file checks it")
             };
-            let r = shown(r);
+            let r = shown(name, 0, r);
             let path = match sub {
                 Some(sub) => r.path.join(sub),
                 None => r.path.clone(),
