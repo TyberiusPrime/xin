@@ -187,7 +187,8 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 - It must select exactly one store path. Output: `out`, the absolute store path.
 - The result is pinned in `xin.lock`, keyed with the inputs' hashes when there are some (and the
   overrides as written). Remote flakes stay pinned. Local flakes, and flakes with a local
-  override, are re-checked on each build, and editing them (or their `flake.lock`) re-pins.
+  override, are re-checked on each build, and editing them (or their `flake.lock`) re-pins; their
+  remote parts (a remote override of a local flake, or the other way round) stay as pinned.
 
 **Without a flake: an expression over store objects.**
 ```json

@@ -208,6 +208,29 @@ impl NixSpec {
     pub fn is_local(&self) -> bool {
         is_local_ref(&self.flake) || self.overrides.values().any(|u| is_local_ref(u))
     }
+
+    /// The flake's locked URL and source NAR hash, and its overrides, locked (D-141). What is
+    /// local is read where it is; what is remote stays as `pinned` has it, and without a pin
+    /// asks upstream, not Nix's cache of recent downloads.
+    fn lock(
+        &self,
+        pinned: Option<&Resolved>,
+    ) -> Result<(String, String, BTreeMap<String, String>)> {
+        let ask = |r: &str| run::flake_metadata(self.dir.as_deref(), r, !is_local_ref(r));
+        let (url, nar_hash) = match pinned {
+            Some(p) if !is_local_ref(&self.flake) => (p.locked.clone(), p.source_nar_hash.clone()),
+            _ => ask(&self.flake)?,
+        };
+        let mut overrides = BTreeMap::new();
+        for (path, r) in &self.overrides {
+            let locked = match pinned.and_then(|p| p.overrides.get(path)) {
+                Some(l) if !is_local_ref(r) => l.clone(),
+                _ => ask(r)?.0,
+            };
+            overrides.insert(path.clone(), locked);
+        }
+        Ok((url, nar_hash, overrides))
+    }
 }
 
 /// A Nix command, and what it reads that must last as long as it runs (a wrapper flake).
@@ -500,16 +523,7 @@ pub fn resolve(
             ..p
         },
         _ => {
-            // Pinning a remote flake asks upstream, not Nix's cache of recent downloads; a
-            // local one is read where it is.
-            let (url, nar_hash) =
-                run::flake_metadata(spec.dir.as_deref(), &spec.flake, !is_local_ref(&spec.flake))?;
-            // D-141: each override is locked as the flake is.
-            let mut overrides = BTreeMap::new();
-            for (path, r) in &spec.overrides {
-                let (locked, _) = run::flake_metadata(spec.dir.as_deref(), r, !is_local_ref(r))?;
-                overrides.insert(path.clone(), locked);
-            }
+            let (url, nar_hash, overrides) = spec.lock(pinned.as_ref())?;
             match pinned {
                 Some(p) if p.source_nar_hash == nar_hash && p.overrides == overrides => Resolved {
                     how: How::Unchanged,
@@ -557,12 +571,7 @@ pub fn planned(lock: &LockFile, spec: &NixSpec) -> Result<Option<Vec<NixPath>>> 
     if !spec.is_local() {
         return Ok(Some(p.paths));
     }
-    let (_, nar_hash) = run::flake_metadata(spec.dir.as_deref(), &spec.flake, false)?;
-    let mut overrides = BTreeMap::new();
-    for (path, r) in &spec.overrides {
-        let (locked, _) = run::flake_metadata(spec.dir.as_deref(), r, !is_local_ref(r))?;
-        overrides.insert(path.clone(), locked);
-    }
+    let (_, nar_hash, overrides) = spec.lock(Some(&p))?;
     Ok((p.source_nar_hash == nar_hash && p.overrides == overrides).then_some(p.paths))
 }
 

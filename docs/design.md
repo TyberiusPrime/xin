@@ -4794,8 +4794,11 @@ belongs to the flake's declaration, not to `follow`.
   Paths are `/`-separated input names (`[A-Za-z0-9_-]`).
 - **Lock:** the key has the overrides as written (only when there are some: other keys stay);
   the pin has each locked (`nix flake metadata`, as the flake), `overrides: {path: locked
-  url}`. A local override makes the node local (re-checked each build; an edit re-pins). A
-  pinned remote node is rebuilt from the locked urls.
+  url}`. A local override makes the node local (re-checked each build; an edit re-pins). Only
+  its local parts are read again (`NixSpec::lock`): a remote flake with a local override, or a
+  remote override of a local flake, stays as pinned, also when an edit of the other re-pins the
+  node (the test `nix_remote_parts_of_a_local_flake_stay_pinned`). A pinned remote node is
+  rebuilt from the locked urls.
 - **Evaluation:** an attribute is `nix build <locked>#<attr> --override-input <path> <url>`
   (with `--no-update-lock-file`, which Nix allows with overrides). An expression reads the
   flake with `builtins.getFlake`, which takes no overrides and silently ignores the flag, so
