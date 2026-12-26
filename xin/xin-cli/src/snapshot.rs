@@ -766,11 +766,13 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     let graph = object("graph")?.context("the snapshot has no graph")?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let (mut gone, mut skipped) = (Vec::new(), Vec::new());
-    for (path, oh) in sources(m) {
+    let recorded = sources(m);
+    let no_sources = recorded.is_empty();
+    for (path, oh) in recorded {
         match oh {
-            _ if inside(&path).is_none() || path == "xin.json" || path == "xin.lock" => {
-                skipped.push(path)
-            }
+            // Written below, from the graph and the lock of the snapshot.
+            _ if path == "xin.json" || path == "xin.lock" => {}
+            _ if inside(&path).is_none() => skipped.push(path),
             None => gone.push(path),
             Some(oh) => files.push((path, fs::read(store.object_path(&oh)).pass()?)),
         }
@@ -783,7 +785,7 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     };
     // Ingested data: the object that snapshot ingested, at the node's path.
     let jobs = m.get("jobs").and_then(obj).cloned().unwrap_or_default();
-    let (mut data, mut no_data) = (Vec::new(), Vec::new());
+    let (mut data, mut no_data, mut not_used) = (Vec::new(), Vec::new(), Vec::new());
     let g = Value::decode_lenient(&graph).wrap(|e| format!("the snapshot's graph: {e}"))?;
     for (id, node) in obj(&g)
         .and_then(|g| g.get("nodes"))
@@ -809,12 +811,11 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
             .and_then(|j| j.get("outputs"))
             .and_then(obj)
             .map(|o| s(o, "out").to_owned());
-        match out
-            .and_then(|o| Oh::parse(&o).ok())
-            .filter(|oh| store.available(oh))
-        {
-            Some(oh) => data.push((at, oh, name)),
-            None => no_data.push(path),
+        match out.and_then(|o| Oh::parse(&o).ok()) {
+            Some(oh) if store.available(&oh) => data.push((at, oh, name)),
+            Some(_) => no_data.push(path),
+            // No job of that build used it, or it never got there.
+            None => not_used.push(path),
         }
     }
 
@@ -898,7 +899,7 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
         if lock.is_some() { ", xin.lock" } else { "" },
         linked
     );
-    if n_sources == 0 && gone.is_empty() {
+    if no_sources {
         println!(
             "no sources recorded (a hand-written graph has none, and older snapshots don't): xin.json is what there is"
         );
@@ -916,6 +917,12 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
         println!(
             "ingested data no longer in the store (a build there ingests it again, if it's there): {}",
             no_data.join(" ")
+        );
+    }
+    if !not_used.is_empty() {
+        println!(
+            "not ingested by that build (a build there does, if it's there): {}",
+            not_used.join(" ")
         );
     }
     if !not_there.is_empty() {
