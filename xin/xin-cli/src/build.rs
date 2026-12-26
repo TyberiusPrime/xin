@@ -730,7 +730,7 @@ fn run(
         &mut |version, eval| report.done(version, eval),
     );
     // Register what we glued, also after an error: our temp roots end with this process.
-    refresh_roots(&store, &attached, &root, &graph);
+    refresh_roots(&store, &attached, &root, &report.current.borrow());
     drop(keys);
     drop(bar);
     result.pass()?;
