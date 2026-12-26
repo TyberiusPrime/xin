@@ -2236,6 +2236,97 @@ xin.tree["later"].set(script="echo set", override=True)
     );
 }
 
+/// `set(path=…)` takes what `path=` of a build takes (D-188): the new tools become inputs, those
+/// only the old `path=` brought in go, and a builder's own tools stay first.
+#[test]
+fn set_path() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+old, new, other = (xin.ingest(f"{v}/tool", "base") for v in ("old", "new", "other"))
+one, two = xin.ingest("one", "base"), xin.ingest("two", "base")
+py = sh.builder(xin.ingest("python", "base"), "bin/python3")
+
+sh.build("list", script=t"true", path=[one]).set(path=[two, one], override=True)
+sh.build("single", script=t"true", path=one).set(path=two, override=True)
+sh.build("none-before", script=t"true").set(path=[two])
+sh.build("name", script=t"true", path=[one, two]).set(path="two", override=True)
+sh.build("in-script", script=t"{one}/bin/x", path=[one]).set(path=[two], override=True)
+sh.build("explicit", script=t"true", inputs={"x": one}, path=[one]).set(path=[two], override=True)
+sh.build("with-script", script=t"{one}/bin/x", path=[one]).set(script=t"{two}/bin/y", path=[two], override=True)
+py.build("python-job", script=t"1", path=[one]).set(path=[two], override=True)
+py.build("python-script", script=t"1", path=[one]).set(script=t"{one}", path=[two], override=True)
+
+# Two nodes whose ids end the same are two inputs, not one.
+sh.build("same-name", script=t"{old}/bin/x", path=[one]).set(path=[new, other], override=True)
+tool = old
+sh.build("same-name-declared", script=t"{tool}/bin/x", path=[new])
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for (id, inputs, path) in [
+        ("list", r#"{"one":"one","two":"two"}"#, r#"["two","one"]"#),
+        ("single", r#"{"two":"two"}"#, r#"["two"]"#),
+        ("none-before", r#"{"two":"two"}"#, r#"["two"]"#),
+        ("name", r#"{"two":"two"}"#, r#"["two"]"#),
+        ("in-script", r#"{"one":"one","two":"two"}"#, r#"["two"]"#),
+        ("explicit", r#"{"two":"two","x":"one"}"#, r#"["two"]"#),
+        ("with-script", r#"{"two":"two"}"#, r#"["two"]"#),
+        (
+            "python-job",
+            r#"{"builder":"python","two":"two"}"#,
+            r#"["builder","two"]"#,
+        ),
+        (
+            "python-script",
+            r#"{"builder":"python","one":"one","two":"two"}"#,
+            r#"["builder","two"]"#,
+        ),
+        (
+            "same-name",
+            r#"{"old":"old/tool","tool":"new/tool","tool_2":"other/tool"}"#,
+            r#"["tool","tool_2"]"#,
+        ),
+        (
+            "same-name-declared",
+            r#"{"tool":"old/tool","tool_2":"new/tool"}"#,
+            r#"["tool_2"]"#,
+        ),
+    ] {
+        let node = &graph[graph.find(&format!(r#""{id}": {{"#)).unwrap()..];
+        let node = &node[..node.find("\n    },").unwrap_or(node.len())];
+        let compact: String = node.split_whitespace().collect();
+        assert!(
+            compact.contains(&format!(r#""inputs":{inputs},"path":{path}"#)),
+            "{id}: {node}"
+        );
+    }
+
+    // What isn't a tool is an error that names the job and the line, not a TypeError.
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nb = xin.ingest(\"base\")\nxin.build(\"x\", base=b, script=t\"true\").set(path=[3])\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(
+        !o.status.success() && text(&o).contains("x: path[0] is 3 (int), not a node"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// A builder with a prelude (D-91): the job's script runs the runner with the prelude and the
 /// body, and `meta.fork` says which part is which, and which inputs are the prelude's.
 #[test]

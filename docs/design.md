@@ -1810,6 +1810,7 @@ still work, so this decision can be reversed without touching the format.
      mutation of its upstream.
   2. Two writes to the same field are an error that shows both stacks, unless the second is an
      explicit override. That also makes the order in which awaited reads complete irrelevant.
+     (D-189 replaces this: who wins follows from who asks, without a flag.)
   3. Reading freezes a node: after `await xin.read(node)`, the node and its dependencies can't be
      mutated (an error that shows both stacks), because the data came from that recipe.
   4. A glob mutation (`tree["align/*"].meta.cpus = 8`) applies to what matches at resolve
@@ -3208,7 +3209,7 @@ functions and builder classes, plus a handful of calls that each settle one part
 | Place it in the project | `with xin.under("qc/a")`: its jobs under a prefix (D-59 rule 5) |
 | Give it the project's base or store | `xin.CALLER`, `under(base=)` (D-65); `under(store=)` (D-69) |
 | Make libraries share one nixpkgs | `xin.flake(name, url)` and one `xin.follow(name, url)` (D-64) |
-| Change something inside it | Mutations through the tree until the graph is written: `tree["qc/*"].set(cpus=8)` (D-59 rules 4, 5) |
+| Change something inside it | Mutations through the tree until the graph is written: `tree["qc/*"].set(cpus=8)` (D-59 rules 4, 5); `replace`, `clone` (D-189) |
 | Share a tool or download between uses | Absolute ids (D-95 rule 4); identical content is one object anyway (D-17) |
 | Decide which of its results are the project's | `under(export=)`, `xin.exports[…]`, `xin.unexport` (D-98) |
 | Two versions of one library | `xin.use(…, name="lib_old")` |
@@ -5483,3 +5484,77 @@ a dict of nodes and a list of `.path()`s, but not `{s: n / "Log.final.out" for s
   shell, and a path that isn't in the output is an error before the job runs. Nodes may be among them.
 - **Not of a Nix node:** its outputs take no path in an input. That is an error which says so.
 - A list of paths stays as it is (an input per element): its recipes hold.
+
+**D-188. `set(path=…)` takes what a build's `path=` takes** (refines D-59, D-63; implemented: `Tool`,
+`place_tools` and `State.effective` in `xin-py/py/xin/_core.py`; the test `set_path`). A node in it was a
+`TypeError` without a line: only the names of inputs worked.
+- **The new list replaces the old one.** Its nodes become inputs; an input only the old `path=` brought
+  in goes, one the script or `inputs=` names stays. A builder's own tools stay first, as where the job
+  is declared.
+- **Two nodes whose ids end the same are two inputs:** `path=[new]` with `new` at `new/samtools`, in a
+  job whose script has `{samtools}` from `old/samtools`, replaced the script's input without a word, also
+  where the job was declared. The second is now `samtools_2`. Only such jobs get another recipe.
+
+**D-189. Changing what is there: `replace`, `clone`, `set` with a function; no `override=`** (decided,
+not implemented; replaces rule 2 of D-59, refines D-99). D-99 says a project can change any of a library's
+jobs. It can overwrite fields, but swapping one tool in one place means restating all of `inputs` by
+generated names, `set(env={"X": "1"})` drops the library's `LC_ALL`, and a library's `override=True`
+can't be overridden.
+
+Each verb does one thing: `replace` and `set` change jobs, `clone` copies them, and nothing copies
+unasked.
+
+*`replace(old, new)`*, of a node and of a selection: `xin.tree["qc/a/**"].replace(samtools, old_samtools)`.
+- **It changes the jobs it is called on,** in place: same ids, new recipes, and what uses them sees the new
+  result. Every reference to `old` in script, `args`, `path`, `inputs` and `base` becomes one to `new`.
+  Input names stay, so the script's text does too.
+- A node stands for all its outputs (`old:dev` becomes `new:dev`), an output (`old.out("dev")`) for itself.
+- **It is resolved with the graph,** after every `set`, and all at once: with A→B and B→C, a job that
+  used A uses B. `new` and what it needs are left alone, so `new` may wrap `old` (Nix's `prev`).
+- **It stops at the jobs it matches.** If one still reaches `old` through a job that isn't matched (a shared
+  `/tools/env` with samtools in it), that is a warning naming the path. Not a private copy of
+  `/tools/env`: it would need an id nobody chose, and hide a rebuild.
+- Errors: no matched job uses `old`; a matched job was read already (rule 3 of D-59).
+
+*`clone(id)`*, of a node: `count.clone("count_old")`; of a subtree: `xin.tree["qc/a/**"].clone("qc/a_old")`.
+- **A copy of the declaration as it is now,** with the `set`s and `replace`s made so far. Later changes to the
+  original don't reach it, and those already in it aren't applied again, even if their glob matches the new
+  id. Later globs match it like any job.
+- **Inside a cloned subtree, references go to the clones;** what is outside (reads, tools) is shared. The
+  pattern is `<prefix>/**`, matched when called, unlike `set`'s: a copy has to be of something.
+- The id is relative to `under`; a taken one is the usual error. The clone is in no export, is in the
+  original's `group`, and may be changed though the original was read.
+- It gives a plain `Node`: a subclass's attributes (xinkit's `env.packages`) would describe the original.
+- With a function that declares the jobs, calling it again under another prefix is as good.
+
+*`set` with a function:* `job.set(env=lambda old: old | {"X": "1"})`.
+- It gets the value so far and returns the new one; run when the graph is resolved. `None`: not given.
+- `old` is what a declaration would take, not what the graph has: nodes, not reference strings; without the
+  inputs and variables made from the script, and without the builder's own tools.
+- Not for `script` and `args`: they are rendered from templates. `replace` changes the nodes in them.
+- A plain `set(inputs=…)` or `set(env=…)` replaces what `inputs=` or `env=` gave, and also leaves alone what
+  the script and `path=` brought in.
+
+*Who wins,* field by field, without `override=`. It asked "are you sure?" of a `set` that is already
+explicit, and gave the project no way past a library's. From weak to strong:
+1. the declaration;
+2. a library's change, then the project's: the outer code wins over what it uses;
+3. at the same level, a glob's, then that of one job by id.
+
+- **The level** is how many times the call stack crosses into `xin.use`d code. The project's own helper
+  modules count as libraries: a `set` in `xinfile.py` beats one in `lib/setup.py`. A task (`gather`) has lost
+  its caller's stack, so it carries the level it was started at.
+- **A tie of two different values is an error with both lines,** unless something stronger decides.
+- **Functions** run on the value so far, those of a level and kind after its plain values, in the order
+  called. That order isn't fixed between tasks, whose reads are answered as jobs finish (D-139): if two from
+  different tasks change the same field, both orders must give the same, else it is an error. So the graph
+  never depends on timing, which was rule 2's point.
+- Two `replace`s of the same `old` follow the same order.
+- **The cost:** a project can change what a library set on purpose, without being told. `xin job show` names the
+  line that gave each changed field.
+- `override=` becomes an error that says it isn't needed.
+
+**Not:** numeric priorities or a module system (Nix's `mkForce`, `mkOrder`). Functions and dataclasses
+configure a library, and many parts contributing to one value is rare in a pipeline.
+**Open:** `follow` with a configured package set (D-89), so that a project's overlays reach a library's
+nixpkgs (see Q-19).
