@@ -2163,7 +2163,9 @@ D-41, D-55, D-66). `xin snapshot clone <snapshot> <dir>` recreates a snapshot's 
 rebuild it or branch off from it, like `git worktree`:
 - **What it writes:** the snapshot's sources (copies, editable), `xin.json` (its graph) and
   `xin.lock` (the lock after that run); each ingested node's path as a symlink to that
-  snapshot's ingested object; `xin-results/` linked as `xin snapshot link` would. Reference nodes
+  snapshot's ingested object; `xin-results/` linked as `xin snapshot link` would. Where such paths
+  overlap, the outer link has the inner one; a directory with sources of ours in it gets the rest
+  as copies, since links in a tree would make it another object. Reference nodes
   stay at their absolute paths (the lock says whether they changed since). `dir` must not
   exist. It may be inside the project: branching an analysis off and keeping both in one
   repository is a use case, so there is no default name.

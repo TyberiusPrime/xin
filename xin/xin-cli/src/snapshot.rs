@@ -5,6 +5,7 @@ use crate::error::{Context, Wrap};
 use crate::format::snap8;
 use crate::style;
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -726,12 +727,17 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
             dir.display()
         ));
     }
-    let inside = |p: &str| {
-        let rel = Path::new(p);
-        rel.is_relative()
-            && rel
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
+    // The path in the clone (`./x` is `x`), `None` if it isn't one inside the project.
+    let inside = |p: &str| -> Option<PathBuf> {
+        let mut rel = PathBuf::new();
+        for c in Path::new(p).components() {
+            match c {
+                std::path::Component::CurDir => {}
+                std::path::Component::Normal(n) => rel.push(n),
+                _ => return None,
+            }
+        }
+        Some(rel).filter(|r| !r.as_os_str().is_empty())
     };
     let object = |field: &str| -> Res<Option<Vec<u8>>> {
         match Oh::parse(s(m, field)) {
@@ -745,7 +751,9 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     let (mut gone, mut skipped) = (Vec::new(), Vec::new());
     for (path, oh) in sources(m) {
         match oh {
-            _ if !inside(&path) || path == "xin.json" || path == "xin.lock" => skipped.push(path),
+            _ if inside(&path).is_none() || path == "xin.json" || path == "xin.lock" => {
+                skipped.push(path)
+            }
             None => gone.push(path),
             Some(oh) => files.push((path, fs::read(store.object_path(&oh)).pass()?)),
         }
@@ -775,9 +783,9 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
         let name = drv
             .map(|d| s(d, "name").to_owned())
             .filter(|n| !n.is_empty());
-        if !inside(&path) {
+        let Some(at) = inside(&path) else {
             continue; // outside the project: still where it was
-        }
+        };
         let out = jobs
             .get(id)
             .and_then(obj)
@@ -788,7 +796,7 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
             .and_then(|o| Oh::parse(&o).ok())
             .filter(|oh| store.has_object(oh))
         {
-            Some(oh) => data.push((path, oh, name)),
+            Some(oh) => data.push((at, oh, name)),
             None => no_data.push(path),
         }
     }
@@ -830,30 +838,46 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     .pass()?;
     let ours = Store::open(&dir.join(".xin/store"), None).pass()?;
     ours.advance_head(snap).pass()?;
+    // Ingested paths may overlap. Outer ones first: their link has what is inside them.
+    data.sort_by_key(|(at, ..)| at.components().count());
+    let (mut linked, mut not_there) = (0, Vec::new());
     for (path, oh, name) in &data {
         let link = dir.join(path);
+        let mut object = store.object_path(oh);
+        object.extend(name);
+        let there = fs::symlink_metadata(&link).is_ok();
+        // In a directory linked already: that is in the store, so nothing is made there.
+        if path.ancestors().skip(1).any(|a| dir.join(a).is_symlink()) {
+            match there {
+                true => linked += 1,
+                false => not_there.push(path.display().to_string()),
+            }
+            continue;
+        }
+        if there {
+            // Our own sources, or linked already.
+            fill(&object, &link)?;
+            linked += 1;
+            continue;
+        }
         let parent = link.parent().expect("in dir");
         fs::create_dir_all(parent).pass()?;
-        let mut rel = store
-            .object_path(oh)
+        let rel = object
             .strip_prefix(store.root())
-            .map(Path::to_owned)
             .map_err(|_| err!("object outside the store"))?;
-        if let Some(n) = name {
-            rel.push(n);
-        }
         fs_err::os::unix::fs::symlink(
             xin_graph::results::relative_to(&dir.join(".xin/store").join(rel), parent),
             &link,
         )
         .pass()?;
+        linked += 1;
     }
     println!(
         "{}/: snapshot {}: {n_sources} source file(s), xin.json{}, {} ingested input(s) linked",
         dir.display(),
         snap8(snap),
         if lock.is_some() { ", xin.lock" } else { "" },
-        data.len()
+        linked
     );
     if n_sources == 0 && gone.is_empty() {
         println!(
@@ -875,6 +899,12 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
             no_data.join(" ")
         );
     }
+    if !not_there.is_empty() {
+        println!(
+            "left out (in an ingested directory that didn't have it): {}",
+            not_there.join(" ")
+        );
+    }
     // Its result view, where its build put it.
     let view_dir = m
         .get("view")
@@ -892,7 +922,37 @@ pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     Ok(())
 }
 
-/// `xin snapshot show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
+/// Copy into directory `to` what `from` has and it lacks: a clone's sources in an ingested
+/// directory stay files of their own, and ingesting it again gives the same object (links
+/// into the store wouldn't: a tree's links are kept as links). Anything else is left alone.
+fn fill(from: &Path, to: &Path) -> Res<()> {
+    let real_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    if !real_dir(from) || !real_dir(to) {
+        return Ok(());
+    }
+    for e in fs::read_dir(from).pass()? {
+        let e = e.pass()?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let kind = e.file_type().pass()?;
+        if kind.is_dir() {
+            if fs::symlink_metadata(&dst).is_err() {
+                fs::create_dir(&dst).pass()?;
+            }
+            fill(&src, &dst)?;
+        } else if fs::symlink_metadata(&dst).is_ok() {
+        } else if kind.is_symlink() {
+            fs_err::os::unix::fs::symlink(fs::read_link(&src).pass()?, &dst).pass()?;
+        } else {
+            fs::copy(&src, &dst).pass()?;
+            // The store's files are read-only.
+            let mut mode = fs::metadata(&dst).pass()?.permissions();
+            mode.set_mode(mode.mode() | 0o200);
+            fs::set_permissions(&dst, mode).pass()?;
+        }
+    }
+    Ok(())
+}
+
 /// The states `xin snapshot failed` lists (D-170): a job that ran and failed, or whose
 /// result broke a rule (an ephemeral job that gave other outputs).
 const FAILED: [&str; 2] = ["failed", "differs"];
@@ -1182,6 +1242,7 @@ fn failed(store: &Store, snap: &Snap, json: bool) -> Res<()> {
     Ok(())
 }
 
+/// `xin snapshot show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
 pub fn show_file(store: &Store, snap: &Snap, source: Option<&str>) -> Res<()> {
     let m = store.snapshot(snap).pass()?;
     let m = obj(&m).context("bad snapshot record")?;

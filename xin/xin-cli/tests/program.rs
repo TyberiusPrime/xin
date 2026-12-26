@@ -3726,12 +3726,13 @@ xin.ingest("tool", "tool.py")
 xin.ingest("again", "tool.py")
 xin.ingest("a-file", "data/sub/b.txt")
 xin.ingest("data", "data")
+xin.ingest("sub", "data/sub")
 xin.ingest("scripts", "scripts")
 xin.ingest("dot", "./dot.txt")
 "#,
     )
     .unwrap();
-    let nodes = ["tool", "again", "a-file", "data", "scripts", "dot"];
+    let nodes = ["tool", "again", "a-file", "data", "sub", "scripts", "dot"];
     let build = |dir: &Path| {
         let o = xin(dir, &[&["build"], &nodes[..]].concat());
         assert!(o.status.success(), "{}", text(&o));
@@ -3746,7 +3747,12 @@ xin.ingest("dot", "./dot.txt")
     assert_eq!(had.len(), nodes.len(), "{had:?}");
 
     let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
-    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("7 ingested input(s) linked"),
+        "{out}"
+    );
+    assert!(!out.contains("left out"), "{out}");
     let clone = tmp.path().join("clone");
     // Sources are files of their own, to edit, with what else is in their directory.
     for f in ["tool.py", "scripts/lib.py", "scripts/sub/x.sh"] {
