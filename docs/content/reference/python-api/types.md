@@ -173,6 +173,31 @@ The pattern is matched when the graph is written, so nodes declared later are in
 A pattern that matches nothing is an error. As for [`Node.set`](nodes.md#Node.set), changing a field that is
 already given needs `override=True`.
 
+### `Selection.replace` {#Selection.replace}
+
+```python
+def Selection.replace(old: Ref, new: Ref) -> None
+```
+
+Make every matching job use `new` wherever it uses `old`: in its script, `args`, `path`,
+`inputs` and `base`. The jobs keep their ids, and what uses them sees the new results.
+
+```python
+xin.tree["qc/a/**"].replace(samtools, old_samtools)  # only the jobs below qc/a
+xin.tree["**"].replace(samtools, old_samtools)       # everywhere
+```
+
+A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+using `old`, so `new` may be made from it.
+
+Only matching jobs change. If one of them still gets `old` inside a tool that doesn't match
+(a shared environment on its `path`), a warning says so.
+
+The pattern is matched when the graph is written, after every `set`, so nodes declared
+later are included. It is an error if no matching job uses `old`. Of two replacements of
+the same node, the one naming a job by its id wins over a pattern; otherwise it's an error.
+
 ## `xin.types.Store` {#Store}
 
 One of the project's other stores, from [`xin.project.store`](project.md#store).

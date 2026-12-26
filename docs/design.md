@@ -5495,8 +5495,9 @@ a dict of nodes and a list of `.path()`s, but not `{s: n / "Log.final.out" for s
   job whose script has `{samtools}` from `old/samtools`, replaced the script's input without a word, also
   where the job was declared. The second is now `samtools_2`. Only such jobs get another recipe.
 
-**D-189. Changing what is there: `replace`, `clone`, `set` with a function; no `override=`** (decided,
-not implemented; replaces rule 2 of D-59, refines D-99). D-99 says a project can change any of a library's
+**D-189. Changing what is there: `replace`, `clone`, `set` with a function; no `override=`** (decided;
+`replace` is implemented: `ReplaceOp`, `State.replaced`, `keeps` and `replace_warnings` in
+`xin-py/py/xin/_core.py`, the test `replace`; the rest isn't; replaces rule 2 of D-59, refines D-99). D-99 says a project can change any of a library's
 jobs. It can overwrite fields, but swapping one tool in one place means restating all of `inputs` by
 generated names, `set(env={"X": "1"})` drops the library's `LC_ALL`, and a library's `override=True`
 can't be overridden.
@@ -5511,9 +5512,16 @@ unasked.
 - A node stands for all its outputs (`old:dev` becomes `new:dev`), an output (`old.out("dev")`) for itself.
 - **It is resolved with the graph,** after every `set`, and all at once: with A→B and B→C, a job that
   used A uses B. `new` and what it needs are left alone, so `new` may wrap `old` (Nix's `prev`).
-- **It stops at the jobs it matches.** If one still reaches `old` through a job that isn't matched (a shared
-  `/tools/env` with samtools in it), that is a warning naming the path. Not a private copy of
-  `/tools/env`: it would need an id nobody chose, and hide a rebuild.
+- **It stops at the jobs it matches.** If one still gets `old` inside a tool that isn't matched (a shared
+  `/tools/env` with samtools in it), that is a warning naming the way there. Not a private copy of
+  `/tools/env`: it would need an id nobody chose, and hide a rebuild. A tool is what is on the job's
+  `path` or its base, and what it holds is taken to be its inputs, but for its own `path` and base:
+  the graph doesn't know what an output refers to. Data made with `old` (a BAM from an unmatched
+  `align/`) is meant to stay, so an environment used only in the script (`{env}/bin/x`) isn't noticed.
+- Paths inside a node stay (`old / "bin/x"` is then `new`'s), but for the file an ingest or a fetch is
+  of (D-181), which becomes the new one's.
+- **Of two replacements of one reference,** a job by its id wins over a glob, then an output over its whole
+  node; else two different ones are an error. The levels below come with the rest.
 - Errors: no matched job uses `old`; a matched job was read already (rule 3 of D-59).
 
 *`clone(id)`*, of a node: `count.clone("count_old")`; of a subtree: `xin.tree["qc/a/**"].clone("qc/a_old")`.
@@ -5549,7 +5557,7 @@ explicit, and gave the project no way past a library's. From weak to strong:
   called. That order isn't fixed between tasks, whose reads are answered as jobs finish (D-139): if two from
   different tasks change the same field, both orders must give the same, else it is an error. So the graph
   never depends on timing, which was rule 2's point.
-- Two `replace`s of the same `old` follow the same order.
+- Two `replace`s of the same `old` follow the same order (the levels: not yet).
 - **The cost:** a project can change what a library set on purpose, without being told. `xin job show` names the
   line that gave each changed field.
 - `override=` becomes an error that says it isn't needed.

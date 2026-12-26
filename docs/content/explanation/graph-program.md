@@ -70,6 +70,10 @@ there. `set` changes fields of a node or of every node a pattern matches, whenev
 declared. To keep that from turning into action at a distance, a field that was already given
 can only be changed with `override=True`, and an error names both places.
 
+`replace` swaps a node for another one in the jobs it is called on, and only there. xin never
+copies a job to do that: a shared environment with the old tool inside stays as it is, and a
+warning says so.
+
 ## Composition is Python's job
 
 How does a project combine libraries, pick tool versions, configure options? With functions,

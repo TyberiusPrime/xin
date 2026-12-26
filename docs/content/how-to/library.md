@@ -86,6 +86,32 @@ xin.node("qc/b/summary").set(memory="2G", override=True)
 `set` takes the arguments of `build`. A field the library already gave can only be changed
 with `override=True`: the error names both places.
 
+### Use another tool, only here
+
+`replace` makes jobs use one node wherever they used another: in the script, `args`, `path`,
+`inputs` and `base`.
+
+```python
+old_samtools = nixpkgs_2019.pkg("samtools", id="/tools/samtools-2019")
+
+xin.tree["qc/a/**"].replace(qc.samtools(), old_samtools)   # the jobs below qc/a
+xin.node("qc/b/count").replace(qc.samtools(), old_samtools)  # one job
+xin.tree["**"].replace(qc.samtools(), old_samtools)        # everywhere
+```
+
+The jobs stay the same jobs, with the same ids, and run again with the other tool; what uses
+their results sees the new ones. To keep both results, use the library twice, under two
+prefixes, and `replace` in one.
+
+Only the jobs that match change. If one of them has a shared environment on its `path` that
+holds the old samtools too, that one stays, and a warning names it:
+
+```console
+warning: tools/samtools is replaced in 'qc/a/**', but still in a tool used there: qc/a/count → tools/env → tools/samtools. …
+```
+
+The new node may be made from the old one, such as a wrapper around it: it keeps using the old one.
+
 ## A library's exports
 
 A library can export what it makes (`export="qc"`). Where it's used, the project decides

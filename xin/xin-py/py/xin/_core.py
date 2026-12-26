@@ -301,6 +301,24 @@ class Node:
         STATE.add_set(self.id, dict(fields), override, user_stack(), exact=True)
         return self
 
+    def replace(self, old: Ref, new: Ref) -> Node:
+        """Make this job use `new` wherever it uses `old`: in its script, `args`, `path`, `inputs` and
+        `base`. The job keeps its id, and what uses it sees the new result.
+
+        ```python
+        xin.node("qc/a/count").replace(samtools, old_samtools)
+        ```
+
+        A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+        Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+        using `old`, so `new` may be made from it.
+
+        A job that doesn't use `old` is an error, and so is one whose output was `read` already.
+        `xin.tree[…].replace` does it for many jobs. The node, for chaining.
+        """
+        STATE.add_replace(self.id, old, new, user_stack(), exact=True)
+        return self
+
     def __repr__(self) -> str:
         return f"Node({self.id!r})"
 
@@ -1140,6 +1158,74 @@ class SetOp:
         self.used = False
 
 
+class RefParts(NamedTuple):
+    """A reference in the graph, `<job>[:<output>[/<path>]]`, taken apart; `oh_…` and store paths
+    are all `job`."""
+
+    job: str
+    output: str
+    path: str
+
+
+def _split_ref(ref: str) -> RefParts:
+    if _job_of(ref) is None:
+        return RefParts(ref, "out", "")
+    job, _, rest = ref.partition(":")
+    output, _, path = rest.partition("/")
+    return RefParts(job, output or "out", path)
+
+
+class ReplaceOp:
+    """`replace(old, new)` of the jobs `pattern` matches (D-189)."""
+
+    __slots__ = ("exact", "new", "new_any", "old", "old_any", "pattern", "rx", "stack", "used")
+
+    def __init__(self, pattern: str, old: Ref, new: Ref, stack: Stack, *, exact: bool) -> None:
+        self.pattern, self.stack, self.exact = pattern, stack, exact
+        self.old = _split_ref(_ref(old, f"{pattern}: replace: old"))
+        self.new = _split_ref(_ref(new, f"{pattern}: replace: new"))
+        self.old_any, self.new_any = isinstance(old, Node), isinstance(new, Node)  # any output
+        self.rx = _glob(pattern)
+        self.used = False
+
+    def takes(self, r: RefParts) -> bool:
+        return r.job == self.old.job and (self.old_any or r.output == self.old.output)
+
+    def apply(self, ref: str, id: str) -> str:
+        """What `ref`, which this op `takes`, becomes in the job `id`."""
+        r = _split_ref(ref)
+        output = r.output if self.old_any and self.new_any else self.new.output
+        path = r.path
+        if self.old_any and not self.new_any and r.output != "out":
+            raise XinError(
+                f"{id} uses {r.job}:{r.output}, and {self.show(self.new)} is one output: replace that output "
+                f"by its own (`….replace(old.out({r.output!r}), …)`)\n{where(self.stack, 'replaced')}"
+            )
+        if _job_of(self.new.job) is None:
+            if path:
+                raise XinError(f"{id} uses {ref}, a path inside it: {self.new.job} can't take its place\n{where(self.stack, 'replaced')}")
+            return self.new.job
+        if path and output == "out" and path == file_name(r.job):
+            path = file_name(self.new.job) or path  # the file an ingest or a fetch is of (D-181)
+        if path:
+            return f"{self.new.job}:{output}/{path}"
+        return self.new.job if output == "out" else f"{self.new.job}:{output}"
+
+    @staticmethod
+    def show(r: RefParts) -> str:
+        return r.job if r.output == "out" else f"{r.job}:{r.output}"
+
+
+def _map_refs(v: Any, fn: Callable[[str], str]) -> Any:
+    if isinstance(v, str):
+        return fn(v)
+    if isinstance(v, list):
+        return [_map_refs(x, fn) for x in v]  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(v, dict):
+        return {k: _map_refs(x, fn) for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
+    return v
+
+
 def _glob(pattern: str) -> re.Pattern[str]:
     """A job-id glob as gitignore has it: `*` and `?` within a segment, `**` as a whole segment
     for zero or more segments (`a/**/b` matches `a/b`; `qc/**` everything below `qc`)."""
@@ -1175,6 +1261,9 @@ class State:
     def __init__(self) -> None:
         self.nodes: dict[str, NodeDef] = {}
         self.sets: list[SetOp] = []
+        self.replaces: list[ReplaceOp] = []  # D-189
+        self.set_cache: dict[str, dict[str, Any]] = {}  # fields after `set`, before `replace`
+        self.keeps_cache: dict[int, set[str]] = {}  # `keeps`, by the op's place in `replaces`
         self.frozen: dict[str, tuple[Any, Stack]] = {}
         self.pending: list[tuple[str, str, str, str, asyncio.Future[Any]]] = []  # job, output, path, mode
         self.waiting: dict[int, asyncio.Future[Any]] = {}  # D-139: reads sent, by id, not yet answered
@@ -1191,6 +1280,11 @@ class State:
         self.stores: dict[str, Store | Remote] = {}  # D-69: in declaration order
         self.retention: tuple[dict[str, Any], Stack] | None = None  # D-116
         self.fetch_hosts: dict[str, tuple[dict[str, Any], Stack]] = {}  # D-121: host → (settings, where)
+
+    def changed(self) -> None:
+        self.cache.clear()
+        self.set_cache.clear()
+        self.keeps_cache.clear()
 
     # declaring
 
@@ -1215,7 +1309,7 @@ class State:
             return Node(id)
         self.check(n, n.fields, [])
         self.nodes[id] = n
-        self.cache.clear()
+        self.changed()
         return Node(id)
 
     # named flakes (D-64)
@@ -1353,14 +1447,14 @@ class State:
                 )
             return
         self.follows[name] = (url, stack)
-        self.cache.clear()
+        self.changed()
         # A node already read must come out the same: its flake, or a flake it overrides an
         # input with (D-141), may have this name.
         for id, (emitted, rstack) in self.frozen.items():
             n = self.nodes[id]
             if n.kind == "nix" and emit(n, self.effective(n)) != emitted:
                 del self.follows[name]
-                self.cache.clear()
+                self.changed()
                 raise XinError(
                     f"xin.project.follow({name!r}) would change {id}, which the program read before: what it read came "
                     f"from the old url, so follow before the first read\n{where(rstack, 'read')}\n{where(stack, 'followed')}"
@@ -1435,12 +1529,160 @@ class State:
                 f"{where(self.frozen[pattern][1], 'read')}\n{where(stack, 'changed')}"
             )
         self.sets.append(op)
-        self.cache.clear()
+        self.changed()
+
+    def add_replace(self, pattern: str, old: Ref, new: Ref, stack: Stack, *, exact: bool) -> None:
+        try:
+            for what, v in (("old", old), ("new", new)):
+                unawaited(v, f"{pattern}: replace: {what}")
+            op = ReplaceOp(pattern, old, new, stack, exact=exact)
+        except XinError as e:
+            raise XinError(f"{e}\n{where(stack, 'replaced')}") from None
+        if op.old == op.new:
+            raise XinError(f"{pattern}: replace: old and new are both {op.show(op.old)}\n{where(stack, 'replaced')}")
+        if exact and pattern in self.frozen:
+            raise XinError(
+                f"{pattern} can't be changed: the program read it before, and what it read came from the recipe as it was\n"
+                f"{where(self.frozen[pattern][1], 'read')}\n{where(stack, 'replaced')}"
+            )
+        self.replaces.append(op)
+        self.changed()
 
     # resolving
 
     def effective(self, n: NodeDef) -> dict[str, Any]:
+        """The fields of a node after every `set`, then every `replace`."""
         if (hit := self.cache.get(n.id)) is not None:
+            return hit
+        vals = self.replaced(n, self.after_sets(n)) if self.replaces else self.after_sets(n)
+        self.cache[n.id] = vals
+        return vals
+
+    def replaced(self, n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
+        """`vals` with the references `replace` changes (D-189): each once, whatever others do."""
+        fields = [f for f in ("inputs", "base") if f in vals and (f != "base" or n.kind in BUILDS)]
+        jobs = {_job_of(r) or r for f in fields for r in _refs_in(vals[f])}
+        ops = [
+            op
+            for i, op in enumerate(self.replaces)
+            if op.old.job in jobs and op.rx.fullmatch(n.id) and n.id not in self.keeps(i)
+        ]
+        if not ops:
+            return vals
+        done: list[ReplaceOp] = []
+
+        def fn(ref: str) -> str:
+            r = _split_ref(ref)
+            hits = [op for op in ops if op.takes(r)]
+            if not hits:
+                return ref
+            for op in hits:
+                op.used = True
+            best = max((op.exact, not op.old_any) for op in hits)  # a job by id, then one output
+            hits = [op for op in hits if (op.exact, not op.old_any) == best]
+            new = hits[0].apply(ref, n.id)
+            for op in hits[1:]:
+                if (other := op.apply(ref, n.id)) != new:
+                    raise XinError(
+                        f"{n.id}: {ref} is replaced twice, differently\n"
+                        f"{where(hits[0].stack, f'by {new}')}\n{where(op.stack, f'by {other}')}"
+                    )
+            done.append(hits[0])
+            return new
+
+        vals = vals | {f: _map_refs(vals[f], fn) for f in fields}
+        if done:
+            self.check(n, vals, [op for op in ops if op in done])
+        return vals
+
+    def keeps(self, i: int) -> set[str]:
+        """The jobs `replaces[i]` leaves alone: its `new` and what that needs, so that `new` may be
+        made from `old` (as with Nix's `prev`)."""
+        if (hit := self.keeps_cache.get(i)) is not None:
+            return hit
+        seen: set[str] = set()
+        todo = [self.replaces[i].new.job]
+        while todo:
+            id = todo.pop()
+            if id in seen or (n := self.nodes.get(id)) is None:  # not declared: `closure` says so
+                continue
+            seen.add(id)
+            todo += self.needs(n, self.after_sets(n))
+        self.keeps_cache[i] = seen
+        return seen
+
+    @staticmethod
+    def needs(n: NodeDef, vals: dict[str, Any]) -> list[str]:
+        refs = list(_refs_in(vals.get("inputs", {})))
+        if n.kind in BUILDS:
+            refs.append(vals.get("base", ""))
+        return [j for r in refs if r and (j := _job_of(r))]
+
+    def check_replaces(self) -> None:
+        """Every `replace` replaced something."""
+        for i, op in enumerate(self.replaces):
+            if op.used:
+                continue
+            old = op.show(op.old)
+            matched = [id for id in self.nodes if op.rx.fullmatch(id)]
+            if not matched:
+                raise XinError(f"{op.pattern!r} matches no node\n{where(op.stack, 'replaced')}")
+            users = sorted(
+                id
+                for id, n in self.nodes.items()
+                if (v := self.after_sets(n)) and any(op.takes(_split_ref(r)) for f in ("inputs", "base") for r in _refs_in(v.get(f)))
+            )
+            if kept := [id for id in users if id in matched]:
+                why = f"only {', '.join(kept[:3])}, which {op.show(op.new)} is made from (or is), and that keeps {old}"
+            elif users:
+                why = f"used by {', '.join(users[:3])}" + (f" and {len(users) - 3} more" if len(users) > 3 else "")
+            else:
+                why = "no job uses it"
+            raise XinError(f"{op.pattern!r}: no matching job uses {old} ({why})\n{where(op.stack, 'replaced')}")
+
+    def replace_warnings(self) -> list[str]:
+        """Matched jobs that still get `old` inside a tool that isn't matched (D-189): on their `path`
+        or as their base, and there among the inputs, at any depth. Data that was made with `old`
+        isn't meant."""
+        out: list[str] = []
+        for i, op in enumerate(self.replaces):
+            found: list[list[str]] = []
+            keeps = self.keeps(i)
+            for id, n in sorted(self.nodes.items()):
+                if n.kind not in BUILDS or id in keeps or not op.rx.fullmatch(id):
+                    continue
+                vals = self.effective(n)
+                inputs = vals.get("inputs", {})
+                tools = [r for k in vals.get("path", []) for r in _refs_in(inputs.get(k))]
+                if way := self.way_to(op, id, [*tools, vals.get("base", "")], keeps):
+                    found.append(way)
+            if found:
+                more = f" (and {len(found) - 1} more jobs)" if len(found) > 1 else ""
+                out.append(
+                    f"{op.show(op.old)} is replaced in {op.pattern!r}, but still in a tool used there: "
+                    f"{' → '.join(found[0])}{more}. That tool is as it was: replace it by one made with "
+                    f"{op.show(op.new)}, or include it in the replacement\n{where(op.stack, 'replaced')}"
+                )
+        return out
+
+    def way_to(self, op: ReplaceOp, id: str, refs: list[str], keeps: set[str]) -> list[str] | None:
+        """How `id` gets `op.old` inside its tools `refs`, breadth first."""
+        seen: set[str] = set()
+        todo = [([id], r) for r in refs if r]
+        for way, r in todo:  # grows
+            parts = _split_ref(r)
+            if len(way) > 1 and op.takes(parts):
+                return [*way, op.show(parts)]
+            if parts.job in seen or parts.job in keeps or (n := self.nodes.get(parts.job)) is None:
+                continue
+            seen.add(parts.job)
+            vals = self.effective(n)
+            own = set(vals.get("path", []))  # what it was made with, not what it holds
+            todo += [([*way, parts.job], x) for k, v in vals.get("inputs", {}).items() if k not in own for x in _refs_in(v)]
+        return None
+
+    def after_sets(self, n: NodeDef) -> dict[str, Any]:
+        if (hit := self.set_cache.get(n.id)) is not None:
             return hit
         vals = dict(n.fields)
         prov: dict[str, tuple[bool, Stack]] = {k: (False, n.stack) for k in vals}  # first declaration
@@ -1484,10 +1726,10 @@ class State:
                 vals.pop("inputs", None)
         if ops:
             self.check(n, vals, ops)
-        self.cache[n.id] = vals
+        self.set_cache[n.id] = vals
         return vals
 
-    def check(self, n: NodeDef, vals: dict[str, Any], ops: list[SetOp]) -> None:
+    def check(self, n: NodeDef, vals: dict[str, Any], ops: Sequence[SetOp | ReplaceOp]) -> None:
         if n.kind in BUILDS:
             bad = [k for k in vals if k not in _drv(n.kind) + RESOURCES + META]
         else:
@@ -1511,15 +1753,10 @@ class State:
             if n is None:
                 raise XinError(f"{id!r} is used but never declared")
             seen.add(id)
-            vals = self.effective(n)
-            refs = list(_refs_in(vals.get("inputs", {})))
-            if n.kind in BUILDS:
-                refs.append(vals.get("base", ""))
-            for r in refs:
-                if r and (j := _job_of(r)):
-                    if j not in self.nodes:
-                        raise XinError(f"{id}: refers to {j!r}, which is never declared\n{n.declared()}")
-                    todo.append(j)
+            for j in self.needs(n, self.effective(n)):
+                if j not in self.nodes:
+                    raise XinError(f"{id}: refers to {j!r}, which is never declared\n{n.declared()}")
+                todo.append(j)
         return sorted(seen)
 
     def graph(self, roots: list[str] | None = None) -> dict[str, Any]:
@@ -1569,9 +1806,10 @@ class State:
         for op in self.sets:
             if not op.used:
                 raise XinError(f"{op.pattern!r} matches no node\n{where(op.stack, 'set')}")
+        self.check_replaces()
         for id, (snap, stack) in self.frozen.items():
             if g["nodes"][id]["drv"] != snap["drv"]:  # meta (resources, placement) may still change
-                ops = [where(op.stack, "changed") for op in self.sets if op.rx.fullmatch(id)]
+                ops = [where(op.stack, "changed") for op in (*self.sets, *self.replaces) if op.rx.fullmatch(id)]
                 raise XinError(f"{id} was changed after the program read it: what it read came from the recipe as it was\n{where(stack, 'read')}\n" + "\n".join(ops))
         self.check_bases(sorted(self.nodes))
         self.check_stores(g["nodes"])
@@ -1813,6 +2051,29 @@ class Selection:
         """
         exact = not any(c in self.pattern for c in "*?")
         STATE.add_set(self.pattern, dict(fields), override, user_stack(), exact=exact)
+
+    def replace(self, old: Ref, new: Ref) -> None:
+        """Make every matching job use `new` wherever it uses `old`: in its script, `args`, `path`,
+        `inputs` and `base`. The jobs keep their ids, and what uses them sees the new results.
+
+        ```python
+        xin.tree["qc/a/**"].replace(samtools, old_samtools)  # only the jobs below qc/a
+        xin.tree["**"].replace(samtools, old_samtools)       # everywhere
+        ```
+
+        A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+        Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+        using `old`, so `new` may be made from it.
+
+        Only matching jobs change. If one of them still gets `old` inside a tool that doesn't match
+        (a shared environment on its `path`), a warning says so.
+
+        The pattern is matched when the graph is written, after every `set`, so nodes declared
+        later are included. It is an error if no matching job uses `old`. Of two replacements of
+        the same node, the one naming a job by its id wins over a pattern; otherwise it's an error.
+        """
+        exact = not any(c in self.pattern for c in "*?")
+        STATE.add_replace(self.pattern, old, new, user_stack(), exact=exact)
 
 
 class Tree:

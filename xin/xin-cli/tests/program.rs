@@ -2327,6 +2327,192 @@ sh.build("same-name-declared", script=t"{tool}/bin/x", path=[new])
     );
 }
 
+/// `replace(old, new)` (D-189): references change in the jobs it is called on and nowhere else,
+/// under the names they had, wherever a job has them.
+#[test]
+fn replace() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        fs::write(dir.join(f), "x\n").unwrap();
+    }
+    let head = r#"import xin
+
+base = xin.ingest("base")
+sh = xin.with_base(base)
+old, new, third = (xin.ingest(f"{v}/tool", "base") for v in ("old", "new", "third"))
+a, b = xin.ingest("a.txt"), xin.ingest("b.txt")
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let drv = |id: &str| {
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let node = &graph[graph.find(&format!(r#""{id}": {{"#)).unwrap()..];
+        let node = &node[..node.find("\n    }").unwrap_or(node.len())];
+        node.split_whitespace().collect::<String>()
+    };
+
+    let (ok, out) = eval(
+        r#"
+sh.build("two", script=t"true", outputs=["out", "dev"])
+sh.build("two-new", script=t"true #", outputs=["out", "dev"])
+two, two_new = xin.node("two"), xin.node("two-new")
+
+# Before the jobs it is about are declared.
+xin.tree["here/**"].replace(old, new)
+for at in ["here", "there"]:
+    with xin.under(at):
+        sh.build("path", script=t"true", path=[old])
+        sh.build("script", script=t"{old / 'bin/x'} {a}")
+        sh.build("lists", script=t"true", inputs={"l": [old, a], "d": {"k": old}})
+        sh.builder(old, "bin/python3").build("deep/python", script=t"1", args=[old])
+xin.node("there/script").replace(a, b)            # a file for a file, each under its name
+
+sh.build("base-job", script=t"true").replace(base, new)
+sh.build("outputs", script=t"{two} {two.out('dev')}").replace(two, two_new)
+sh.build("one-output", script=t"{two} {two.out('dev')}").replace(two.out("dev"), new)
+
+# After every `set`, all at once, and a job by its id before a pattern.
+later = sh.build("later", script=t"true", path=[a])
+later.replace(old, new)
+later.set(path=[old], override=True)
+sh.build("chain", script=t"true", inputs={"x": old, "y": new}).replace(old, new).replace(new, third)
+sh.build("exact/one", script=t"true", path=[old]).replace(old, third)
+xin.tree["exact/*"].replace(old, new)
+
+# What the new one is made from stays.
+wrapper = sh.build("wrap/tool", script=t"{old}/bin/x")
+sh.build("wrap/user", script=t"true", path=[old])
+xin.tree["wrap/*"].replace(old, wrapper)
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(!out.contains("still in a tool"), "{out}");
+    for (id, has) in [
+        (
+            "here/path",
+            r#""inputs":{"tool":"new/tool"},"path":["tool"]"#,
+        ),
+        ("there/path", r#""inputs":{"tool":"old/tool"}"#),
+        (
+            "here/script",
+            r#""inputs":{"a":"a.txt:out/a.txt","old":"new/tool"}"#,
+        ),
+        ("here/script", r#"$in_old/bin/x$in_a"#),
+        (
+            "there/script",
+            r#""inputs":{"a":"b.txt:out/b.txt","old":"old/tool"}"#,
+        ),
+        (
+            "here/lists",
+            r#""inputs":{"d":{"k":"new/tool"},"l":["new/tool","a.txt:out/a.txt"]}"#,
+        ),
+        ("here/deep/python", r#""builder":"new/tool""#),
+        ("base-job", r#""base":"new/tool""#),
+        ("outputs", r#""two-new","#),
+        ("outputs", r#":"two-new:dev""#),
+        ("one-output", r#":"two","#),
+        ("one-output", r#":"new/tool""#),
+        ("later", r#""tool":"new/tool""#),
+        ("chain", r#""inputs":{"x":"new/tool","y":"third/tool"}"#),
+        ("exact/one", r#""tool":"third/tool""#),
+        ("wrap/tool", r#""old":"old/tool""#),
+        ("wrap/user", r#""tool":"wrap/tool""#),
+    ] {
+        assert!(drv(id).contains(has), "{id}: {has}: {}", drv(id));
+    }
+    assert!(!drv("here/deep/python").contains("old/tool"));
+
+    // A tool that isn't matched keeps `old` inside: a warning. Not for data made with it, nor
+    // for what the tool was only made with.
+    let (ok, out) = eval(
+        r#"
+env = sh.build("env", script=t"ln -s {old} x")
+made = sh.build("made", script=t"true", path=[old])
+data = sh.build("data", script=t"true", path=[old])
+sh.build("qc/a", script=t"cat {data}", path=[old, env])
+sh.build("qc/b", script=t"cat {data}", path=[old, made])
+xin.tree["qc/*"].replace(old, new)
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(
+        out.contains(
+            "old/tool is replaced in 'qc/*', but still in a tool used there: qc/a → env → old/tool."
+        ),
+        "{out}"
+    );
+    assert_eq!(drv("env").matches("old/tool").count(), 1);
+
+    for (program, says) in [
+        (
+            r#"sh.build("j", script=t"true", path=[old])
+xin.tree["k/*"].replace(old, new)"#,
+            &["'k/*' matches no node", "xinfile.py:8"][..],
+        ),
+        (
+            r#"sh.build("j", script=t"true", path=[old])
+sh.build("k", script=t"true").replace(old, new)"#,
+            &[
+                "'k': no matching job uses old/tool (used by j)",
+                "xinfile.py:8",
+            ],
+        ),
+        (
+            r#"w = sh.build("w", script=t"{old}")
+w.replace(old, w)"#,
+            &["'w': no matching job uses old/tool (only w, which w is made from (or is)"],
+        ),
+        (
+            r#"sh.build("j", script=t"true", path=[old]).replace(old, new).replace(old, third)"#,
+            &[
+                "j: old/tool is replaced twice, differently",
+                "by new/tool:",
+                "by third/tool:",
+            ],
+        ),
+        (
+            "xin.node(\"j\").replace(old, old)",
+            &["old and new are both old/tool", "xinfile.py:7"],
+        ),
+        (
+            "xin.node(\"j\").replace(old, 3)",
+            &["j: replace: new is 3 (int), not a node", "xinfile.py:7"],
+        ),
+        (
+            r#"sh.build("j", script=t"true", path=[old]).replace(old, xin.node("nowhere"))"#,
+            &["j: refers to 'nowhere', which is never declared"],
+        ),
+        (
+            r#"two = sh.build("two", script=t"true", outputs=["out", "dev"])
+sh.build("j", script=t"{two.out('dev')}").replace(two, new.out("out"))"#,
+            &["j uses two:dev, and new/tool is one output"],
+        ),
+        (
+            r#"async def main():
+    await xin.read(a)
+    a.replace(old, new)"#,
+            &[
+                "a.txt can't be changed: the program read it before",
+                "xinfile.py:9",
+            ],
+        ),
+    ] {
+        let (ok, out) = eval(program);
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
+}
+
 /// A builder with a prelude (D-91): the job's script runs the runner with the prelude and the
 /// body, and `meta.fork` says which part is which, and which inputs are the prelude's.
 #[test]

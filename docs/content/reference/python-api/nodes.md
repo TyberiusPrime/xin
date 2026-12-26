@@ -101,6 +101,26 @@ A field that was already given (in `build` or another `set`) can only be changed
 `override=True`; otherwise it is an error naming both lines. A node whose output was
 `read` can't have its recipe changed any more (resources and placement still can).
 
+### `Node.replace` {#Node.replace}
+
+```python
+def Node.replace(old: Ref, new: Ref) -> Node
+```
+
+Make this job use `new` wherever it uses `old`: in its script, `args`, `path`, `inputs` and
+`base`. The job keeps its id, and what uses it sees the new result.
+
+```python
+xin.node("qc/a/count").replace(samtools, old_samtools)
+```
+
+A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+using `old`, so `new` may be made from it.
+
+A job that doesn't use `old` is an error, and so is one whose output was `read` already.
+`xin.tree[…].replace` does it for many jobs. The node, for chaining.
+
 ## `xin.Output` {#Output}
 
 One named output of a node: `node.out("stats")`. Usable wherever a node is.
