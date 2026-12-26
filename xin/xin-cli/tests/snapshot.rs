@@ -1165,6 +1165,25 @@ fn an_input_is_from_the_job_the_graph_names() {
     assert_eq!(jobs, ["c", "a", "b", "b", "c"], "{json}");
 }
 
+/// Build, and kill xin once the build is in the history (it must take a while).
+fn killed_build(dir: &Path) {
+    let mut child = Command::new(XIN)
+        .args(["--no-status", "build"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !text(&xin(dir, &["snapshot", "times"])).contains("no result yet") {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// A build killed before its result: what it did to the lock and the jobs isn't known, so
 /// nothing is called changed or gone because of it.
 #[test]
@@ -1197,21 +1216,7 @@ fn a_build_without_a_result_changed_nothing() {
     let first = ok(&["snapshot", "show"]);
     assert!(first.contains("(changed by this run"), "{first}");
     jobs("sleep 30; echo > f");
-    let mut child = Command::new(XIN)
-        .args(["--no-status", "build"])
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while !text(&xin(dir, &["snapshot", "times"])).contains("no result yet") {
-        assert!(start.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    child.kill().unwrap();
-    child.wait().unwrap();
+    killed_build(dir);
 
     let lock = |show: &str| {
         let line = show.lines().find(|l| l.starts_with("  lock ")).unwrap();
@@ -1572,4 +1577,81 @@ fn a_linked_snapshot_says_what_is_missing() {
         out.contains(": 1 entry of snapshot ") && out.contains("  k: "),
         "{out}"
     );
+}
+
+/// What works on the latest build takes the latest that has a result: of one still running, or
+/// killed, no jobs are known. Told to take that one, it says so.
+#[test]
+fn the_latest_build_is_one_with_a_result() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    let ok = |args: &[&str]| {
+        let o = xin(&dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    let fails = |args: &[&str], why: &str| {
+        let o = xin(&dir, args);
+        assert!(
+            !o.status.success() && text(&o).contains(why),
+            "{args:?}: {}",
+            text(&o)
+        );
+    };
+    let slow = [
+        ("al/j", "r1", "cat $in_r > f"),
+        ("slow", "r2", "sleep 30; echo > f"),
+    ];
+    project(&dir, &slow);
+    killed_build(&dir);
+    fails(&["check"], "no build has a result yet");
+    fails(&["store", "forget", "-n", "al/*"], "none yet");
+    fails(
+        &["store", "pruned-clone", "../none"],
+        "no build has a result yet",
+    );
+
+    project(&dir, &[slow[0], ("slow", "r2", "echo > f")]);
+    ok(&["build"]);
+    project(&dir, &slow);
+    killed_build(&dir);
+    let show = ok(&["snapshot", "show", "HEAD~1"]);
+    let built = &show.split("snap_").nth(1).unwrap()[..8];
+
+    let out = ok(&["check", "report"]);
+    assert!(
+        out.contains(&format!("snapshot {built}, built ")) && out.contains(": 2 jobs"),
+        "{out}"
+    );
+    let out = ok(&["check", "al/j"]);
+    assert!(
+        out.contains(&format!("checking 1 job of snapshot {built}")) && out.contains("1 same"),
+        "{out}"
+    );
+    let out = ok(&["store", "forget", "-n", "al/*"]);
+    assert!(
+        out.contains("would go al/j") && out.contains(&format!("from snapshot {built}")),
+        "{out}"
+    );
+    let out = ok(&["job", "history", "al/k"]);
+    assert!(out.contains("did you mean: al/j?"), "{out}");
+    assert_eq!(
+        complete(&dir, &["job", "show", "al/j:"]),
+        ["al/j:out\toutput"]
+    );
+    ok(&["store", "pruned-clone", "../clone", "al/j"]);
+
+    for args in [
+        &["check", "--snap", "HEAD"][..],
+        &["check", "al/j", "--snap", "HEAD"],
+        &["check", "report", "--snap", "HEAD"],
+        &["store", "forget", "-n", "al/*", "--snap", "HEAD"],
+        &["store", "pruned-clone", "../no", "--snap", "HEAD"],
+    ] {
+        fails(args, "has no result (xin was killed, or is still running)");
+    }
 }
