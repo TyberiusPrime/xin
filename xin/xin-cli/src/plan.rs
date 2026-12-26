@@ -542,6 +542,45 @@ mod tests {
         Report::new(&store, &graph, &eval, &sources, &walls)
     }
 
+    /// Anything that would fail counts before what would be done, and each kind counts.
+    #[test]
+    fn exit_codes() {
+        let code = |f: &dyn Fn(&mut Report)| {
+            let mut r = Report::default();
+            f(&mut r);
+            r.exit_code()
+        };
+        assert_eq!(code(&|r| (r.here, r.not_needed) = (3, 2)), 0);
+        assert_eq!(code(&|r| r.failed = 1), 1);
+        assert_eq!(code(&|r| r.blocked = 1), 1);
+        assert_eq!(code(&|r| r.skipped = 1), 1);
+        assert_eq!(code(&|r| (r.failed, r.blocked, r.made) = (1, 1, 1)), 1);
+        assert_eq!(code(&|r| (r.blocked, r.skipped) = (1, 1)), 1);
+        let glued = |r: &mut Report| _ = r.glued.insert("lab".into(), 1);
+        let again = |r: &mut Report| _ = r.again.insert("j".into());
+        let downloads = |r: &mut Report| _ = r.downloads.insert("r".into(), (1, 1));
+        let todo: [&dyn Fn(&mut Report); 8] = [
+            &|r| r.made = 1,
+            &glued,
+            &downloads,
+            &again,
+            &|r| r.run.push("j".into()),
+            &|r| r.fetch = 1,
+            &|r| r.resolve = 1,
+            &|r| r.unknown = 1,
+        ];
+        for a in todo {
+            assert_eq!(code(a), 2);
+            for b in todo {
+                let both = |r: &mut Report| {
+                    a(r);
+                    b(r);
+                };
+                assert_eq!(code(&both), 2);
+            }
+        }
+    }
+
     fn known(outputs: &[&str]) -> Status {
         Status::Known {
             ih: Ih::new(Digest::of(b"x")),

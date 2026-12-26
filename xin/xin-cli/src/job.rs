@@ -1517,3 +1517,47 @@ pub fn enter(
         status.code().unwrap_or(1).clamp(0, 255) as u8
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_as_the_shell_takes_them() {
+        for plain in ["a", "in/x.txt", "--k=v", "50%", "a,b:c@d"] {
+            assert_eq!(word(plain), plain);
+        }
+        assert_eq!(word("a b"), "'a b'");
+        assert_eq!(word("$x"), "'$x'");
+        assert_eq!(word(""), "''");
+    }
+
+    #[test]
+    fn a_run_in_words() {
+        let run = |status: &str, detail: Value| {
+            ran_text(&Entry::from([
+                ("start_ms".to_owned(), Value::Int(1_000)),
+                ("wall_ms".to_owned(), Value::Int(2_500)),
+                ("status".to_owned(), Value::str(status)),
+                ("detail".to_owned(), detail),
+            ]))
+        };
+        let at = "1970-01-01 00:00:01 UTC, 2.5s";
+        assert_eq!(run("ok", Value::Null), format!("{at}, ok"));
+        assert_eq!(run("exit", Value::Int(3)), format!("{at}, exit 3"));
+        assert_eq!(
+            run("timeout", Value::str("60s")),
+            format!("{at}, timeout: 60s")
+        );
+    }
+
+    #[test]
+    fn the_latest_is_one_that_ran() {
+        let r = |kind: &str| Entry::from([("kind".to_owned(), Value::str(kind))]);
+        let at = |runs: &[Entry]| latest(runs).map(|(n, _)| n);
+        assert_eq!(at(&[]), None);
+        assert_eq!(at(&[r("copy")]), None);
+        assert_eq!(at(&[r("build"), r("build"), r("copy")]), Some(2));
+        assert_eq!(at(&[r("copy"), r("build")]), Some(2));
+    }
+}

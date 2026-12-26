@@ -102,6 +102,24 @@ fn states_have_their_colours_and_the_text_stays() {
     let base = coloured(dir, &["job", "show", "base"]);
     assert!(base.contains(&painted(BLUE, "ingested")), "{base:?}");
 
+    // A snapshot by the 8 digits it goes by.
+    let args = ["snapshot", "show"];
+    let whole = text(&xin(dir, &args));
+    let id = whole.split("snap_").nth(1).unwrap().get(..64).unwrap();
+    let want = format!("snap_{}{}", painted(BOLD, &id[..8]), painted(DIM, &id[8..]));
+    let show = coloured(dir, &args);
+    assert!(show.contains(&want), "{want:?} in {show:?}");
+
+    // A result that a check doesn't get again.
+    project(
+        dir,
+        &[("rand", "r2", "cat /proc/sys/kernel/random/uuid > f")],
+    );
+    coloured(dir, &["build"]);
+    let out = coloured(dir, &["check"]);
+    let want = painted(RED, "DIFFERS");
+    assert!(out.lines().any(|l| l.starts_with(&want)), "{out:?}");
+
     // An error's label.
     let e = coloured(dir, &["job", "show", "nothing"]);
     assert!(e.starts_with(&painted(RED, "xin:")), "{e:?}");

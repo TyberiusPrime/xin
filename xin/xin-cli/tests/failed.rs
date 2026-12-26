@@ -1197,3 +1197,61 @@ fn kept_attempts_have_their_reason() {
     );
     assert_eq!(list(), "no kept failures\n");
 }
+
+/// `xin job enter`: a shell in the sandbox of a job. A built one has copies of its outputs, a
+/// failed one what its last attempt left, by job or by the attempt. The shell's exit status is
+/// xin's.
+#[test]
+fn a_shell_in_a_jobs_sandbox() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("good", "r1", "cat $in_r > f"),
+            ("bad", "r2", "echo partial > g; exit 3"),
+        ],
+    );
+    xin(dir, &["build"]);
+    let enter = |what: &str, commands: &str| {
+        use std::io::Write;
+        let mut c = std::process::Command::new(common::XIN)
+            .args(["job", "enter", what])
+            .current_dir(dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = c.stdin.take().unwrap();
+        stdin.write_all(commands.as_bytes()).unwrap();
+        drop(stdin);
+        let o = c.wait_with_output().unwrap();
+        (o.status.code(), text(&o))
+    };
+    // Its input, and its output: a copy that can be changed, and the result can't.
+    let (code, out) = enter("good", "cat $in_r f\necho changed > f\ncat f\nexit 7\n");
+    assert_eq!(code, Some(7), "{out}");
+    assert!(out.contains("oneone") && out.contains("changed"), "{out}");
+    let (_, out) = enter("good", "cat f\n");
+    assert!(out.contains("one") && !out.contains("changed"), "{out}");
+
+    let (code, out) = enter("bad", "cat g $in_r\n");
+    assert!(out.contains("partial\ntwo"), "{out}");
+    assert_eq!(code, Some(0), "{out}");
+    let list = text(&xin(dir, &["failed", "list"]));
+    let attempt = list.split_whitespace().next().unwrap();
+    let (code, out) = enter(attempt, "cat g; exit 4\n");
+    assert!(out.contains("partial"), "{out}");
+    assert_eq!(code, Some(4), "{out}");
+
+    let (code, out) = enter("goood", "");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("goood: not a job of any snapshot") && out.contains("good"),
+        "{out}"
+    );
+}
