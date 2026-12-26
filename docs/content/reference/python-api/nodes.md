@@ -132,6 +132,27 @@ using `old`, so `new` may be made from it.
 A job that doesn't use `old` is an error, and so is one whose output was `read` already.
 `xin.tree[…].replace` does it for many jobs. The node, for chaining.
 
+### `Node.clone` {#Node.clone}
+
+```python
+def Node.clone(id: str) -> Node
+```
+
+A copy of this job under the job id `id`, to change while the original stays:
+
+```python
+old = count.clone("count_old")
+old.replace(samtools, old_samtools)
+```
+
+The copy is of the job as it is now, with every `set` and `replace` made so far; what
+happens to the original later doesn't reach it. Afterwards it is a job like any other:
+`set`, `replace` and patterns written later change it too. It is in no export.
+
+`id` is relative to the current `under`, as where a job is declared. The new node; a plain
+one also if this one's class is a library's. `xin.tree["qc/**"].clone` copies a whole
+group of jobs.
+
 ## `xin.Output` {#Output}
 
 One named output of a node: `node.out("stats")`. Usable wherever a node is.

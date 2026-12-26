@@ -127,8 +127,7 @@ xin.tree["**"].replace(qc.samtools(), old_samtools)        # everywhere
 ```
 
 The jobs stay the same jobs, with the same ids, and run again with the other tool; what uses
-their results sees the new ones. To keep both results, use the library twice, under two
-prefixes, and `replace` in one.
+their results sees the new ones. To keep both results, change a copy, as below.
 
 Only the jobs that match change. If one of them has a shared environment on its `path` that
 holds the old samtools too, that one stays, and a warning names it:
@@ -138,6 +137,34 @@ warning: tools/samtools is replaced in 'qc/a/**', but still in a tool used there
 ```
 
 The new node may be made from the old one, such as a wrapper around it: it keeps using the old one.
+
+### Keep the original, change a copy
+
+`clone` copies jobs the library declared, whether or not it has a function for that. One job,
+or everything under a prefix:
+
+```python
+count = xin.node("qc/a/count")
+count.clone("count_old").replace(samtools, old_samtools)
+
+xin.tree["qc/a/**"].clone("qc/a_old").replace(samtools, old_samtools)
+# qc/a/count, qc/a/summary → qc/a_old/count, qc/a_old/summary
+```
+
+Copies of a group use each other: `qc/a_old/summary` reads `qc/a_old/count`. What they use from
+outside the group, such as reads and tools, is shared and isn't built twice.
+
+A copy starts as the job is at that line, with every `set` and `replace` made so far. After that
+the two go their own ways. Clone after the jobs are declared, and `export` the copies you want
+in `results/`.
+
+### Which one?
+
+| | changes | the job itself |
+|---|---|---|
+| `set` | a field of the job: its cpus, `env`, `path`, script | same id, runs again if its recipe changed |
+| `replace` | one thing it uses, wherever it uses it: script, `path`, `inputs`, `base` | same id, runs again |
+| `clone` | nothing | a second job with its own id |
 
 ## A library's exports
 

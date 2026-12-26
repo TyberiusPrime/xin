@@ -210,6 +210,31 @@ The pattern is matched when the graph is written, after every `set`, so nodes de
 later are included. It is an error if no matching job uses `old`. Of two replacements of
 the same node, the one naming a job by its id wins over a pattern; otherwise it's an error.
 
+### `Selection.clone` {#Selection.clone}
+
+```python
+def Selection.clone(prefix: str) -> Selection
+```
+
+A copy of a whole group of jobs under another prefix, to change while the originals stay.
+The pattern is `<their prefix>/**`:
+
+```python
+xin.tree["qc/a/**"].clone("qc/a_old").replace(samtools, old_samtools)
+# qc/a/count, qc/a/summary → qc/a_old/count, qc/a_old/summary
+```
+
+The copies use each other: `qc/a_old/summary` reads `qc/a_old/count`. What they use from
+outside the group, such as data and tools, is shared.
+
+The copy is of the job as it is now, with every `set` and `replace` made so far; what
+happens to the original later doesn't reach it. Afterwards it is a job like any other:
+`set`, `replace` and patterns written later change it too. It is in no export.
+
+Unlike with `set` and `replace`, the pattern is matched now: jobs declared later aren't
+copied. `prefix` is relative to the current `under`. The selection of the copies, for
+chaining.
+
 ## `xin.types.Store` {#Store}
 
 One of the project's other stores, from [`xin.project.store`](project.md#store).

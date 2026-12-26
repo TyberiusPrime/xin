@@ -79,6 +79,9 @@ far away is hard to see, `xin job show` names the line behind every changed fiel
 copies a job to do that: a shared environment with the old tool inside stays as it is, and a
 warning says so.
 
+To have both, the old and the new, say so with `clone`: it makes a second job, or a second group of
+jobs, under an id you choose. So a copy always has a name you can see in the program.
+
 ## Composition is Python's job
 
 How does a project combine libraries, pick tool versions, configure options? With functions,

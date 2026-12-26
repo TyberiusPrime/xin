@@ -378,6 +378,27 @@ class Node:
         STATE.add_replace(self.id, old, new, user_stack(), exact=True)
         return self
 
+    def clone(self, id: str) -> Node:
+        """A copy of this job under the job id `id`, to change while the original stays:
+
+        ```python
+        old = count.clone("count_old")
+        old.replace(samtools, old_samtools)
+        ```
+
+        The copy is of the job as it is now, with every `set` and `replace` made so far; what
+        happens to the original later doesn't reach it. Afterwards it is a job like any other:
+        `set`, `replace` and patterns written later change it too. It is in no export.
+
+        `id` is relative to the current `under`, as where a job is declared. The new node; a plain
+        one also if this one's class is a library's. `xin.tree["qc/**"].clone` copies a whole
+        group of jobs.
+        """
+        stack = user_stack()
+        new = _clone_id(id, f"{self!r}.clone", stack)
+        STATE.clone({self.id: new}, stack)
+        return Node(new)
+
     def __eq__(self, other: object) -> bool:
         """Two references to the same job are equal: `[t for t in path if t != samtools]`."""
         return self.id == other.id if isinstance(other, Node) else NotImplemented
@@ -955,6 +976,15 @@ class Builder:
         b.host = absolute_id(id)
         return b
 
+    def _moved(self, to: Callable[[str], str]) -> Builder:
+        """This builder for a clone (D-189), whose references are changed by `to`."""
+        if self.program is None:
+            return self
+        b = Builder(_move(self.program, to), self.lang, self.base)
+        b.preludes = tuple(_move(p, to) for p in self.preludes)
+        b.host = self.host
+        return b
+
     def __repr__(self) -> str:
         if self.program is None:
             return f"with_base({self.base!r})"
@@ -1183,7 +1213,7 @@ REDECLARED = 5
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "caller", "fields", "given", "group", "id", "kind", "prefixed", "script_env", "script_inputs", "stack")
+    __slots__ = ("also", "builder", "caller", "changes", "fields", "given", "group", "had", "id", "kind", "origin", "prefixed", "script_env", "script_inputs", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
@@ -1196,11 +1226,23 @@ class NodeDef:
         self.script_inputs: dict[str, Any] = {}
         self.script_env: dict[str, str] = {}
         self.prefixed = False  # a relative id under a `under` prefix
+        # For a clone (D-189): what it is a copy of, the changes already in it, which aren't made again,
+        # and the lines that made them.
+        self.origin: NodeDef | None = None
+        self.had: frozenset[SetOp | ReplaceOp] = frozenset()
+        self.changes: dict[str, list[Stack]] = {}
         self.caller = False  # from a `xin.CALLER` builder: takes the base of `under(base=)` (D-65)
 
     def declared(self) -> str:
         """Where the node was declared: every place, so a merged declaration stays traceable."""
-        return "\n".join([where(self.stack, "declared")] + [where(s, "also declared") for s in self.also])
+        lines = [where(self.stack, "declared")] + [where(s, "also declared") for s in self.also]
+        if self.origin is not None:
+            lines.append(where(self.origin.stack, f"as a copy of {self.origin.id}, declared"))
+        return "\n".join(lines)
+
+    def takes(self, op: SetOp | ReplaceOp) -> bool:
+        """Is this one of the jobs `op` is about?"""
+        return op.rx.fullmatch(self.id) is not None and op not in self.had
 
 
 def _diff(a: NodeDef, b: NodeDef) -> str:
@@ -1352,6 +1394,8 @@ class State:
         self.keeps_cache: dict[int, set[str]] = {}  # `keeps`, by the op's place in `replaces`
         self.changes: dict[str, dict[str, list[Stack]]] = {}  # job → field → what changed it last
         self.calling: SetOp | None = None  # whose function runs
+        # job → its `given`, `script_inputs` and `script_env` after `set`, where one changed them
+        self.parts: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, str]]] = {}
         self.frozen: dict[str, tuple[Any, Stack]] = {}
         self.pending: list[tuple[str, str, str, str, asyncio.Future[Any]]] = []  # job, output, path, mode
         self.waiting: dict[int, asyncio.Future[Any]] = {}  # D-139: reads sent, by id, not yet answered
@@ -1587,7 +1631,7 @@ class State:
         are fine: a library's `/qc/tools/gawk` that follows the project's flake (D-64)."""
         seen: dict[str, list[str]] = {}
         for n in self.nodes.values():
-            if n.kind not in BUILDS:
+            if n.kind not in BUILDS and n.origin is None:
                 key = json.dumps([n.kind, emit(n, n.fields)], sort_keys=True)
                 seen.setdefault(key, []).append(n.id)
         return [
@@ -1667,25 +1711,22 @@ class State:
         self.cache[n.id] = vals
         return vals
 
-    def replaced(self, n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
-        """`vals` with the references `replace` changes (D-189): each once, whatever others do."""
-        fields = [f for f in ("inputs", "base") if f in vals and (f != "base" or n.kind in BUILDS)]
-        jobs = {_job_of(r) or r for f in fields for r in _refs_in(vals[f])}
+    def redirect(self, n: NodeDef, jobs: set[str] | None = None) -> Callable[[str], tuple[str, ReplaceOp | None]] | None:
+        """What each reference of `n` becomes by `replace` (D-189), and by which: each once, whatever
+        others do. `None`: nothing changes. `jobs`: those it refers to, to look no further."""
         ops = [
             op
             for i, op in enumerate(self.replaces)
-            if op.old.job in jobs and op.rx.fullmatch(n.id) and n.id not in self.keeps(i)
+            if (jobs is None or op.old.job in jobs) and n.takes(op) and n.id not in self.keeps(i)
         ]
         if not ops:
-            return vals
-        done: list[ReplaceOp] = []
-        changes = dict(self.changes.get(n.id, {}))
+            return None
 
-        def fn(ref: str) -> str:
+        def fn(ref: str) -> tuple[str, ReplaceOp | None]:
             r = _split_ref(ref)
             hits = [op for op in ops if op.takes(r)]
             if not hits:
-                return ref
+                return ref, None
             for op in hits:
                 op.used = True
             best = max(op.rank for op in hits)
@@ -1697,18 +1738,77 @@ class State:
                         f"{n.id}: {ref} is replaced twice, differently\n"
                         f"{where(hits[0].stack, f'by {new}')}\n{where(op.stack, f'by {other}')}"
                     )
-            done.append(hits[0])
-            return new
+            return new, hits[0]
 
+        return fn
+
+    def replaced(self, n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
+        """`vals` with the references `replace` changes."""
+        fields = [f for f in ("inputs", "base") if f in vals and (f != "base" or n.kind in BUILDS)]
+        fn = self.redirect(n, {_job_of(r) or r for f in fields for r in _refs_in(vals[f])})
+        if fn is None:
+            return vals
+        done: dict[ReplaceOp, None] = {}
+        changes = dict(self.changes.get(n.id, {}))
         for f in fields:
-            before = len(done)
-            vals = vals | {f: _map_refs(vals[f], fn)}
-            if len(done) > before:
-                changes[f] = [*changes.get(f, []), *dict.fromkeys(op.stack for op in done[before:])]
+            by: dict[ReplaceOp, None] = {}
+
+            def one(ref: str, by: dict[ReplaceOp, None] = by) -> str:
+                new, op = fn(ref)
+                if op is not None:
+                    by[op] = None
+                return new
+
+            vals = vals | {f: _map_refs(vals[f], one)}
+            if by:
+                changes[f] = [*changes.get(f, []), *(op.stack for op in by)]
+                done |= by
         self.changes[n.id] = changes
         if done:
-            self.check(n, vals, [op for op in ops if op in done])
+            self.check(n, vals, list(done))
         return vals
+
+    def clone(self, ids: dict[str, str], stack: Stack) -> None:
+        """Copy jobs as they are now (D-189), old id → new id; among themselves the copies refer to
+        each other."""
+        self.not_in_a_function("clone", stack)
+        copies: list[NodeDef] = []
+
+        def moved(ref: str) -> str:
+            job = _job_of(ref)
+            return ids[job] + ref[len(job) :] if job in ids else ref
+
+        for id, new in ids.items():
+            n = self.nodes.get(id)
+            if n is None:
+                raise XinError(f"{id} isn't declared (yet), so there is nothing to clone\n{where(stack, 'cloned')}")
+            if id == new:
+                raise XinError(f"{id}: a clone needs an id of its own\n{where(stack, 'cloned')}")
+            vals = self.effective(n)
+            c = NodeDef(new, n.kind, {k: _map_refs(v, moved) if k in ("inputs", "base") else v for k, v in vals.items()}, stack, n.group)
+            # As they are after `set`, then `replace`, then the move: what a later `set` starts from.
+            given, script_inputs, script_env = self.parts.get(id, (n.given, n.script_inputs, n.script_env))
+            fn = self.redirect(n)
+
+            def to(ref: str, fn: Any = fn) -> str:
+                return moved(fn(ref)[0] if fn is not None else ref)
+
+            c.given = dict(given)
+            if "inputs" in given:
+                c.given["inputs"] = _map_refs(given["inputs"], to)
+            if isinstance(path := given.get("path"), list):
+                c.given["path"] = [Tool(to(x.ref)) if isinstance(x, Tool) else x for x in path]  # pyright: ignore[reportUnknownVariableType]
+            c.script_inputs, c.script_env = _map_refs(script_inputs, to), script_env
+            c.builder = n.builder._moved(to) if n.builder is not None else None
+            c.caller, c.origin, c.changes = n.caller, n, self.changes.get(id, {})
+            c.had = n.had | {op for op in (*self.sets, *self.replaces) if n.takes(op)}
+            copies.append(c)
+        for c in copies:
+            if c.id in self.nodes:
+                raise XinError(f"{c.id} is taken already\n{self.nodes[c.id].declared()}\n{where(stack, 'cloned')}")
+            self.check(c, c.fields, [])
+            self.nodes[c.id] = c
+        self.changed()
 
     def keeps(self, i: int) -> set[str]:
         """The jobs `replaces[i]` leaves alone: its `new` and what that needs, so that `new` may be
@@ -1739,7 +1839,7 @@ class State:
             if op.used:
                 continue
             old = op.show(op.old)
-            matched = [id for id in self.nodes if op.rx.fullmatch(id)]
+            matched = [id for id, n in self.nodes.items() if n.takes(op)]
             if not matched:
                 raise XinError(f"{op.pattern!r} matches no node\n{where(op.stack, 'replaced')}")
             users = sorted(
@@ -1764,7 +1864,7 @@ class State:
             found: list[list[str]] = []
             keeps = self.keeps(i)
             for id, n in sorted(self.nodes.items()):
-                if n.kind not in BUILDS or id in keeps or not op.rx.fullmatch(id):
+                if n.kind not in BUILDS or id in keeps or not n.takes(op):
                     continue
                 vals = self.effective(n)
                 inputs = vals.get("inputs", {})
@@ -1799,9 +1899,9 @@ class State:
     def after_sets(self, n: NodeDef) -> dict[str, Any]:
         if (hit := self.set_cache.get(n.id)) is not None:
             return hit
-        ops = sorted((op for op in self.sets if op.rx.fullmatch(n.id)), key=lambda op: op.rank)  # stable: then as called
+        ops = sorted((op for op in self.sets if n.takes(op)), key=lambda op: op.rank)  # stable: then as called
         vals, won = dict(n.fields), dict[str, Any]()
-        self.changes[n.id] = changes = dict[str, list[Stack]]()
+        self.changes[n.id] = changes = dict(n.changes)
         if ops:
             known = self.known_fields(n)
             by_field: dict[str, list[SetOp]] = {}
@@ -1900,6 +2000,7 @@ class State:
             assert rendered is not None
             # The args rendered for the declared script go with it (D-134).
             vals["script"], _, vals["fork"], vals["args"] = rendered
+            used = dict(inputs.used), dict(env.used)
         elif "args" in won:
             changed = "\n".join(where(st, "changed") for st in stacks)
             raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
@@ -1907,6 +2008,8 @@ class State:
             for into, used in ((inputs, n.script_inputs), (env, n.script_env)):
                 for name, v in used.items():
                     into.setdefault(name, v)  # one given under the script's name takes its place
+            used = {k: inputs[k] for k in n.script_inputs}, {k: env[k] for k in n.script_env}
+        self.parts[n.id] = (n.given | {k: won[k] for k in ("inputs", "env", "path") if k in won}, *used)
         path = won["path"] if "path" in won else n.given.get("path")
         if path is not None or n.builder is not None:
             for name in [path] if isinstance(path, str) else path or []:
@@ -2004,7 +2107,7 @@ class State:
         self.check_replaces()
         for id, (snap, stack) in self.frozen.items():
             if g["nodes"][id]["drv"] != snap["drv"]:  # meta (resources, placement) may still change
-                ops = [where(op.stack, "changed") for op in (*self.sets, *self.replaces) if op.rx.fullmatch(id)]
+                ops = [where(op.stack, "changed") for op in (*self.sets, *self.replaces) if self.nodes[id].takes(op)]
                 raise XinError(f"{id} was changed after the program read it: what it read came from the recipe as it was\n{where(stack, 'read')}\n" + "\n".join(ops))
         self.check_bases(sorted(self.nodes))
         self.check_stores(g["nodes"])
@@ -2233,6 +2336,12 @@ def under(
             _prefix.reset(tok)
 
 
+def _clone_id(id: object, what: str, stack: Stack) -> str:
+    if not isinstance(id, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", s) for s in id.removeprefix("/").split("/")):
+        raise XinError(f"{what}({id!r}): want the copy's job id: `/`-separated segments of [A-Za-z0-9._+-]\n{where(stack, 'cloned')}")
+    return absolute_id(id)
+
+
 class Selection:
     """The nodes a `tree[...]` pattern matches."""
 
@@ -2288,6 +2397,40 @@ class Selection:
         """
         exact = not any(c in self.pattern for c in "*?")
         STATE.add_replace(self.pattern, old, new, user_stack(), exact=exact)
+
+    def clone(self, prefix: str) -> Selection:
+        """A copy of a whole group of jobs under another prefix, to change while the originals stay.
+        The pattern is `<their prefix>/**`:
+
+        ```python
+        xin.tree["qc/a/**"].clone("qc/a_old").replace(samtools, old_samtools)
+        # qc/a/count, qc/a/summary → qc/a_old/count, qc/a_old/summary
+        ```
+
+        The copies use each other: `qc/a_old/summary` reads `qc/a_old/count`. What they use from
+        outside the group, such as data and tools, is shared.
+
+        The copy is of the job as it is now, with every `set` and `replace` made so far; what
+        happens to the original later doesn't reach it. Afterwards it is a job like any other:
+        `set`, `replace` and patterns written later change it too. It is in no export.
+
+        Unlike with `set` and `replace`, the pattern is matched now: jobs declared later aren't
+        copied. `prefix` is relative to the current `under`. The selection of the copies, for
+        chaining.
+        """
+        stack, what = user_stack(), f"xin.tree[{self.pattern!r}].clone"
+        old = self.pattern.removesuffix("/**")
+        if old == self.pattern or any(c in old for c in "*?"):
+            raise XinError(
+                f"{what}: a group of jobs is cloned by its prefix, `xin.tree[\"qc/a/**\"]`; one job by "
+                f"`xin.node(…).clone(id)`\n{where(stack, 'cloned')}"
+            )
+        new = _clone_id(prefix, what, stack)
+        ids = {id: new + id[len(old) :] for id in STATE.nodes if id.startswith(old + "/")}
+        if not ids:
+            raise XinError(f"{self.pattern!r} matches no node (declared so far: clone the jobs after declaring them)\n{where(stack, 'cloned')}")
+        STATE.clone(ids, stack)
+        return Selection(new + "/**")
 
 
 class Tree:
@@ -2980,21 +3123,42 @@ class Named(dict[str, Any]):
         self.used[name] = v
 
 
+def _node_of(ref: str) -> Node | Output | str:
+    """A reference in the graph → what a program writes for it (of a file's path, its node)."""
+    if _job_of(ref) is None:
+        return ref
+    r = _split_ref(ref)
+    return Node(r.job) if r.output == "out" else Output(r.job, r.output)
+
+
+def _move(v: Any, to: Callable[[str], str]) -> Any:
+    """`v` as it stands in a program, a script's template too, with the references in it changed."""
+    match v:
+        case Node() | Output() | Code():
+            return v if (new := to(ref := _ref(v))) == ref else _node_of(new)
+        case SubPath():
+            return SubPath(_move(v.of, to), v.sub)
+        case Template():
+            return Template(
+                *(x if isinstance(x, str) else Interpolation(_move(x.value, to), x.expression, x.conversion, x.format_spec) for x in v)
+            )
+        case list() | tuple():
+            return [_move(x, to) for x in v]  # pyright: ignore[reportUnknownVariableType]
+        case dict():
+            return {k: _move(x, to) for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
+        case _:
+            return v
+
+
 def _as_given(k: str, v: Any) -> Any:
     """A field as the graph has it → as a program gives it, for a function given to `set`: a copy,
     with nodes for references."""
 
-    def node(ref: str) -> Node | Output | str:
-        if _job_of(ref) is None:
-            return ref
-        r = _split_ref(ref)
-        return Node(r.job) if r.output == "out" else Output(r.job, r.output)
-
     match k:
         case "inputs":
-            return {name: _map_refs(x, node) for name, x in (v or {}).items()}
+            return {name: _map_refs(x, _node_of) for name, x in (v or {}).items()}
         case "path":
-            return [node(x.ref) if isinstance(x, Tool) else x for x in ([v] if isinstance(v, str) else v or [])]
+            return [_node_of(x.ref) if isinstance(x, Tool) else x for x in ([v] if isinstance(v, str) else v or [])]
         case "env":
             return dict(v or {})
         case "outputs":
@@ -3002,7 +3166,7 @@ def _as_given(k: str, v: Any) -> Any:
         case "secrets":
             return list(v or [])
         case "base":
-            return node(v) if isinstance(v, str) else v
+            return _node_of(v) if isinstance(v, str) else v
         case _:
             return list(v) if isinstance(v, list) else v  # pyright: ignore[reportUnknownArgumentType]
 

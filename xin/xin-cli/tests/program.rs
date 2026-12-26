@@ -2575,6 +2575,147 @@ async def main():
     }
 }
 
+/// `clone` (D-189): a copy as the job is now, after which each goes its own way.
+#[test]
+fn clone_of_a_job_and_of_a_subtree() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        fs::write(dir.join(f), "x\n").unwrap();
+    }
+    let head = r#"import xin
+
+base = xin.ingest("base")
+sh = xin.with_base(base)
+old, new, third = (xin.ingest(f"{v}/tool", "base") for v in ("old", "new", "third"))
+a, b = xin.ingest("a.txt"), xin.ingest("b.txt")
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let node = |id: &str| {
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let node = &graph[graph.find("\n  \"nodes\"").unwrap()..];
+        let node = &node[node
+            .find(&format!("\n    \"{id}\": {{"))
+            .unwrap_or_else(|| panic!("no {id}"))
+            + 5..];
+        let node = &node[..node.find("\n    }").unwrap_or(node.len())];
+        let node: String = node.split_whitespace().collect();
+        node[node.find(':').unwrap()..].to_owned()
+    };
+
+    let (ok, out) = eval(
+        r#"
+# A subtree: its copies use each other, and share what is outside.
+with xin.under("qc/a"):
+    count = sh.build("count", script=t"x {a}", path=[old], env={"L": "C"}, outputs=["out", "dev"])
+    sh.build("summary", script=t"y {count} {count.out('dev')}", inputs={"l": [count, a]})
+sh.build("reader", script=t"{count}")
+xin.tree["qc/a/**"].clone("qc/a_old").replace(old, new)
+
+# As it is now: what was changed is in it, once; what comes later isn't.
+one = sh.build("one", script=t"x {a}", path=[old], env={"L": "C"}, cpus=1).export()
+xin.tree["on*"].set(cpus=lambda n: n + 1)
+one.replace(old, new)
+two = one.clone("one_b")
+one.set(cpus=8)
+one.replace(a, b)
+two.set(env=lambda e: e | {"X": "1"})
+
+# A plain copy is the same recipe.
+sh.build("same", script=t"x {a}", path=[old]).clone("same_b")
+
+# `set` after `clone` starts from the clone's: its given path, not the original's.
+sh.build("p", script=t"x {a}", path=[old]).replace(old, new)
+xin.node("p").clone("p_b").set(path=lambda ps: [*ps, xin.ingest("/third2/more", "base")])
+
+# A new script keeps the interpreter that `replace` gave.
+py = sh.builder(old, "bin/python3")
+py.build("py", script=t"1").replace(old, new)
+xin.node("py").clone("py_b").set(script=t"print({a})")
+
+# A copy of a copy, a relative id, patterns written later, and a file.
+with xin.under("deep"):
+    two.clone("one_c").clone("/one_d")
+xin.tree["**/one_c"].set(memory="1G")
+a.clone("a_too").set(store=None)
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(!out.contains("warning"), "{out}");
+    for (id, has) in [
+        ("qc/a/count", r#""tool":"old/tool""#),
+        ("qc/a_old/count", r#""tool":"new/tool""#),
+        ("qc/a_old/count", r#""a":"a.txt:out/a.txt""#),
+        ("qc/a_old/summary", r#""l":["qc/a_old/count","#),
+        ("qc/a_old/summary", r#""qc/a_old/count:dev""#),
+        ("qc/a/summary", r#""l":["qc/a/count","#),
+        ("reader", r#""qc/a/count""#),
+        ("one", r#""cpus":8"#),
+        ("one", r#""b.txt:out/b.txt""#),
+        ("one_b", r#""cpus":2"#),
+        ("one_b", r#""a.txt:out/a.txt""#),
+        ("one_b", r#""tool":"new/tool""#),
+        ("one_b", r#""env":{"L":"C","X":"1"}"#),
+        ("p_b", r#""tool":"new/tool""#),
+        ("p_b", r#"third2/more"#),
+        ("py_b", "new/tool"),
+        ("deep/one_c", r#""memory":"1G""#),
+        ("deep/one_c", r#""X":"1""#),
+        ("one_d", r#""X":"1""#),
+    ] {
+        assert!(node(id).contains(has), "{id}: {has}\n{}", node(id));
+    }
+    assert!(!node("py_b").contains("old/tool"), "{}", node("py_b"));
+    assert!(!node("one_d").contains("memory"), "{}", node("one_d"));
+    assert_eq!(node("same"), node("same_b"));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let exports = &graph[graph.find("\n  \"exports\"").unwrap()..];
+    assert!(!exports[..exports.find("\n  }").unwrap()].contains("one_b"));
+
+    for (program, want) in [
+        (
+            "sh.build('x', script=t'true')\nsh.build('y', script=t'false')\nxin.node('x').clone('y')\n",
+            "y is taken already",
+        ),
+        (
+            "xin.node('nope').clone('y')\n",
+            "nope isn't declared (yet), so there is nothing to clone",
+        ),
+        (
+            "xin.node('a.txt').clone('a.txt')\n",
+            "a clone needs an id of its own",
+        ),
+        ("a.clone('*')\n", "want the copy's job id"),
+        (
+            "xin.tree['x/**'].clone('y')\n",
+            "clone the jobs after declaring them",
+        ),
+        (
+            "xin.tree['x/*'].clone('y')\n",
+            "a group of jobs is cloned by its prefix",
+        ),
+        (
+            "sh.build('x', script=t'true').set(cpus=lambda n: a.clone('q') and 1)\n",
+            "inside a function given to `set`",
+        ),
+        (
+            "sh.build('x', script=t'true').clone('y').set(cpus='many')\n",
+            "as a copy of x, declared",
+        ),
+    ] {
+        let (ok, out) = eval(program);
+        assert!(!ok && out.contains(want), "{program}\n{out}");
+    }
+}
+
 /// `replace(old, new)` (D-189): references change in the jobs it is called on and nowhere else,
 /// under the names they had, wherever a job has them.
 #[test]

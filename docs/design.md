@@ -5495,10 +5495,11 @@ a dict of nodes and a list of `.path()`s, but not `{s: n / "Log.final.out" for s
   job whose script has `{samtools}` from `old/samtools`, replaced the script's input without a word, also
   where the job was declared. The second is now `samtools_2`. Only such jobs get another recipe.
 
-**D-189. Changing what is there: `replace`, `clone`, `set` with a function; no `override=`** (implemented but for
-`clone`: `SetOp`, `State.settle`, `State.assemble`, `code_level`, `ReplaceOp`, `State.replaced`, `keeps`
-and `replace_warnings` in `xin-py/py/xin/_core.py`, `_task` in `_run.py`, `Graph::changes`; the tests
-`replace` and `set_functions_and_who_wins`; replaces rule 2 of D-59, refines D-99). D-99 says a project can change any of a library's
+**D-189. Changing what is there: `replace`, `clone`, `set` with a function; no `override=`** (implemented:
+`SetOp`, `State.settle`, `State.assemble`, `code_level`, `ReplaceOp`, `State.redirect`, `keeps`,
+`replace_warnings` and `State.clone` in `xin-py/py/xin/_core.py`, `_task` in `_run.py`, `Graph::changes`; the
+tests `replace`, `set_functions_and_who_wins` and `clone_of_a_job_and_of_a_subtree`; replaces rule 2 of
+D-59, refines D-99). D-99 says a project can change any of a library's
 jobs. It can overwrite fields, but swapping one tool in one place means restating all of `inputs` by
 generated names, `set(env={"X": "1"})` drops the library's `LC_ALL`, and a library's `override=True`
 can't be overridden.
@@ -5534,7 +5535,11 @@ unasked.
 - The id is relative to `under`; a taken one is the usual error. The clone is in no export, is in the
   original's `group`, and may be changed though the original was read.
 - It gives a plain `Node`: a subclass's attributes (xinkit's `env.packages`) would describe the original.
-- With a function that declares the jobs, calling it again under another prefix is as good.
+- It starts from what the original is after `set` and `replace`: a function given to the clone's `set` gets the
+  original's changed `env`, `inputs` and `path`, and a new script runs with the replaced interpreter.
+- `xin job show` lists the original's changes for the clone too; errors name where the original was declared.
+- With a function that declares the jobs, calling it again under another prefix is as good. `clone` is for
+  when there is none: the library's author needn't have thought of it.
 
 *`set` with a function:* `job.set(env=lambda old: old | {"X": "1"})`.
 - It gets the value so far and returns the new one; run when the graph is resolved, maybe more than once.
