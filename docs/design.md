@@ -1904,7 +1904,8 @@ So the graph declares what a view shows, and where, and every build targets one 
 - **Job ids** are no longer result paths (§3.7): they name nodes, trees name files. Q-10 is
   about job ids only.
 
-**D-61. Exports: named lists of jobs, laid out by job id** (implemented: `xin-graph`
+**D-61. Exports: named lists of jobs, laid out by job id** (to be laid out by result name: D-193;
+implemented: `xin-graph`
 `format.rs` (`exports`, `Graph::target`), the Python spike's `xin.export` and `build(export=)`;
 replaces D-60's tree nodes, `default` and `xin.results`). Trying D-60 on the spike's examples, declaring a tree was
 cumbersome: every result needed a path, renames and nested trees were machinery for a layout
@@ -2064,7 +2065,8 @@ bases.
   `flake.export()` is an error that points to these.
 
 **D-65. A library may take the caller's base: `xin.CALLER` and `under(base=)`** (Python API;
-refines D-16). Some libraries don't care which base they get, as long as it has `/bin/sh`.
+refines D-16; to be replaced by D-192).
+Some libraries don't care which base they get, as long as it has `/bin/sh`.
 Their tools come through `path=` from a flake the project can follow (D-64), so this costs
 no extra packages. Such a library declares it once: `sh = xin.with_base(xin.CALLER)`. Its
 functions stay plain functions. The caller provides the base where it uses the library:
@@ -3039,7 +3041,8 @@ the tree.
   manifest's tree out (tree file, then manifest, each by rename), then writes the header. It is
   refused while another process holds a lease, and an interrupted run goes on where it stopped.
 
-**D-95. Job ids are written or derived, never generated** (resolves Q-10; implemented:
+**D-95. Job ids are written or derived, never generated** (resolves Q-10; rules 2 to 5 to be replaced by
+D-190; implemented:
 `absolute_id`, `under`, `same_leaves` in `xin-py/py/xin/_core.py`, `_data` in
 `xin-py/py/xin/__init__.py`; the rename line in `xin-cli/src/snapshot.rs`; for users:
 `docs/api_questions.md`, "Relative and absolute job ids" and "What do I lose when I rename a job?").
@@ -3164,7 +3167,8 @@ is not tracked, not hashed, not copied into the store.
   - Not yet: secrets for fetches (a header from a secret, handed to curl through a file).
 
 **D-98. A library's exports where it is used: `under(export=)`, nested exports, `unexport`**
-(refines D-61, D-65, D-90; implemented in `xin-py/py/xin/_core.py`). Export names are global:
+(refines D-61, D-65, D-90; implemented in `xin-py/py/xin/_core.py`; names for results:
+D-193). Export names are global:
 `under` doesn't prefix them, so a library's `export=True` lands in the project's `default`,
 and once there is a `default` export a plain `xin build` builds only that (D-61). The project
 needs to say where a library's exports go, and to take out what it doesn't want.
@@ -3212,6 +3216,7 @@ functions and builder classes, plus a handful of calls that each settle one part
 | Change something inside it | Mutations through the tree until the graph is written: `tree["qc/*"].set(cpus=8)` (D-59 rules 4, 5); `replace`, `clone` (D-189) |
 | Share a tool or download between uses | Absolute ids (D-95 rule 4); identical content is one object anyway (D-17) |
 | Decide which of its results are the project's | `under(export=)`, `xin.exports[…]`, `xin.unexport` (D-98) |
+| Bring in a whole project and its results | `xin.nest` (D-194, not built) |
 | Two versions of one library | `xin.use(…, name="lib_old")` |
 
 **Why flakes are the cautionary example** (the Non-goals' note): each point is a row above.
@@ -4341,7 +4346,7 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
   `xin.flake` of a name and nothing else; a flake's own inputs are overridden per flake in
   `xin.flake(…, override_inputs=)` (D-141). `follow` itself is the base composition problem
   again (D-16, D-65): a global switch by name, where the caller can't pick per library and a
-  library can't take its flake from the caller (as `xin.CALLER` does for the base). Open:
+  library can't take its flake from the caller (as it can the base, D-192). Open:
   whether a library's flakes should be passed in like its base rather than matched by name.
 - ~~Q-20~~ A demanded object that is both on a remote and makeable again is downloaded first
   (D-146).
@@ -5554,6 +5559,9 @@ unasked.
 - A plain `set(inputs=…)` or `set(env=…)` replaces what `inputs=` or `env=` gave, and also leaves alone what
   the script and `path=` brought in. An input or variable under a name the script uses takes its place.
 
+(D-190 to D-192 change how `old` is matched, add `under` to the order below, and make patterns skip fields
+that don't fit; not built.)
+
 *Who wins,* field by field, without `override=`. It asked "are you sure?" of a `set` that is already
 explicit, and gave the project no way past a library's. From weak to strong:
 1. the declaration;
@@ -5580,3 +5588,135 @@ explicit, and gave the project no way past a library's. From weak to strong:
 configure a library, and many parts contributing to one value is rare in a pipeline.
 **Open:** `follow` with a configured package set (D-89), so that a project's overlays reach a library's
 nixpkgs (see Q-19).
+
+**D-190. A job id is a label; what is shared is decided by content; no `/`** (decided, not built;
+replaces rules 2 to 5 of D-95 and D-189's matching by id). A job id did five things: tell jobs apart, label
+them in logs and history, lay out `results/`, find jobs from code, and decide what is shared. The last
+came with D-95's absolute ids: a tool used for 40 samples should be one node, so it got an id that ignores
+`under`. That breaks composition. Two libraries with different nixpkgs pins that both declare `/tools/samtools`
+are an error ("declared twice, differently"), and so are two plain `pkg("samtools")`, whose default id is
+absolute too, although D-64 says each keeps its own pin. No `under` helps, since `/` is made to escape it.
+
+| To | use |
+|---|---|
+| refer to a job in code | the Python value |
+| read logs, history, `xin job show` | the job id |
+| name a result | its export name (D-193) |
+| share work | nothing: the same recipe is the same thing |
+
+- **Every id is relative** to the `under`s around it, default ids too: `ingest("data/r.txt")` and
+  `pkg("samtools")` inside `under("qc/a")` are `qc/a/data/r.txt` and `qc/a/nixpkgs/samtools`. A leading `/`
+  in an id, in `under` or in `with_(under=)` is an error that says to drop it. What isn't an id stays as it is:
+  one-argument `ingest` still refuses a filesystem path that starts with `/`.
+- **The same recipe is the same thing, under any number of ids.** It runs once: of several such jobs ready
+  at the same time one runs and the others take its result (new: until now only a finished one was a hit).
+  `xin build` and `xin watch` show them as one line with the number of ids. D-95's warning about one recipe
+  under several ids goes.
+- **Patching one leaves the others alone:** another samtools in `qc/a` is a new recipe there, and `qc/b` keeps
+  the old. With an absolute id it was one node, changed for everyone.
+- **`replace(old, new)` matches by content:** every reference to a node *declared* like `old`, whatever its id.
+  Compared is the declaration without id, resources, placement and other `meta`, with references compared the
+  same way, before any `set`, `replace` or `under`, so that no patch changes what another one matches.
+- **Naming a node as `old` doesn't ask for it:** if nothing uses it and it isn't exported, it is left out of the
+  graph, or the implicit `default` export would build the tool just replaced.
+- **Code finds jobs by id only to reach into code that didn't hand out the value:** `xin.node("…")`,
+  `xin.tree["…"]`. That depends on the author's labels; a changed one is an error (no match), not a miss.
+- A node declared by a function given to `set` goes where that `set` was called.
+- **Costs:** the graph has a node per use, not per tool. Default ids inside `under` change, so `xin job history`
+  starts anew for them (D-95 rule 6: nothing runs again).
+
+**D-191. A library declares nothing when it is imported** (decided, not built; refines D-59, D-64).
+What a module makes at its top level is made once, outside any `under`, which can't reach it: an environment
+with samtools in it kept the old one. Its id was also the project's, for two libraries to clash over.
+- **Only `xinfile.py` declares at its top level.** In a module loaded with `xin.use`, the project's own
+  included, declaring, `set`, `replace`, `clone` and `export` while it is imported are errors: the line, and
+  "put this in a function". `xin.flake` is a pin, not a node (D-64), and is fine.
+- **`base=` takes a function too,** in `with_base`, `builder` and on a job: `sh = xin.with_base(base)` with
+  `def base(): return nixpkgs.expr(…)`. It is called where a job is declared, and not at all if an `under`
+  gives the base. Interpreters and preludes are nodes, so such builders are made in functions.
+- **The exception is code:** `xin.use(xin.fetch(…))` at a library's top level is how it loads another library.
+  So the check is made when the import ends: a node declared meanwhile that went only to `xin.use` is
+  allowed. Its id is put under the module's name, for two libraries may want different versions.
+- Calling `samtools()` twice in one `under` declares the same node twice, which is one (D-59); in two, D-190.
+- In our code only `examples/05-py-pipeline/stats.py` breaks the rule (its base); the how-to teaches it.
+
+**D-192. `under` is a prefix and a `set` for everything declared inside** (decided, not built; replaces D-65;
+refines D-69, D-189).
+
+```python
+with xin.under("qc/a", base=b, cpus=4, replace={qc.samtools(): mine}):
+    qc.qc(bam_a)
+```
+
+D-65 had it backwards. A library that wanted the caller's base had to say `xin.CALLER`, a job without a base
+was refused one even inside `under(base=)`, and a library with its own base ignored the caller's without a
+word. Of nested `under`s the innermost won, so the library beat the project, against D-189.
+- **It applies to the jobs declared inside the block,** not to those below the prefix, so another job named
+  `qc/a/…` isn't touched. Everything is said in the header; there is no `as`: something that patches jobs after
+  its block has ended isn't what a `with` is.
+- **It takes what `set` takes,** functions included (`path=lambda old: [*old, pigz]`), but for `script` and
+  `args`; `replace={old: new}`; `store=` (D-69); `export=` (D-98). The prefix stays optional.
+- **The base:** a job without one *requires* the caller's: if nobody gives it, the error shows the call into
+  the library. A base the library gives, by `with_base` or on the job, is a *default*, and the caller's replaces
+  it. No third kind that `under` leaves alone: what a job needs besides goes on its `path`. `xin.CALLER` goes.
+- **Who wins** (D-189, with `under` in it): the declaration is weakest; then the outer code beats what it uses,
+  whichever way each says it; in the same code, an outer `under`, an inner `under`, a pattern, a job by its id,
+  from weak to strong. So a project's `under` beats a `set` inside the library.
+- **What doesn't fit is skipped:** an ingest has no `cpus`. An argument that fits nothing declared inside, or a
+  replacement of what nothing uses, is an error. The same for patterns: `xin.tree["qc/**"].set(cpus=2)` fails
+  today if there is an ingest below `qc/`.
+- **Reads see it.** The patches are known when a job is declared, so a library may `await xin.read` a job
+  inside; a `set` after a read is an error (rule 3 of D-59).
+- One job declared inside two `under`s without a prefix gets both; two different values are D-189's tie.
+- A clone made inside a block is declared there.
+- **Out of reach:** what is inside one Nix expression (`buildEnv` with samtools). Replace the environment.
+- **The cost:** a library's job may lack a tool on the caller's base. That is what "overwritable" means.
+
+**D-193. An export names its results** (decided, not built; refines D-61, D-90, D-98). An export was a list
+of jobs, found and laid out by job id, so renaming a job moved the result, and whoever used it had to know
+the id.
+- **`count.export(name="counts")`** gives `results/counts`, also with an export's name before it
+  (`count.export("qc", name="counts")`). The default is the job id, so nothing changes for who doesn't care.
+- The name is relative to `under` like an id: a library used twice gives `qc/a/counts` and `qc/b/counts`.
+- D-61's rules about layout (a job with several outputs, no name a `prefix/` of another) hold for the names.
+  Two results of one name in an export are an error with both lines.
+- **Format:** `"exports": {"default": {"counts": {"job": "align/count", "outputs": ["out"]}}}`.
+
+**D-194. `xin.nest`: another project's results, in this one** (decided, not built; refines D-99).
+`xin.use` loads functions written for others. `nest` takes a whole project that knows nothing of us, above
+all to bring several finished runs (often clones of a snapshot, D-68) together in one:
+
+```python
+runs = [xin.nest(name, f"runs/{name}") for name in ("batch1", "batch2")]
+sh.build("all", script=t"merge {[r['counts'] for r in runs]} > all.txt")
+```
+
+- **It takes a name, a folder, and what `under` takes,** and applies it the same way.
+- **It gives the exports, by name:** `r["counts"]` of its `default` (D-61: also the implicit one),
+  `r.exports["qc"]["counts"]` of another. They aren't in our results unless we export them (or `export=`).
+- **Its jobs join our graph,** below the name: one queue, one set of limits, and `set`, `replace` and `clone`
+  work on them. As a black box (an `xin build` in a job) they could be neither seen nor patched. Only what our
+  targets need is built.
+- **Inside, it is as if run in its own folder:** paths, module names, flake names, `follow`, `xin.node` and
+  `xin.tree` are its own. Without `/` no id leads out. Our `follow` doesn't reach in: it would make other results.
+- **Its own `xin.lock`.** A pin it would make when run alone is written there. A recipe that a patch of ours
+  changed has its pin in ours: the project alone never has such a job.
+- **Stores.** If it shares ours, what isn't patched is there. If it has its own, that one is read like an
+  attached store, and what is new is built into ours. Not quite read-only: we register as one of its projects
+  (D-42), or its GC would delete what we use. Its placement and `xin.retention` don't count here.
+- **A folder, not a node.** A project has state (lock, store) and results; a fetched tree is a read-only copy
+  without, and an ingest would take in its results. To nest a remote repository, clone it or add a submodule.
+- **No trust question:** it is as running the project itself.
+- **Giving it our data** needs nothing of its own, as its file is a node:
+  `xin.tree["batch1/**"].replace(xin.node("batch1/data/reads.fq"), trimmed)`. It changes what jobs get, not
+  what the nested program reads itself (`await xin.read`).
+- A snapshot records the nested program's sources and lock with ours; `xin watch` watches them.
+- One folder may be nested twice; one that nests itself is an error.
+
+**Open** (D-190 to D-194):
+- What our snapshots keep of a nested project. Now each keeps its whole build closure (D-148), all of the
+  nested intermediates included. A cutoff at the nested exports, to be chosen per `nest`, would be a new kind
+  of keeping, which D-148 did away with. With a shared store, the nested project's own history keeps them.
+- Export names and job ids share a namespace on the command line (`xin build qc`; a job and an export `qc` are
+  an error, D-61).
+- **Order of work:** D-190, D-191, D-192, D-193, D-194.
