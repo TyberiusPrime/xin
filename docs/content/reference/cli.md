@@ -1642,7 +1642,7 @@ Options:
       --remove
           Also drop the other copies: the project's own copy of a result placed elsewhere (needs the
           project store to ourselves), and in other stores whatever no other project and no running
-          process needs
+          process needs. Result links that led there are pointed at the copy that stays
 
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the

@@ -1330,7 +1330,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   D-41). In every other store holding it, the project's root is refreshed and a **GC limited
   to these outputs** runs (`GcOptions::only`): liveness is computed as always (other projects'
   roots, temp roots, the store's own history), so only what nobody else needs is deleted.
-  Realisations stay (D-1).
+  Realisations stay (D-1). Result links that led to a copy that went, in the project and its
+  clones, are pointed at the one that stays (as D-138 repairs them).
 
 **D-46. Parallel evaluation within a budget** (implemented: `xin-graph/src/eval/`,
 `sched.rs`).

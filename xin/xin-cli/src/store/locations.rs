@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use fs_err as fs;
 use xin_graph::locations as loc;
-use xin_store::Pass;
+use xin_store::{Pass, Store};
 
 use crate::Res;
 use crate::context::{Ctx, Project};
@@ -31,7 +31,8 @@ pub(crate) enum LocationsCmd {
     MakeItSo {
         /// Also drop the other copies: the project's own copy of a result placed elsewhere
         /// (needs the project store to ourselves), and in other stores whatever no other
-        /// project and no running process needs.
+        /// project and no running process needs. Result links that led there are pointed at
+        /// the copy that stays.
         #[arg(long)]
         remove: bool,
     },
@@ -140,6 +141,18 @@ pub(super) fn run(cx: &Ctx, cmd: LocationsCmd) -> Res<ExitCode> {
                 }
             }
             project.refresh_roots(&store, &stores);
+            if remove {
+                // Result links that led to a copy that went.
+                let all: Vec<&Store> = std::iter::once(&store)
+                    .chain(stores.iter().map(|(_, s)| s))
+                    .collect();
+                // In a clone of a moved store, only its own are known.
+                let roots = super::gc::viewing_projects(&store, Some(root), &mut |_| {})
+                    .unwrap_or_else(|_| [root.clone()].into());
+                for root in &roots {
+                    super::repair_result_links(root, &store, &all)?;
+                }
+            }
             if !done.placed.is_empty() {
                 // Logged like a build: a snapshot of the moved jobs.
                 let text = fs::read(root.join("xin.json")).pass()?;
