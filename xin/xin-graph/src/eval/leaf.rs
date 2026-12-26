@@ -16,7 +16,7 @@ use crate::format::Node;
 /// come from Nix's naming rule: `out` is `<name>`, any other output `<name>-<output>`.
 fn several_outputs(select: &xin_sandbox::Select, paths: &[NixPath]) -> String {
     let names: Vec<&str> = paths.iter().map(NixPath::name).collect();
-    let base = names.iter().copied().min_by_key(|n| n.len()).unwrap_or("");
+    let base = package_name(&names);
     let outputs: Vec<&str> = names
         .iter()
         .map(|n| match n.strip_prefix(base) {
@@ -41,6 +41,32 @@ fn several_outputs(select: &xin_sandbox::Select, paths: &[NixPath]) -> String {
         .map(|(o, p)| format!("\n  {o:<8} {p}"))
         .collect();
     format!("selects {} outputs of {base}; {how}:{list}", paths.len())
+}
+
+/// The package whose outputs have these names: the shortest, if it is `out` (all others are
+/// `<it>-<output>`), else what they share up to a `-` (openssl's `bin` and `man`).
+fn package_name<'a>(names: &[&'a str]) -> &'a str {
+    let Some(shortest) = names.iter().copied().min_by_key(|n| n.len()) else {
+        return "";
+    };
+    let is_out = names.iter().all(|n| {
+        n.strip_prefix(shortest)
+            .is_some_and(|o| o.is_empty() || o.starts_with('-'))
+    });
+    if is_out {
+        return shortest;
+    }
+    // Names in the Nix store are ASCII: any index is a character's.
+    let shared = (0..shortest.len())
+        .find(|i| {
+            names
+                .iter()
+                .any(|n| n.as_bytes()[*i] != shortest.as_bytes()[*i])
+        })
+        .unwrap_or(shortest.len());
+    shortest[..shared]
+        .rfind('-')
+        .map_or(shortest, |i| &shortest[..i])
 }
 
 /// Evaluate a node that is no build: `inputs` are those of a `nix` expression node (D-84).
