@@ -112,6 +112,7 @@ fn archive_copies_what_a_nix_node_was_made_from() {
         out.contains("2 derivation(s), 1 download(s); 2 flake source(s)"),
         "{out}"
     );
+    assert!(out.contains("  copied ") && !out.contains(", 0 B"), "{out}");
 
     let store = Store::open(&dir.join(".xin/store"), None).unwrap();
     let rec = store

@@ -493,3 +493,53 @@ fn check_pin(node: &str, pinned: &[NixPath], got: &[NixPath]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The nodes `xin nix archive` takes from a lock: all, or those the named jobs use, and how
+    /// messages call them.
+    #[test]
+    fn nodes_of_a_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+        let path = format!("/nix/store/{}-x", "a".repeat(32));
+        let pin = Value::object([
+            ("locked", Value::str("github:o/r/1")),
+            ("source_nar_hash", Value::str("sha256-x")),
+            ("paths", Value::Array(vec![Value::str(path)])),
+        ]);
+        let long = format!("pkgs:\n  pkgs.{}", "é".repeat(80));
+        let expr = ExprSpec {
+            expr: "{ system, ... }:\n  1".into(),
+            inputs: BTreeMap::new(),
+        };
+        for (key, job) in [
+            (NixSpec::attr("github:o/r", None).value(), "a"),
+            (NixSpec::attr("github:o/r", Some("tool")).value(), "b"),
+            (NixSpec::expr("github:o/r", &long).value(), "b"),
+            (expr.value(), "c"),
+            (Value::object([("kind", Value::str("url"))]), "b"),
+        ] {
+            lock.pin(&key, pin.clone(), Some(job));
+        }
+        let names = |jobs: &[&str]| {
+            let jobs: Vec<String> = jobs.iter().map(|j| j.to_string()).collect();
+            let nodes = pinned_nodes(&lock, tmp.path(), &jobs).unwrap();
+            nodes.iter().map(Pinned::describe).collect::<BTreeSet<_>>()
+        };
+        let set = |n: &[&str]| n.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+        let cut = format!("github:o/r (pkgs: pkgs.{}…)", "é".repeat(49));
+        assert_eq!(names(&["b"]), set(&["github:o/r#tool", &cut]));
+        assert_eq!(names(&["c"]), set(&["{ system, ... }: 1"]));
+        assert_eq!(names(&[]).len(), 4);
+    }
+
+    #[test]
+    fn a_pin_must_be_what_nix_gives() {
+        let p = |c: &str| NixPath::new(&format!("/nix/store/{}-x", c.repeat(32))).unwrap();
+        assert!(check_pin("n", &[p("a")], &[p("a")]).is_ok());
+        assert!(check_pin("n", &[p("a")], &[p("b")]).is_err());
+    }
+}

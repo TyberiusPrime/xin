@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use xin_sandbox::*;
-use xin_store::{ClaimOutcome, InitOptions, LockFile, Log, NixPath, Oh, Store, Value};
+use xin_store::{ClaimOutcome, ImportMode, InitOptions, LockFile, Log, NixPath, Oh, Store, Value};
 
 /// Returns true if the caller should run the test body (we are inside a scope).
 fn scoped(name: &str) -> bool {
@@ -1095,6 +1095,53 @@ fn nix_tool_on_path_with_its_closure_only() {
         "hello-from-nix\n"
     );
 
+    // Traced: which files of a Nix path it used, by path; the closure's others too.
+    let traced = run_build(
+        &e.store,
+        &e.sup,
+        &job,
+        &Hints {
+            trace: true,
+            ..Hints::default()
+        },
+    )
+    .unwrap();
+    let rec = json(&fs::read_to_string(e.store.root().join(&traced.record)).unwrap());
+    let Value::Object(rec) = rec else { panic!() };
+    assert!(
+        !rec.contains_key("kind"),
+        "only netbuilds and hosts have one"
+    );
+    let Value::Object(acc) = &rec["accessed"] else {
+        panic!("{:?}", rec["accessed"])
+    };
+    let Value::Object(objects) = &acc["objects"] else {
+        panic!()
+    };
+    let paths = |p: &NixPath| match objects.get(p.as_str()) {
+        Some(Value::Object(o)) => o["paths"].clone(),
+        o => panic!("{p}: {o:?}"),
+    };
+    assert_eq!(paths(greet), Value::Array(vec![Value::str("bin/greet")]));
+    assert_eq!(paths(msg), Value::Array(vec![Value::str("")]));
+
+    // Copied to another store, the result brings what it needs of Nix, rooted there.
+    let lab = Store::init(&e._tmp.path().join("lab"), InitOptions::default()).unwrap();
+    let outputs = BTreeMap::from([("out".to_owned(), out)]);
+    place::copy_result(&e.store, &lab, &o.ih, &outputs, None, None, Some("lab")).unwrap();
+    for p in [greet, msg] {
+        assert!(lab.has_nix_root(p) && lab.nix_import(p).unwrap().is_some());
+    }
+
+    // A path copied there stays so when what needs it is imported.
+    let far = Store::init(&e._tmp.path().join("far"), InitOptions::default()).unwrap();
+    nix::import_rooted(&far, std::slice::from_ref(msg)).unwrap();
+    far.copy_nix_import(&far.nix_import(msg).unwrap().unwrap())
+        .unwrap();
+    nix::import_rooted(&far, std::slice::from_ref(greet)).unwrap();
+    let rooted = |p| far.nix_import(p).unwrap().unwrap().mode == ImportMode::Rooted;
+    assert_eq!((rooted(msg), rooted(greet)), (false, true));
+
     // The recipe records the store path, so IH follows the Nix path.
     let recipe = fs::read_to_string(
         e.store
@@ -1162,8 +1209,70 @@ fn nix_lock_pins_and_local_flakes_are_rechecked() {
         ]),
         None,
     );
+    assert_eq!(
+        nix::planned(&lock, &remote).unwrap(),
+        Some(changed.paths.clone())
+    );
     let pinned = resolve(&e.store, &mut lock, &remote, None).unwrap();
     assert_eq!((pinned.how, &pinned.paths), (How::Pinned, &changed.paths));
+
+    // A dry run asks a local flake for its source: the pin holds, or it would be resolved.
+    assert_eq!(nix::planned(&lock, &spec).unwrap(), Some(changed.paths));
+    let other = NixSpec::attr(&flake, Some("default"));
+    assert_eq!(nix::planned(&lock, &other).unwrap(), None);
+    test_flake(&dir, "third");
+    assert_eq!(nix::planned(&lock, &spec).unwrap(), None);
+}
+
+/// A pin whose paths are gone is built again, and must give the same paths: a flake's, and an
+/// expression's.
+#[test]
+fn nix_pins_that_give_something_else() {
+    if !nix_ok("nix_pins_that_give_something_else") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let gone = Value::Array(vec![Value::str(format!(
+        "/nix/store/{}-gone",
+        "0".repeat(32)
+    ))]);
+    let repin = |lock: &mut LockFile, key: &Value| {
+        let Value::Object(mut pin) = lock.get(key).unwrap().pin.clone() else {
+            panic!()
+        };
+        pin.insert("paths".into(), gone.clone());
+        lock.pin(key, Value::Object(pin), None);
+    };
+
+    let flake = test_flake(&tmp.path().join("flake"), "pinned");
+    let spec = NixSpec::attr(&flake, Some("msg"));
+    let r = resolve(&store, &mut lock, &spec, None).unwrap();
+    repin(&mut lock, &spec.value());
+    let err = resolve(&store, &mut lock, &spec, None).unwrap_err();
+    assert!(
+        matches!(err.current_context(), nix::NixError::PinMismatch { got, .. } if *got == r.paths),
+        "{err}"
+    );
+
+    let expr = nix::ExprSpec {
+        expr: "_: builtins.toFile \"t\" \"text\"".into(),
+        inputs: BTreeMap::new(),
+    };
+    assert_eq!(nix::planned_expr(&lock, &expr).unwrap(), None);
+    let r = nix::resolve_expr(&store, &mut lock, &expr, None).unwrap();
+    assert_eq!(r.how, How::Resolved);
+    assert_eq!(
+        nix::planned_expr(&lock, &expr).unwrap(),
+        Some(r.paths.clone())
+    );
+    repin(&mut lock, &expr.value());
+    let err = nix::resolve_expr(&store, &mut lock, &expr, None).unwrap_err();
+    assert!(
+        matches!(err.current_context(), nix::NixError::ExprPinMismatch { got, .. } if *got == r.paths),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1308,7 +1417,7 @@ fn prelude_runs_cold() {
 fn fork_host_runs_jobs_as_cold() {
     use std::sync::Arc;
     use xin_sandbox::fork::{Fork, HostSpec, Part};
-    use xin_sandbox::host::{Host, Phase};
+    use xin_sandbox::host::{Host, Phase, known_unsafe};
     if !nix_ok("fork_host_runs_jobs_as_cold") || !scoped("fork_host_runs_jobs_as_cold") {
         return;
     }
@@ -1402,6 +1511,9 @@ with open('seen.json', 'w') as f:
         host.phase()
     );
 
+    assert!(host.ready_after().is_some_and(|d| d > Duration::ZERO));
+    assert!(host.memory_bytes() > 1 << 20, "{}", host.memory_bytes());
+
     // Forked: the same output (claimed as the same), for this job and another one.
     let forked = run_build(&e.store, &e.sup, &job1, &hint(&fork, Some(host.clone()))).unwrap();
     assert_eq!(
@@ -1489,6 +1601,9 @@ with open('seen.json', 'w') as f:
         x.contains("\"kind\": \"fork-host\"") && x.contains("\"forked\": 4"),
         "{x}"
     );
+    // That was the job's doing: another host of this prelude may be started.
+    assert!(x.contains("\"status\": \"poisoned\""), "{x}");
+    assert_eq!(known_unsafe(&e.store, &host.identity()).unwrap(), None);
 
     // A prelude that leaves a thread running: the host is unsafe, the job runs cold.
     let threads = "import threading, time\nthreading.Thread(target=time.sleep, args=(60,), name='stray', daemon=True).start()\n";
@@ -1518,7 +1633,24 @@ with open('seen.json', 'w') as f:
         "{}",
         log(&e, &o.stderr)
     );
+    // The prelude's fault, so remembered: no host of it is started again.
     host.stop(&e.store).unwrap();
+    let why = known_unsafe(&e.store, &host.identity()).unwrap();
+    assert!(why.as_ref().is_some_and(|w| w.contains("stray")), "{why:?}");
+
+    // A prelude that fails: the host is gone, and its log says why.
+    let (job4, fork4) = job("raise ValueError('no such index')\n", reads1);
+    let spec = HostSpec::of(&job4, &fork4, 0);
+    let host = Host::start(&e.store, &e.sup, spec, &Limits::default()).unwrap();
+    let phase = host.wait_ready(Duration::from_secs(30));
+    assert!(matches!(phase, Phase::Gone(_)), "{phase:?}");
+    assert!(
+        host.stderr().contains("no such index"),
+        "{:?}",
+        host.stderr()
+    );
+    host.stop(&e.store).unwrap();
+    assert_eq!(known_unsafe(&e.store, &host.identity()).unwrap(), None);
 }
 
 #[test]

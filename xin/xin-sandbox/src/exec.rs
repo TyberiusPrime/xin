@@ -2226,6 +2226,26 @@ mod tests {
         assert_eq!(split_script(&[b"true".to_vec()]), None);
     }
 
+    /// The command line of a sandbox, to the byte: what Linux allows, less our environment.
+    #[test]
+    fn a_command_line_too_long() {
+        // SAFETY: sysconf has no preconditions.
+        let max = unsafe { libc::sysconf(libc::_SC_ARG_MAX) } as usize;
+        // Each string takes its NUL and a pointer; both lists end with a null pointer.
+        let ours: usize = std::env::vars_os()
+            .map(|(k, v)| k.len() + 1 + v.len() + 1 + 8)
+            .sum();
+        let two = |n: usize| [OsString::from("x".repeat(n - 100)), "y".repeat(100).into()];
+        let fits = max - ours - 16 - 2 * 9;
+        assert!(check_total(&two(fits)).is_ok());
+        let e = check_total(&two(fits + 1)).unwrap_err().to_string();
+        assert!(e.contains(&format!("less {} KiB", ours / 1024)), "{e}");
+        assert!(
+            e.contains(&format!("a {} KiB command", (max - ours) / 1024)),
+            "{e}"
+        );
+    }
+
     /// A secret is found wherever it is in a file, also across the pieces it is read in; not a
     /// part of one.
     #[test]

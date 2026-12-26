@@ -469,6 +469,61 @@ mod tests {
         assert_eq!(shell_quote("\u{7}"), "$'\\x07'");
     }
 
+    /// A command that prints `text`, in place of Nix.
+    fn says(text: &str) -> Command {
+        let mut c = Command::new("printf");
+        c.args(["%s", text]);
+        c
+    }
+
+    /// Both forms of `nix path-info --json`; what isn't as expected is an error.
+    #[test]
+    fn path_infos() {
+        let p = format!("/nix/store/{}-a", "a".repeat(32));
+        let q = format!("/nix/store/{}-b", "b".repeat(32));
+        let info = |size: i64| {
+            format!(r#""narHash":"sha256-x","narSize":{size},"references":["{p}","{q}"]"#)
+        };
+        let new = path_info(&mut says(&format!(r#"{{"{p}":{{{}}}}}"#, info(7)))).unwrap();
+        let old = format!(r#"[{{"path":"{p}","signatures":null,{}}}]"#, info(7));
+        assert_eq!(path_info(&mut says(&old)).unwrap(), new);
+        let [i] = &new[..] else { panic!("{new:?}") };
+        assert_eq!((i.path.as_str(), i.nar_size), (p.as_str(), 7));
+        let refs: Vec<&str> = i.refs.iter().map(|r| r.as_str()).collect();
+        assert_eq!(refs, [q.as_str()], "not itself");
+        assert!(i.sigs.is_empty());
+
+        for (text, why) in [
+            ("3".to_owned(), "not an object or array"),
+            ("[3]".to_owned(), "entry is not an object"),
+            ("[{}]".to_owned(), "entry without path"),
+            (format!(r#"{{"{p}":null}}"#), "not valid in the Nix store"),
+            (format!(r#"{{"{p}":{{{}}}}}"#, info(-1)), "narSize"),
+        ] {
+            let e = path_info(&mut says(&text)).unwrap_err().to_string();
+            assert!(e.contains(why) && e.contains("printf %s"), "{text}: {e}");
+        }
+    }
+
+    /// A failed command: its stderr, and what to do about a package nixpkgs refuses.
+    #[test]
+    fn failures_say_what_to_do() {
+        let fails = |stderr: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", "printf '%s' \"$1\" >&2; exit 1", "sh", stderr]);
+            run(&mut c).unwrap_err().to_string()
+        };
+        for (said, hint) in [
+            ("'x' has an unfree license", "allow_unfree=True"),
+            ("'x' is marked as insecure", "permittedInsecurePackages"),
+            ("'x' is marked as broken", "allowBroken"),
+        ] {
+            let e = fails(said);
+            assert!(e.contains(said) && e.contains(hint), "{e}");
+        }
+        assert!(!fails("no such attribute").contains("In xin"));
+    }
+
     #[test]
     fn stale_lock_changes() {
         let stderr = "unpacking 'github:o/r/26eb' into the Git cache...\n\
