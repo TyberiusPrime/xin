@@ -6,7 +6,8 @@
 mod common;
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use common::{XIN, project, text, xin};
 use fs_err as fs;
@@ -1162,4 +1163,89 @@ fn an_input_is_from_the_job_the_graph_names() {
         .map(|s| s.split('"').next().unwrap())
         .collect();
     assert_eq!(jobs, ["c", "a", "b", "b", "c"], "{json}");
+}
+
+/// A build killed before its result: what it did to the lock and the jobs isn't known, so
+/// nothing is called changed or gone because of it.
+#[test]
+fn a_build_without_a_result_changed_nothing() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ok = |args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    fs::write(dir.join("data"), "data").unwrap();
+    // With a download, whose hash the first build puts in the lock.
+    let jobs = |script: &str| {
+        project(dir, &[("j", "r1", "echo > f"), ("slow", "r2", script)]);
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let head = graph.strip_suffix("}}").unwrap();
+        let url = format!("file://{}/data", dir.display());
+        fs::write(
+            dir.join("xin.json"),
+            format!(r#"{head}, "dl": {{"kind": "fetch", "drv": {{"url": "{url}"}}}}}}}}"#),
+        )
+        .unwrap();
+    };
+    jobs("echo > f");
+    ok(&["build"]);
+    let first = ok(&["snapshot", "show"]);
+    assert!(first.contains("(changed by this run"), "{first}");
+    jobs("sleep 30; echo > f");
+    let mut child = Command::new(XIN)
+        .args(["--no-status", "build"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !text(&xin(dir, &["snapshot", "times"])).contains("no result yet") {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let lock = |show: &str| {
+        let line = show.lines().find(|l| l.starts_with("  lock ")).unwrap();
+        line.split_whitespace().nth(1).unwrap().to_owned()
+    };
+    let show = ok(&["snapshot", "show"]);
+    assert!(!show.contains("changed by this run"), "{show}");
+    assert_eq!(lock(&show), lock(&first), "{show}");
+    assert!(show.contains("no result yet"), "{show}");
+
+    for args in [["HEAD~1", "HEAD"], ["HEAD", "HEAD~1"]] {
+        let diff = ok(&["snapshot", "diff", args[0], args[1]]);
+        assert!(
+            diff.contains("~ the graph changed") && diff.contains("no result yet"),
+            "{diff}"
+        );
+        assert!(
+            !diff.contains("lock file changed")
+                && !diff
+                    .lines()
+                    .any(|l| l.starts_with("- ") || l.starts_with("+ "))
+                && !diff.contains("unchanged"),
+            "{diff}"
+        );
+    }
+
+    // The next build has the inputs of the last one with a result, also when that one is
+    // further back than what is listed.
+    jobs("echo again > f");
+    ok(&["build"]);
+    for n in ["1", "2", "3"] {
+        let o = xin(dir, &["snapshot", "list", "-n", n]);
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        let row: Vec<&str> = out.lines().last().unwrap().split('\t').collect();
+        assert_eq!((row[2], row[5]), ("HEAD", "0"), "{out}");
+    }
 }
