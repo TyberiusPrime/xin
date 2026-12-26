@@ -5259,6 +5259,10 @@ version): what had failed in a build still running could not be asked for at all
 - **Not:** telling "running" from "killed" (that needs a liveness check of the build's
   process), jobs built for the graph program's reads (they settle in a build of their own, with
   no snapshot, D-153), and the journal in `xin snapshot show` (it shows results only).
+- **Without a result, nothing is called changed or gone** (`has_result`, `lock_of`; the test
+  `a_build_without_a_result_changed_nothing`): `xin snapshot show` gives the lock from before the
+  run and says that there is no result, `xin snapshot diff` compares the graph and the lock but
+  no jobs, and the `INPUTS` of `xin snapshot list` count against the last build with a result.
 
 **D-171. A job's own estimate is read when it is queued, not when the graph arrives**
 (implemented: `learn`, `Estimates::load_job` in `xin-graph/src/eval/estimates.rs`,

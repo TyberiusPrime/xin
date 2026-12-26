@@ -395,6 +395,23 @@ pub fn jobs(store: &Store, snap: &Snap) -> Res<(BTreeMap<String, Value>, Jobs)> 
     Ok((m, jobs))
 }
 
+/// Has the build a result (as [`Store::snapshot`] says)? Without one (it still runs, or xin was
+/// killed) its jobs and the lock after it aren't known: not to be taken for none.
+fn has_result(m: &BTreeMap<String, Value>) -> bool {
+    m.get("finished") == Some(&Value::Bool(true))
+}
+
+/// The lock file's object as far as it is known: after the run, or, without a result, before it.
+fn lock_of(m: &BTreeMap<String, Value>) -> &str {
+    s(
+        m,
+        match has_result(m) {
+            true => "config_after",
+            false => "config_before",
+        },
+    )
+}
+
 /// Link the outputs of `snap` into `dir` (D-55) and say what couldn't be linked: laid out like
 /// that build's view (its graph's target export, D-61), or with `per_job` every job at
 /// `<job id>/<output>`.
@@ -406,7 +423,7 @@ pub fn view(
     per_job: bool,
 ) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
-    if m.get("finished") != Some(&Value::Bool(true)) {
+    if !has_result(&m) {
         return Err(err!(
             "snapshot {} has no result (xin was killed, or is still running)",
             snap8(snap)
@@ -1500,11 +1517,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let all = store.history().pass()?;
     let total = all.len();
     let entries: Vec<HistoryEntry> = all.iter().rev().take(limit).cloned().collect();
-    // The snapshot before the window: what the oldest row's inputs are compared with.
-    let before = all
-        .len()
-        .checked_sub(entries.len() + 1)
-        .map(|i| all[i].snap);
+    // When the snapshot before the window was made.
     let before_ms = all
         .len()
         .checked_sub(entries.len() + 1)
@@ -1534,10 +1547,15 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
         None => {
             let mut rows = Vec::new();
             let mut counts: Vec<BTreeMap<String, usize>> = Vec::new();
-            let mut prev_inputs = match before {
-                Some(b) => inputs(&jobs(store, &b)?.1),
-                None => BTreeMap::new(),
-            };
+            // Those of the last build with a result: without one, they aren't known.
+            let mut prev_inputs = BTreeMap::new();
+            for e in all[..older].iter().rev() {
+                let (m, jobs) = jobs(store, &e.snap)?;
+                if has_result(&m) {
+                    prev_inputs = inputs(&jobs);
+                    break;
+                }
+            }
             for e in entries.iter().rev() {
                 let (m, jobs) = jobs(store, &e.snap)?;
                 let mut c: BTreeMap<String, usize> = BTreeMap::new();
@@ -1554,7 +1572,9 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                     .iter()
                     .filter(|(id, o)| prev_inputs.get(*id) != Some(*o))
                     .count();
-                prev_inputs = now;
+                if has_result(&m) {
+                    prev_inputs = now;
+                }
                 let targets = match m.get("targets") {
                     Some(Value::Array(t)) if !t.is_empty() => t
                         .iter()
@@ -1752,17 +1772,17 @@ pub fn show(store: &Store, snap: &Snap) -> Res<()> {
         let head = if hint.is_empty() { "" } else { "sources" };
         row(head, &format!("{p}{gone}{hint}"));
     }
-    let (before, after) = (s(&m, "config_before"), s(&m, "config_after"));
+    let (before, lock) = (s(&m, "config_before"), lock_of(&m));
     row(
         "lock",
         &format!(
             "{}{}",
-            if after.is_empty() {
+            if lock.is_empty() {
                 "(none)".to_owned()
             } else {
-                style::faint(&short(after))
+                style::faint(&short(lock))
             },
-            if before != after {
+            if before != lock {
                 format!(
                     "  {}",
                     style::faint("(changed by this run: pinned on first use)")
@@ -1796,6 +1816,12 @@ pub fn show(store: &Store, snap: &Snap) -> Res<()> {
     }
     // The jobs, apart from the head.
     println!();
+    if !has_result(&m) {
+        println!(
+            "no result yet (still running, or xin was killed): `xin snapshot times {}` lists what settled",
+            snap8(snap)
+        );
+    }
     let w = id_width(jobs.keys().map(String::as_str), 2, JOB_LINE);
     let cols = Cols::of(jobs.values());
     for (id, j) in &jobs {
@@ -1850,8 +1876,20 @@ pub fn diff(store: &Store, (a, a_given): (&Snap, &str), (b, b_given): (&Snap, &s
     if s(&ma, "graph") != s(&mb, "graph") {
         println!("~ the graph changed");
     }
-    if s(&ma, "config_after") != s(&mb, "config_after") {
+    if lock_of(&ma) != lock_of(&mb) {
         println!("~ the lock file changed");
+    }
+    let open: Vec<String> = [(a, &ma), (b, &mb)]
+        .iter()
+        .filter(|(_, m)| !has_result(m))
+        .map(|(snap, _)| snap8(snap))
+        .collect();
+    if !open.is_empty() {
+        println!(
+            "no result yet (still running, or xin was killed): {}; the jobs can't be compared",
+            open.join(", ")
+        );
+        return Ok(());
     }
     // A job gone from `a` and one new in `b` with the same IH, the only such pair for that IH:
     // renamed (its result is found by IH, so it ran nothing).
