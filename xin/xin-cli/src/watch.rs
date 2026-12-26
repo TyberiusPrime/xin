@@ -186,11 +186,12 @@ impl<'a> FileWatch<'a> {
     /// is redone after every look, to cover new directories and sources.
     fn watch(&mut self, graph: &Graph) -> io::Result<()> {
         let mut dirs = BTreeSet::new();
-        dirs.insert(existing_dir(&self.file));
+        file_dirs(&self.file, &mut dirs);
         for f in self.program.iter().flat_map(|p| p.made_from.keys()) {
-            dirs.insert(existing_dir(f));
+            file_dirs(f, &mut dirs);
         }
-        for path in source_paths(&self.root, graph).into_values() {
+        for path in declared_paths(&self.root, graph).into_values() {
+            let path = link_dirs(&path, &mut dirs);
             match fs::symlink_metadata(&path) {
                 Ok(m) if m.is_dir() => tree_dirs(&path, &mut dirs),
                 // A file is watched through its directory: editors replace files by renaming.
@@ -705,12 +706,12 @@ pub fn until_loaded<T>(
     };
     loop {
         let inotify = Inotify::new()?;
-        for d in files
-            .keys()
-            .map(|f| existing_dir(f))
-            .collect::<BTreeSet<_>>()
-        {
-            inotify.add(&d)?;
+        let mut dirs = BTreeSet::new();
+        for f in files.keys() {
+            file_dirs(f, &mut dirs);
+        }
+        for d in &dirs {
+            inotify.add(d)?;
         }
         let broken = files.keys().last().map(|f| name(f)).unwrap_or_default();
         status.broken(Some(format!("{broken} doesn't load: fix it")));
@@ -781,8 +782,9 @@ fn names(ids: &BTreeSet<String>) -> String {
         .join(", ")
 }
 
-/// The watched sources of `graph`: ingest and reference paths, and project-local flakes.
-fn source_paths(root: &Path, graph: &Graph) -> BTreeMap<String, PathBuf> {
+/// The watched sources of `graph`, as declared: ingest and reference paths, and project-local
+/// flakes.
+fn declared_paths(root: &Path, graph: &Graph) -> BTreeMap<String, PathBuf> {
     graph
         .nodes
         .iter()
@@ -791,8 +793,16 @@ fn source_paths(root: &Path, graph: &Graph) -> BTreeMap<String, PathBuf> {
                 Node::Ingest { path, .. } | Node::Reference { path, .. } => root.join(path),
                 n => root.join(n.local_flake()?),
             };
-            Some((id.clone(), fs::canonicalize(&path).unwrap_or(path)))
+            Some((id.clone(), path))
         })
+        .collect()
+}
+
+/// The watched sources of `graph`, their links followed.
+fn source_paths(root: &Path, graph: &Graph) -> BTreeMap<String, PathBuf> {
+    declared_paths(root, graph)
+        .into_iter()
+        .map(|(id, path)| (id, fs::canonicalize(&path).unwrap_or(path)))
         .collect()
 }
 
@@ -801,6 +811,36 @@ fn fingerprints(root: &Path, graph: &Graph) -> BTreeMap<String, Option<Digest>> 
         .into_iter()
         .map(|(id, p)| (id, xin_store::ingest::fingerprint(&p).ok()))
         .collect()
+}
+
+/// The directories to watch for the file `path`: where it is, and where the links on the way
+/// to it are.
+fn file_dirs(path: &Path, dirs: &mut BTreeSet<PathBuf>) {
+    let at = link_dirs(path, dirs);
+    dirs.insert(existing_dir(&at));
+}
+
+/// Follow the links in `path`, wherever in it they are, adding the directory of each to
+/// `dirs`: one that is pointed elsewhere changes there. Gives the path without them.
+fn link_dirs(path: &Path, dirs: &mut BTreeSet<PathBuf>) -> PathBuf {
+    let mut path = path.to_owned();
+    // As many as the kernel follows; more are a loop.
+    for _ in 0..40 {
+        let mut above: Vec<&Path> = path.ancestors().collect();
+        above.reverse();
+        let link = above
+            .into_iter()
+            .find_map(|p| Some((p.to_owned(), fs::read_link(p).ok()?)));
+        let Some((link, to)) = link else { break };
+        let rest = path.strip_prefix(&link).expect("above it").to_owned();
+        dirs.insert(existing_dir(&link));
+        path = link.parent().unwrap_or(Path::new("/")).join(to);
+        // Joining nothing would add a slash.
+        if !rest.as_os_str().is_empty() {
+            path.push(rest);
+        }
+    }
+    path
 }
 
 /// The directory to watch for `path`: its parent, or the nearest one that exists (a missing

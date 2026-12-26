@@ -1609,7 +1609,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   the snapshot yet.)
 - **`xin watch [targets…]`** evaluates like `xin build`, then keeps watching: the graph file and
   the paths of ingest nodes (and project-local flakes) are watched with **inotify** (their
-  directories, all of a source tree's; new ones are added as they appear). An event only
+  directories, all of a source tree's; new ones are added as they appear; also the directory
+  of every link on the way to one, which may be pointed elsewhere). An event only
   prompts a look: whether something changed is decided by the graph text and the sources'
   fingerprints, so writes of xin's own (`xin.lock`, `xin-results/`) make no version. No
   polling fallback: network file shares are out of scope (D-56). A graph
