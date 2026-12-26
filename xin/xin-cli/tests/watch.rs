@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use common::{XIN, xin};
+use common::{XIN, text, xin};
 use fs_err as fs;
 
 /// `xin watch` in `dir`, its output's lines (stdout and stderr) arriving on a channel.
@@ -383,4 +383,65 @@ fn ephemeral_outputs_go_after_each_version() {
         fs::read_to_string(dir.join("results/top/f")).unwrap(),
         "data\ndata\n"
     );
+}
+
+/// D-42, D-43: when `xin watch` ends, what the project wants kept in a shared store is what its
+/// graph says now, not what it said when the watch started: a result placed there meanwhile
+/// (the project has its own copy, so no link protects it) survives a GC there.
+#[test]
+fn the_end_of_a_watch_keeps_what_was_placed_meanwhile() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("p");
+    fs::create_dir(dir).unwrap();
+    let lab = tmp.path().join("lab");
+    let lab = lab.to_str().unwrap();
+    let ok = |dir: &std::path::Path, args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "xin {args:?}:\n{}", text(&o));
+        text(&o)
+    };
+    ok(tmp.path(), &["store", "init", "--shared", lab]);
+    base(dir);
+    let graph = |meta: &str| {
+        fs::write(
+            dir.join("xin.json"),
+            format!(
+                r#"{{"xin": 1, "stores": [{{"name": "lab", "path": "{lab}"}}], "nodes": {{
+"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "script": "echo hi > f"}}{meta}}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    graph("");
+    let mut w = Watching::start(dir);
+    w.until("graph done: ✔", 60);
+    w.until("watching for changes", 10);
+    graph(r#", "meta": {"store": "lab"}"#);
+    w.until("new version", 10);
+    w.until("graph done: ✔", 60);
+    w.until("watching for changes", 10);
+    let out = ok(dir, &["store", "locations", "makeitso"]);
+    assert!(out.contains("placed    top"), "{out}");
+
+    let pid = w.child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    w.child.wait().unwrap();
+    let out = ok(tmp.path(), &["--store", lab, "store", "gc"]);
+    assert!(out.contains(" 0 deleted"), "{out}");
+    ok(dir, &["store", "locations", "verify"]);
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(tmp.path())
+        .status()
+        .unwrap();
 }
