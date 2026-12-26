@@ -868,3 +868,81 @@ fn a_superseded_version_says_what_it_carried_over() {
     w.until("--- graph done: ✔ 4 nodes", 30);
     assert_eq!(fs::read(dir.join("results/use/f")).unwrap(), b"0\n");
 }
+
+/// Sources and the graph file behind symlinks: pointing a link elsewhere is a change of the
+/// source, wherever on the way to it the link is, and so is an edit of what it points to.
+#[test]
+fn links_on_the_way_to_a_file_are_watched() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let link = |to: &str, at: &std::path::Path| {
+        // Replaced in one step, as `ln -sfn` does.
+        let tmp = at.with_extension("new");
+        fs_err::os::unix::fs::symlink(to, &tmp).unwrap();
+        fs::rename(&tmp, at).unwrap();
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("p");
+    fs::create_dir(dir).unwrap();
+    base(dir);
+    for (d, t) in [("v1", "1"), ("v2", "2")] {
+        fs::create_dir_all(tmp.path().join("else").join(d)).unwrap();
+        fs::write(tmp.path().join("else").join(d).join("f"), t).unwrap();
+    }
+    // data/file -> links/current/f, links/current -> else/v1
+    fs::create_dir(dir.join("data")).unwrap();
+    fs::create_dir(tmp.path().join("links")).unwrap();
+    let current = tmp.path().join("links/current");
+    let file = dir.join("data/file");
+    link("../else/v1", &current);
+    link("../../links/current/f", &file);
+    let graph = |script: &str| {
+        fs::write(
+            tmp.path().join("else/graph.json"),
+            format!(
+                r#"{{"xin": 1, "nodes": {{"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+"src": {{"kind": "ingest", "drv": {{"path": "data/file"}}}},
+"j": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"s": "src"}}, "script": "{script}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    graph("cat $in_s > f");
+    link("../else/graph.json", &dir.join("xin.json"));
+    let result = dir.join("results/j/f");
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    assert_eq!(fs::read_to_string(&result).unwrap(), "1");
+
+    let src = "the sources of src changed: new version";
+    for (what, says, gives, f) in [
+        (
+            "a link on the way",
+            src,
+            "2",
+            &(|| link("../else/v2", &current)) as &dyn Fn(),
+        ),
+        ("the file it leads to now", src, "3", &|| {
+            fs::write(tmp.path().join("else/v2/f"), "3").unwrap()
+        }),
+        ("the link itself", src, "1", &|| {
+            link("../../else/v1/f", &file)
+        }),
+        (
+            "the graph file's target",
+            "xin.json changed: new version",
+            "11",
+            &|| graph("cat $in_s $in_s > f"),
+        ),
+    ] {
+        // Its own writes wake it too, and that look would find this change.
+        w.quiet(1000);
+        eprintln!("changing {what}");
+        f();
+        let line = w.until("new version", 10);
+        assert!(line.contains(says), "{what}: {line}");
+        w.until("watching for changes", 60);
+        assert_eq!(fs::read_to_string(&result).unwrap(), gives, "{what}");
+    }
+}
