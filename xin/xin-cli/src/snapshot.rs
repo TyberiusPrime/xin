@@ -2175,3 +2175,44 @@ pub fn hosts(store: &Store, host: &str, snap: Option<&Snap>) -> Res<Option<Vec<I
     }
     Ok(found.then(|| ids.into_iter().collect()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which way a job succeeded is no change; that it did or didn't is one.
+    #[test]
+    fn what_changed_for_a_job() {
+        let job = |state: &str, out: &str, ih: &str| -> BTreeMap<String, Value> {
+            let outputs = Value::object([("out", Value::str(out))]);
+            [
+                ("state", Value::str(state)),
+                ("ih", Value::str(ih)),
+                ("outputs", outputs),
+            ]
+            .map(|(k, v)| (k.to_owned(), v))
+            .into()
+        };
+        for ok in ["placed", "known", "built", "written"] {
+            let none: [&str; 0] = [];
+            assert_eq!(
+                changes(&job(ok, "a", "i"), &job("cached", "a", "i")),
+                none,
+                "{ok}"
+            );
+            assert_eq!(
+                changes(&job(ok, "a", "i"), &job("failed", "", "i")),
+                [format!("{ok} → failed")]
+            );
+        }
+        let built = job("built", "a", "i");
+        assert_eq!(
+            changes(&built, &job("built", "b", "j")),
+            ["outputs out=a → out=b"]
+        );
+        assert_eq!(
+            changes(&built, &job("built", "a", "j")),
+            ["recipe changed, same outputs (early cutoff)"]
+        );
+    }
+}

@@ -3763,6 +3763,32 @@ xin.ingest("dot", "./dot.txt")
     assert_eq!(build(&clone), had);
 }
 
+/// A literal is an input, as in the other commands: `xin snapshot list` counts it when it
+/// changed, and not as a job.
+#[test]
+fn an_edited_literal_is_a_changed_input() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for t in ["n", "n", "m"] {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!("import xin\nxin.literal(\"n.txt\", \"{t}\", export=True)\n# {t}\n"),
+        )
+        .unwrap();
+        assert!(xin(dir, &["build"]).status.success());
+    }
+    let o = xin(dir, &["snapshot", "list"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
+    assert!(!rows[0].contains(&"WRITTEN"), "{out}");
+    let at = rows[0].iter().position(|c| *c == "INPUTS").unwrap();
+    let inputs: Vec<&str> = rows[1..].iter().map(|r| r[at]).collect();
+    assert_eq!(inputs, ["1", "0", "1"], "{out}");
+}
+
 /// A bookmark may begin like `HEAD`, but isn't called that: `HEAD` is the latest snapshot.
 #[test]
 fn bookmarks_like_head() {
