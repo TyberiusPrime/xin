@@ -506,3 +506,169 @@ fn other_stores_or_remotes_need_a_restart_and_the_watch_says_so() {
         .status()
         .unwrap();
 }
+
+/// What wakes a watch of a graph file: a source's content, also in a directory made since, a
+/// source that comes back; not xin's own writes, nor a file that is no source.
+#[test]
+fn edited_sources_are_a_new_version() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    fs::create_dir_all(dir.join("tree/a")).unwrap();
+    fs::write(dir.join("tree/a/f"), "1").unwrap();
+    fs::write(dir.join("one"), "1").unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        r#"{"xin": 1, "nodes": {
+"base": {"kind": "ingest", "drv": {"path": "base"}},
+"one": {"kind": "ingest", "drv": {"path": "one"}},
+"tree": {"kind": "ingest", "drv": {"path": "tree"}},
+"j": {"kind": "build", "drv": {"base": "base", "inputs": {"o": "one", "t": "tree"},
+  "script": "for f in $in_o $in_t/*/* $in_t/*/*/*; do [ -f $f ] && cat $f; done > f; true"}}}}"#,
+    )
+    .unwrap();
+    let result = dir.join("results/j/f");
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    assert_eq!(fs::read_to_string(&result).unwrap(), "11");
+
+    let mut edit = |what: &str, says: &str, gives: &str, f: &dyn Fn()| {
+        f();
+        let line = w.until("new version", 10);
+        assert!(line.contains(says), "{what}: {line}");
+        w.until("watching for changes", 60);
+        assert_eq!(fs::read_to_string(&result).unwrap(), gives, "{what}");
+    };
+    let one = "the sources of one changed: new version, snapshot ";
+    let tree = "the sources of tree changed: new version, snapshot ";
+    edit("a file", one, "21", &|| {
+        fs::write(dir.join("one"), "2").unwrap()
+    });
+    edit("a file in a tree", tree, "22", &|| {
+        fs::write(dir.join("tree/a/f"), "2").unwrap()
+    });
+    edit("a new directory", tree, "223", &|| {
+        fs::create_dir(dir.join("tree/a/new")).unwrap();
+        fs::write(dir.join("tree/a/new/g"), "3").unwrap();
+    });
+    edit("in the new directory", tree, "224", &|| {
+        fs::write(dir.join("tree/a/new/g"), "4").unwrap()
+    });
+    edit(
+        "both",
+        "the sources of one, tree changed: new version",
+        "332",
+        &|| {
+            fs::write(dir.join("one"), "3").unwrap();
+            fs::write(dir.join("tree/a/f"), "3").unwrap();
+            fs::write(dir.join("tree/a/new/g"), "2").unwrap();
+        },
+    );
+
+    // Gone, then back.
+    fs::remove_file(dir.join("one")).unwrap();
+    w.until("new version", 10);
+    w.until("does not exist", 10);
+    w.until("watching for changes", 60);
+    fs::write(dir.join("one"), "5").unwrap();
+    w.until(one, 10);
+    w.until("watching for changes", 60);
+    assert_eq!(fs::read_to_string(&result).unwrap(), "532");
+
+    // No source: nothing.
+    fs::write(dir.join("other"), "x").unwrap();
+    let woke = w.quiet(1500);
+    assert!(!woke.iter().any(|l| l.contains("new version")), "{woke:?}");
+}
+
+/// A graph file or lock that doesn't load: `xin watch` starts with it, or goes on after it,
+/// says so once, and takes the next one that loads.
+#[test]
+fn a_broken_graph_is_waited_out() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    let json = dir.join("xin.json");
+    let graph = |script: &str| {
+        fs::write(
+            &json,
+            format!(
+                r#"{{"xin": 1, "nodes": {{"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+"j": {{"kind": "build", "drv": {{"base": "base", "script": "{script}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    let result = dir.join("results/j/f");
+    fs::write(&json, "{").unwrap();
+    let mut w = Watching::start(dir);
+    w.until("nothing runs: watching for changes", 60);
+    let start = w.seen.join("\n");
+    assert!(start.contains("xin.json: "), "{start}");
+    // Still broken: tried again, and said again.
+    fs::write(&json, "{}").unwrap();
+    w.until("xin.json changed: trying again", 10);
+    w.until("nothing runs: watching for changes", 10);
+    // Another file changes nothing.
+    fs::write(dir.join("other"), "x").unwrap();
+    let woke = w.quiet(1000);
+    assert!(woke.is_empty(), "{woke:?}");
+    graph("echo 1 > f");
+    w.until("xin.json changed: trying again", 10);
+    w.until("graph done: ✔", 60);
+    w.until("watching for changes", 10);
+    assert_eq!(fs::read_to_string(&result).unwrap(), "1\n");
+
+    // Broken later: said once, though its directory changes again.
+    fs::write(&json, "{").unwrap();
+    let line = w.until("xin.json: ", 10);
+    assert!(
+        line.ends_with("(nothing runs until the next change)"),
+        "{line}"
+    );
+    fs::write(dir.join("other"), "y").unwrap();
+    let woke = w.quiet(1000);
+    assert!(woke.is_empty(), "{woke:?}");
+    // The same graph as before the mistake: nothing to do.
+    graph("echo 1 > f");
+    let woke = w.quiet(1000);
+    assert!(woke.is_empty(), "{woke:?}");
+    // The same for the lock.
+    let lock = fs::read_to_string(dir.join("xin.lock")).ok();
+    fs::write(dir.join("xin.lock"), "{").unwrap();
+    let line = w.until("xin.lock", 10);
+    assert!(
+        line.ends_with("(nothing runs until the next change)"),
+        "{line}"
+    );
+    fs::write(dir.join("other"), "z").unwrap();
+    let woke = w.quiet(1000);
+    assert!(woke.is_empty(), "{woke:?}");
+    match lock {
+        Some(l) => fs::write(dir.join("xin.lock"), l).unwrap(),
+        None => fs::remove_file(dir.join("xin.lock")).unwrap(),
+    }
+    graph("echo 2 > f");
+    w.until("new version", 10);
+    w.until("watching for changes", 60);
+    assert_eq!(fs::read_to_string(&result).unwrap(), "2\n");
+
+    // Broken while a job runs: that goes on.
+    graph("echo 3 > f; sleep 3");
+    w.until("new version", 10);
+    w.quiet(500);
+    fs::write(&json, "{").unwrap();
+    let line = w.until("xin.json: ", 10);
+    assert!(
+        line.ends_with("(the previous version's jobs keep running)"),
+        "{line}"
+    );
+    w.until("graph done: ✔", 30);
+    assert_eq!(fs::read_to_string(&result).unwrap(), "3\n");
+}
