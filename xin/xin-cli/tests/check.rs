@@ -1265,3 +1265,47 @@ fn a_check_and_its_report_count_the_same() {
     };
     assert_eq!([1, 2, 3, 4, 5].map(sum), [4, 3, 0, 1, 0], "{out}");
 }
+
+/// A result copied to another store was not reproduced by that: it is still to be checked.
+#[test]
+fn a_copied_result_is_not_reproduced() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    let ok = |args: &[&str]| {
+        let o = xin(&dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    ok(&["store", "init", "../lab"]);
+    let graph = |meta: &str| {
+        project_with(
+            &dir,
+            &[("j", &[("r", "r1")], "cat $in_r > f", meta)],
+            &[],
+            r#""stores": [{"name": "lab", "path": "../lab"}], "#,
+        );
+    };
+    graph("");
+    ok(&["build"]);
+    graph(r#"{"store": "lab"}"#);
+    ok(&["store", "locations", "makeitso"]);
+    let list = ok(&["job", "log", "j", "--list"]);
+    assert!(list.contains("copied to lab"), "{list}");
+
+    let out = ok(&["check", "report", "--json"]);
+    assert!(
+        out.contains("\"state\": \"unchecked\"") && out.contains("\"runs\": 1"),
+        "{out}"
+    );
+    let out = ok(&["check"]);
+    assert!(
+        out.contains("same      j") && out.contains("--- check done: 1 same, 0 differ;"),
+        "{out}"
+    );
+    let out = ok(&["check", "report", "--json"]);
+    assert!(out.contains("\"state\": \"reproduced\""), "{out}");
+}
