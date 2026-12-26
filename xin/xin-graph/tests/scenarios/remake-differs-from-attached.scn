@@ -1,0 +1,17 @@
+# As remake-differs-from-remote, known only from an attached store whose GC took the bytes
+# (O-3). n0 isn't placed there: it is made again here, where the conflict is recorded.
+seeds 5
+node n0
+job n0 differs
+node n1 <- n0
+job n1 ok
+attach a0
+fill a0
+trash n0 in a0
+change n1
+run n1
+expect n1 failed gave other outputs
+run n1
+expect n0 blocked
+expect n1 skipped
+expect runs 0

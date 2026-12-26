@@ -1,0 +1,18 @@
+# n0's result is known only from a remote, and downloading it fails: n0 is made again, for n1,
+# and gives other outputs. That is a conflict (D-4), as with a result known here: the job
+# is blocked from then on. It was taken as a new result, and the next run went on with it.
+seeds 5
+node n0
+job n0 differs
+node n1 <- n0
+job n1 ok
+remote r0
+fill r0
+fail r0 n0 9
+change n1
+run n1
+expect n1 failed gave other outputs
+run n1
+expect n0 blocked
+expect n1 skipped
+expect runs 0
