@@ -3763,6 +3763,90 @@ xin.ingest("dot", "./dot.txt")
     assert_eq!(build(&clone), had);
 }
 
+/// Data another store has already is linked from there, not copied: it is as much in the store
+/// as any other, for a clone (also under sources of the program), `xin job show`, and the
+/// command `xin job diff` gives.
+#[test]
+fn data_linked_from_another_store_is_there() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proj");
+    let lab = tmp.path().join("lab");
+    let o = xin(
+        tmp.path(),
+        &["store", "init", "--shared", lab.to_str().unwrap()],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    fs::create_dir_all(dir.join("some data")).unwrap();
+    fs::write(dir.join("some data/lib.py"), "M = 1\n").unwrap();
+    let version = |n: &str| {
+        fs::write(dir.join("some data/a file"), format!("{n}\n")).unwrap();
+        let tar = tmp.path().join("data.tar");
+        let o = Command::new("tar")
+            .args(["-cf", tar.to_str().unwrap(), "-C", dir.to_str().unwrap()])
+            .arg("some data")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        fs::write(
+            dir.join("xinfile.py"),
+            format!(
+                r#"import xin
+xin.use("some data/lib.py")
+lab = xin.project.store("lab", "{}")
+xin.fetch("there", url="file://{}#{n}", unpack="tar", strip=1, store=lab)
+xin.ingest("data", "some data")
+"#,
+                lab.display(),
+                tar.display()
+            ),
+        )
+        .unwrap();
+        for job in ["there", "data"] {
+            let o = xin(&dir, &["build", job]);
+            assert!(o.status.success(), "{}", text(&o));
+        }
+    };
+    version("1");
+    version("22");
+    let o = xin(&dir, &["job", "show", "data"]);
+    let out = text(&o);
+    assert!(
+        out.contains("outputs  out  ") && !out.contains("not in the store"),
+        "{out}"
+    );
+
+    let o = xin(&dir, &["job", "diff", "data"]);
+    let out = text(&o);
+    assert!(out.contains("differs: a file  (2 B vs 3 B)"), "{out}");
+    // The command works as it is.
+    let compare = out
+        .split_once("compare: \"")
+        .and_then(|(_, c)| c.split_once("\"\n"))
+        .unwrap_or_else(|| panic!("no command: {out}"))
+        .0;
+    if let Some(args) = compare.strip_prefix("diff ") {
+        let o = Command::new("sh")
+            .args(["-c", &format!("diff {args}")])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(text(&o), "1c1\n< 1\n---\n> 22\n");
+    }
+
+    let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("1 ingested input(s) linked"),
+        "{out}"
+    );
+    let clone = tmp.path().join("clone/some data");
+    assert_eq!(fs::read(clone.join("a file")).unwrap(), b"22\n");
+    assert_eq!(fs::read(clone.join("lib.py")).unwrap(), b"M = 1\n");
+}
+
 /// A literal is an input, as in the other commands: `xin snapshot list` counts it when it
 /// changed, and not as a job.
 #[test]
