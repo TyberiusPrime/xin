@@ -21,7 +21,7 @@ One item of a job's `args=`: one argument, or one per path for a list or dict of
 ## `xin.types.Base` {#Base}
 
 ```python
-type Base = Ref | Caller | Callable[[], Ref]
+type Base = Ref | Callable[[], Ref]
 ```
 
 What `base=` takes: a node with `/bin/sh`, or a function that makes it, called where a job is
@@ -182,10 +182,11 @@ A value may be a function, which gets the field as it is and returns the new one
 itself brings in; other fields as given, or `None`. Not for `script` and `args`.
 
 The change wins over what the job was declared with. Of several, the project's
-(`xinfile.py`) wins over a library's, and a job named by its id over a pattern;
-otherwise two different values are an error naming both lines.
+(`xinfile.py`) wins over a library's, and a job named by its id over a pattern, which wins
+over `under`; otherwise two different values are an error naming both lines.
 
-The pattern is matched when the graph is written, so nodes declared later are included.
+A field that a matching node doesn't have is skipped (an ingest has no `cpus`); one that none
+of them has is an error. The pattern is matched when the graph is written, so nodes declared later are included.
 A pattern that matches nothing is an error.
 
 ### `Selection.replace` {#Selection.replace}

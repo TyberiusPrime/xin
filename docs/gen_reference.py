@@ -118,7 +118,7 @@ PAGES = [
     Page("files", "Files and links", "Small files written from the program, and nodes put together or taken apart.", ("literal", "build_text", "symlink_join", "pick_file")),
     Page("nix", "Tools from Nix", "Packages and Nix expressions, pinned.", ("nix", "flake", "Flake")),
     Page("reads", "Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ("read", "read_text", "read_lines", "read_tsv", "read_csv", "read_json", "read_toml", "read_dir")),
-    Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "node", "CALLER")),
+    Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "node")),
     Page("nodes", "Nodes and outputs", "What the declaring functions return.", ("Node", "Output", "XinError")),
     Page("project", "Project settings", "`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.", ("store", "remote", "follow", "configure_fetch", "retention", "editor"), "project"),
     Page(
@@ -327,7 +327,9 @@ def groups(fields: str) -> list[str]:
 def options_note(fields: str) -> str:
     page = f"{OPTIONS}.md"
     only = [o.name for g in groups(fields) if g in ("BuildOnlyFields", "NetbuildOnlyFields") for o in options(g)]
-    extra = f", with {', '.join(f'[`{n}`]({page}#{n})' for n in only)}" if fields != "Fields" else ""
+    extra = f", with {', '.join(f'[`{n}`]({page}#{n})' for n in only)}" if fields not in ("Fields", "UnderFields") else ""
+    if fields == "UnderFields":
+        extra = ", but for `script` and `args`; each may be a function of the old value"
     return f"`**options`: the [job options]({page}){extra}.\n"
 
 

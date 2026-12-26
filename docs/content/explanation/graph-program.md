@@ -67,10 +67,11 @@ be called from anywhere, and a tool used in ten places is one node.
 
 A project often needs to adjust what a library declared: more memory here, a tracing switch
 there. `set` changes fields of a node or of every node a pattern matches, whenever they're
-declared.
+declared. `under` does the same for everything declared inside its block: one use of a library.
 
 Who wins follows from who asks, not from the order or a flag: a change wins over the
-declaration, the project over its libraries, one named job over a pattern. Whoever uses the
+declaration, the project over its libraries, one named job over a pattern, and that over a whole
+`under`. Whoever uses the
 code has the last word, because only they know what it is used for. Where that doesn't settle
 it, xin asks: two different values are an error that names both places. And because a change
 far away is hard to see, `xin job show` names the line behind every changed field.
@@ -79,13 +80,17 @@ far away is hard to see, `xin job show` names the line behind every changed fiel
 copies a job to do that: a shared environment with the old tool inside stays as it is, and a
 warning says so.
 
+So a library's choices, its base included, are defaults. A library doesn't have to foresee what a
+project will want to change, and it can also choose nothing: a job without a base asks for one
+from whoever uses it.
+
 To have both, the old and the new, say so with `clone`: it makes a second job, or a second group of
 jobs, under an id you choose. So a copy always has a name you can see in the program.
 
 ## Composition is Python's job
 
 How does a project combine libraries, pick tool versions, configure options? With functions,
-arguments and modules: what Python already has. xin adds `under` (prefixes and defaults),
+arguments and modules: what Python already has. xin adds `under` (a prefix, and changes for one use of a library),
 `follow` (one revision of a flake for all) and exports, and stays out of the rest. A
 configuration language of its own would be one more thing to learn and would never be as good
 as the language around it.

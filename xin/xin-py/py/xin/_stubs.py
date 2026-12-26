@@ -33,7 +33,6 @@ from typing import Any, Literal, NoReturn
 VALUE_DOCS = {
     "tree": 'All nodes, by job id: `xin.tree["align/*"].set(cpus=4)`.',
     "exports": 'All exports, by name: `xin.export("default", xin.exports["qc"])`.',
-    "CALLER": "`xin.with_base(xin.CALLER)`: a library's jobs take the caller's base, from `under(base=)`.",
 }
 
 
@@ -85,6 +84,8 @@ def job_options(fields: type) -> str:
     for group in groups:
         out.append(f"\n**{inspect.getdoc(group)}**\n")
         for name, d in _attr_docs(group).items():
+            if fields is _core.UnderFields and name in _core.NOT_UNDER:
+                continue
             out.append(f"- `{name}`: " + d.replace("\n", "\n  "))
     return "\n".join(out)
 
@@ -107,7 +108,9 @@ def _params(fn: Callable[..., Any], *, method: bool) -> tuple[list[str], str]:
                 star = True
             fields = getattr(_core, ann.removeprefix("Unpack[").removesuffix("]"))
             for name, t in annotationlib.get_annotations(fields, format=Format.STRING).items():
-                if fields is _core.Fields and name not in ("script", "args"):  # `set`: or a function
+                if fields is _core.UnderFields and name in _core.NOT_UNDER:
+                    continue
+                if fields in (_core.Fields, _core.UnderFields) and name not in _core.NOT_UNDER:  # or a function
                     t += f" | Callable[[{SET_OLD.get(name, f'{t} | None')}], {t}]"
                 out.append(f"{name}: {t} | None = None")
             continue

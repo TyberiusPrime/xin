@@ -15,12 +15,12 @@ sh = xin.with_base(base)  # every build names its base: bind it once
 
 for name in ["a", "b"]:
     reads = xin.ingest(f"raw/{name}", f"data/{name}.txt")
-    with xin.under(f"qc/{name}", base=base):  # qc takes the caller's base
+    with xin.under(f"qc/{name}", base=base):  # the base of everything declared inside
         qc.qc(reads)
 
 # Applies to what matches when the tree is resolved, so a later `under` would be included too.
 xin.tree["qc/*/count"].set(cpus=2)
-# The library set memory for its subtree; what the project says wins.
+# The library set memory for its jobs; what the project says wins.
 xin.tree["qc/b/summary"].set(memory="2G")
 
 # What `xin build` builds and shows: the report, and each sample's summary, in

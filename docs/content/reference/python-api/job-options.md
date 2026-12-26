@@ -134,7 +134,8 @@ base: Base
 ```
 
 The base environment: `/bin/sh` and the end of `PATH`. Every job needs one; bind it once
-with `xin.with_base(base)`. It may be a function that makes it, called where the job is declared. [`xin.CALLER`](graph.md#CALLER) is the base of the enclosing `xin.under(…, base=)`.
+with `xin.with_base(base)`. It may be a function that makes it, called where the job is declared.
+That of an enclosing `xin.under(…, base=)` takes its place.
 
 Default: the builder's.
 

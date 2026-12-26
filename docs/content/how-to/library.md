@@ -90,22 +90,51 @@ it in one place leaves the others alone. In the same place, declaring the same i
 with the same arguments returns the same node; with other arguments it's an error that shows the
 difference.
 
-## Take the caller's base
+## Make a library fit
 
-A library whose scripts need only a shell can let the project choose the base:
-
-```python
-sh = xin.with_base(xin.CALLER)
-```
-
-and the project gives it:
+`under` also changes what is declared inside, whatever the library said:
 
 ```python
-with xin.under("qc/a", base=base):
+with xin.under("qc/a", base=base, cpus=4, replace={qc.samtools(): my_samtools}):
     qc.qc(reads)
 ```
 
-## Change a library's jobs from the project
+It takes the options of `build` (but for `script` and `args`), `replace` (old node to new node)
+and `export` (see below). A value may be a function of the old one:
+`path=lambda old: [*old, pigz]`. The prefix is optional.
+
+Only the jobs declared inside the block change, not everything below the prefix. An option a node
+doesn't have is skipped: a file you ingest has no `cpus`. One that fits nothing inside is an
+error, and so is a replacement of something nothing inside uses.
+
+### The base
+
+Every job needs a base. A library can leave it to whoever uses it, or bring a default:
+
+```python
+# leave it: the jobs name no base
+def count(reads: Node) -> Node:
+    return xin.build("count", script=t"wc -l < {reads} > n.txt")
+
+# a default
+sh = xin.with_base(base)              # base is a function, as above
+def count(reads: Node) -> Node:
+    return sh.build("count", script=t"wc -l < {reads} > n.txt")
+```
+
+`under(base=…)` gives the first one its base, and replaces the second one's. Without a base from
+either side, the error names the job and the line that called the library:
+
+```console
+error: qc/a/count: no base: give base= (the environment with /bin/sh), …
+```
+
+Another base may lack a tool that the library's scripts expect. A library is safer to use with
+other bases if it puts the tools it needs on `path=` and takes only the shell from the base.
+
+## Change single jobs
+
+`under` is for all jobs of one use. For some of them, name them by id or pattern:
 
 ```python
 xin.tree["qc/*/count"].set(cpus=2)              # every match, also ones declared later
@@ -128,10 +157,11 @@ itself brings in (`{reads}`) isn't in them: change that with `replace`, below.
 
 If several change the same field, it doesn't matter who came first:
 
-1. any `set` wins over what the job was declared with;
-2. your `xinfile.py` wins over a library, and a library over the ones it uses. A module of your
-   own that you load with `xin.use` counts as a library;
-3. from the same place, a job named by its id wins over a pattern.
+1. any change wins over what the job was declared with;
+2. your `xinfile.py` wins over a library, and a library over the ones it uses, whether they say it
+   with `under` or `set`. A module of your own that you load with `xin.use` counts as a library;
+3. from the same place: a job named by its id wins over a pattern, a pattern over `under`, and an
+   inner `under` over the one around it.
 
 Two different values that are still equal in rank are an error naming both lines. Functions
 don't compete: each gets what the one before returned. `xin job show` says which lines changed
@@ -194,6 +224,7 @@ in `results/`.
 
 | | changes | the job itself |
 |---|---|---|
+| `under` | fields and used nodes, as the next two, of all jobs declared inside | its id is below the prefix |
 | `set` | a field of the job: its cpus, `env`, `path`, script | same id, runs again if its recipe changed |
 | `replace` | one thing it uses, wherever it uses it: script, `path`, `inputs`, `base` | same id, runs again |
 | `clone` | nothing | a second job with its own id |

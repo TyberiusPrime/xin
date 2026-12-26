@@ -467,8 +467,8 @@ Format per entry:
   ```python
   import xin
 
-  sh = xin.with_base(xin.nix("/qc/tools/base", flake=NIXPKGS, expr="pkgs: pkgs.buildEnv { … }"))
-  py = sh.builder(xin.nix("/qc/tools/python", flake=NIXPKGS, attr="python3"), "bin/python3")
+  sh = xin.with_base(xin.nix("tools/base", flake=NIXPKGS, expr="pkgs: pkgs.buildEnv { … }"))
+  py = sh.builder(xin.nix("tools/python", flake=NIXPKGS, attr="python3"), "bin/python3")
 
   def qc(reads):
       n = sh.build("count", script=t"wc -l < {reads} > n")           # /bin/sh of the base
@@ -479,9 +479,11 @@ Format per entry:
   - The builder has the rest of the module too: `sh.ingest`, `sh.reference`, `sh.nix`,
     `sh.tree`, `sh.under`, `sh.read_tsv`, …. A library can use `sh` alone. Types (`xin.Node`)
     stay on the module.
-  - The library's jobs get the base the library chose, wherever it is used. There is no
-    project-wide default (D-16): it would silently swap a library's base. A caller can still
-    change it explicitly: `xin.tree["qc/**"].set(base=…)`.
+  - In a library, `base` is a function (D-191): `sh = xin.with_base(base)` after `def base(): return
+    nixpkgs.expr(…)`, and `py` is made in a function too.
+  - The library's jobs get the base the library chose, unless its user says another:
+    `with xin.under("qc", base=…):` (D-192). There is no project-wide default (D-16): it would
+    silently swap a library's base.
   - A build without a base is an error that names the job and where it was declared.
   - To bind other settings as well (`cpus=`, `path=`, `store=`), use
     `functools.partial(sh.build, cpus=4)`. Pyright checks calls through `partial`, but ty
@@ -494,38 +496,37 @@ Format per entry:
 
 - **Q:** With no project-wide base, how do I write a library that uses whatever base the
   project uses? Doesn't every library bringing its own base and tools duplicate everything?
-- **A:** Either way works. **Taking the caller's base:** the library declares it once, and the
-  caller gives the base where it calls the library:
+- **A:** Either way works (D-192). **Requiring the caller's base:** the library's jobs name none, and
+  the caller gives it where it calls the library:
   ```python
   # lib/qc.py
-  NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<qc's rev>")
-  sh = xin.with_base(xin.CALLER)
+  nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<qc's rev>")
 
   def qc(reads):
-      gawk = sh.nix("/qc/tools/gawk", flake=NIXPKGS, attr="gawk")
-      return sh.build("count", script=t"awk 'END {{print NR}}' {reads} > n", path=[gawk])
+      return xin.build("count", script=t"awk 'END {{print NR}}' {reads} > n", path=[nixpkgs.pkg("gawk")])
 
-  # main.py
+  # xinfile.py
   with xin.under("qc", base=base):
       qc.qc(reads)
   ```
   - Only `/bin/sh` comes from the caller's base. Other tools come through `path=`, from a flake
     the project can follow (below), so they share the project's packages.
-  - Without a base from `under` (or `tree["qc/**"].set(base=…)`), the error says that the
-    library takes the caller's base. A plain `xin.build` without a base stays an error even
-    inside `under(base=)`: only libraries that declare `CALLER` take it.
+  - Without a base from `under` (or `tree["qc/**"].set(base=…)`), the error shows the call into the
+    library.
 
-  **Owning its base:** the library's scripts' tools are in its base by construction. The
-  caller controls which nixpkgs revision it comes from:
+  **Bringing a default:** the library's scripts' tools are in its base by construction. The
+  caller controls which nixpkgs revision it comes from, and may replace the base with the same
+  `under(base=…)`:
   ```python
   # lib/qc.py
-  NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<qc's rev>")
-  sh = xin.with_base(xin.nix("/qc/tools/base", flake=NIXPKGS, expr="pkgs: pkgs.buildEnv { … }"))
+  nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<qc's rev>")
+  def base(): return nixpkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")
+  sh = xin.with_base(base)
 
   def qc(reads):
       return sh.build("count", script=t"wc -l < {reads} > n")
 
-  # main.py: every flake named "nixpkgs", the libraries' too, uses this one
+  # xinfile.py: every flake named "nixpkgs", the libraries' too, uses this one
   xin.project.follow("nixpkgs", "github:NixOS/nixpkgs/<project rev>")
   ```
   - Duplication comes from revisions, not bases: bases from one revision share all their
@@ -534,10 +535,10 @@ Format per entry:
     pins, listing where each was declared.
   - Following can break a library that was tested on another revision. That is the caller's
     explicit choice, as with Nix flakes' `follows`.
-  - Tools work the same way: `path=[xin.nix("/qc/tools/gawk", flake=NIXPKGS, attr="gawk")]`
+  - Tools work the same way: `path=[nixpkgs.pkg("gawk")]`
     follows too.
-- **Refs:** D-16, D-64, D-65; `xin/xin-py/py/xin/__init__.py` (`flake`, `follow`,
-  `with_base`, `CALLER`).
+- **Refs:** D-16, D-64, D-191, D-192; `xin/xin-py/py/xin/__init__.py` (`flake`, `follow`,
+  `with_base`), `xin/xin-py/py/xin/_core.py` (`under`).
 
 ## What is `.xin/py/`?
 
@@ -602,7 +603,7 @@ Format per entry:
   - **No regular expressions:** job ids are structured paths, and globs cover them. For
     something globs can't say, use several `tree[...]` calls.
   - **Relative to `under`:** inside `with xin.under("qc"):`, `tree["*/count"]` means
-    `qc/*/count`. A leading `/` makes a pattern absolute (`tree["/tools/*"]`).
+    `qc/*/count`.
   - **Matched when the graph is written,** not when `tree[...]` is called, so nodes declared
     later are included. A pattern that matches no node is an error, with where it was used.
   - **Where patterns are used:**
@@ -610,6 +611,8 @@ Format per entry:
     - `xin.export(name, xin.tree[pat])` exports their `out`.
   - **Two `set`s that match the same node** may not both set one field to different values
     unless one wins: the project over a library, a job's id over a pattern (D-189).
+  - **A field a matching node doesn't have is skipped** (`cpus` of an ingest); one that no matching
+    node has is an error (D-192).
 
   ```python
   xin.tree["align/*"].set(cpus=8, memory="32G")       # every sample's alignment
@@ -765,56 +768,28 @@ Format per entry:
 - **Refs:** D-93; test `a_kept_result_ingested_replaces_a_nondeterministic_job` in
   `xin/xin-cli/tests/check.rs`.
 
-## Relative and absolute job ids: what does `xin.under` change?
+## Which job ids does `xin.under` change?
 
-- **Q:** Inside `with xin.under("qc/a"):`, which ids get the prefix and which don't? Some
-  helpers' nodes end up under it and others don't.
-- **A:** An id is **relative** unless it starts with `/`. A relative id is put under the
-  innermost `under` prefix; an absolute one ignores every prefix (the `/` is dropped). What
-  catches people out is the nodes whose id you don't write yourself. Inside
-  `with xin.under("qc/a"):`:
+- **Q:** Inside `with xin.under("qc/a"):`, which ids get the prefix?
+- **A:** All of them (D-190), also those you don't write yourself:
 
   | declared | job id |
   |---|---|
   | `sh.build("count", …)` | `qc/a/count` |
-  | `sh.build("/shared/x", …)` | `shared/x` |
   | `with xin.under("b"): sh.build("z", …)` | `qc/a/b/z` (prefixes nest) |
-  | `with xin.under("/top"): sh.build("y", …)` | `top/y` (an absolute prefix starts over) |
-  | `xin.ingest("data/r.txt")` (one argument) | `data/r.txt`: **not** prefixed |
-  | `xin.ingest("raw", "data/r.txt")` (an id given) | `qc/a/raw` |
-  | `xin.ingest("/data/hg38.fa")`, `xin.ingest("../x")` | an error: only a relative path inside the project can be its own id; name it |
+  | `xin.ingest("data/r.txt")` (one argument) | `qc/a/data/r.txt` |
   | `xin.ingest("hg38", "/data/hg38.fa")` | `qc/a/hg38` |
-  | `xin.ingest("/ref/hg38", "/data/hg38.fa")` | `ref/hg38` |
-  | `xin.reference(…)` | the same as `ingest`, case for case |
-  | `nixpkgs.pkg("gawk")` (no `id=`) | `nixpkgs/gawk`: **not** prefixed |
-  | `nixpkgs.pkg("jq", id="myjq")` | `qc/a/myjq` |
-  | `nixpkgs.with_(under="mytools").pkg("sed")` | `qc/a/mytools/sed`: a relative `with_(under=)` is relative to the `under` where the package is declared |
-  | `xin.literal("cfg.txt", …)`, `xin.fetch("src/x", …)` | `qc/a/cfg.txt`, `qc/a/src/x` |
+  | `nixpkgs.pkg("gawk")` (no `id=`) | `qc/a/nixpkgs/gawk` |
+  | `nixpkgs.with_(under="mytools").pkg("sed")` | `qc/a/mytools/sed` |
 
-  Note the two meanings of a leading `/` in `ingest` and `reference`: with one argument it
-  starts a filesystem path (an error: a path outside the project needs an id), with two it
-  makes the *id* absolute. Data from outside the project, such as a reference genome, is
-  usually the same for every use, so give it an absolute id: `xin.ingest("/ref/hg38",
-  "/data/hg38.fa")`. With a relative one, each `under` that declares it makes another node.
+  Ids you *name things by* are below it too: `xin.node("count")`, `xin.tree["co*"]` and
+  `xin.export("qc", "count")` all mean `qc/a/count` there. A leading `/` is an error.
 
-  Ids you *name things by* are relative too: `xin.node("count")`, `xin.tree["co*"]` and
-  `xin.export("qc", "count")` all mean `qc/a/count` there.
-
-  The rule behind the exceptions: `under` is for things that exist once per use (a library's
-  jobs, run for sample a and again for sample b). Things that are the same wherever they are
-  used should be one node, so their default ids are absolute: a file of the project
-  (`ingest`/`reference` named by their path) and a package (`/<flake name>/<attr>`). Give
-  them an id of your own and it is relative like any other. Libraries follow the same rule:
-  xinkit puts its tools and downloads at absolute ids (`/uv2nix/tools/uv`,
-  `/src/pypi/<name>/<version>`) and the environment itself at a relative one
-  (`uv2nix/<date>/env`).
-
-  If one recipe ends up under several ids and one of them is a relative id under a prefix, xin
-  warns: ``warning: one ingest recipe under 2 job ids: data/r.txt, qc/a/raw (called inside
-  `under`? an absolute id starts with `/`)``. The usual cause is a helper declaring a shared
-  tool with a relative id, called inside `under`.
-- **Refs:** D-59 (the tree path is the job id; `under`), D-64, Q-10; `absolute_id`, `under` and
-  `same_leaves` in `xin/xin-py/py/xin/_core.py`, `_data` in `xin/xin-py/py/xin/__init__.py`.
+  A tool declared under two prefixes has two ids and one recipe: it is built once, and shown as one
+  line. Changing it for one use doesn't touch the other. Long scripts are the exception: their
+  literals are `xin-scripts/<hash>`, whatever the prefix.
+- **Refs:** D-59 (the tree path is the job id; `under`), D-190; `full_id` and `under` in
+  `xin/xin-py/py/xin/_core.py`.
 
 ## What do I lose when I rename a job?
 

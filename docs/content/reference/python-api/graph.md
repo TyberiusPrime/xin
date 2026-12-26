@@ -16,34 +16,43 @@ Prefixes, exports, changing many nodes at once, code in other files.
 def under(
     prefix: str | None = None,
     *,
-    base: Ref | None = None,
-    store: str | Store | None = None,
+    replace: Mapping[Ref, Ref] | None = None,
     export: ExportMap | None = None,
+    **options,
 ) -> Iterator[None]
 ```
 
-Defaults for what is declared inside: a prefix, a base, a store, where exports go.
+`**options`: the [job options](job-options.md), but for `script` and `args`; each may be a function of the old value.
+
+A prefix, and changes, for everything declared inside: how a library is used more than
+once, and made to fit.
 
 ```python
-with xin.under("qc/a"):
+with xin.under("qc/a", base=base, cpus=4, replace={qc.samtools(): samtools}):
     qc.qc(reads_a)      # a library: declares qc/a/count, qc/a/summary
-xin.tree["qc/*/count"].set(cpus=2)
 ```
 
-This is how a library's jobs are used more than once. Each argument is optional:
+Each argument is optional:
 - `prefix`: put job ids under `prefix/`. Ids given to `build`, `node` and `tree[...]` inside are
   below it, and so are the default ids of tools and data;
-- `base`: the base of the jobs of libraries that take the caller's
-  (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain [`xin.build`](jobs.md#build) without a
-  base stays an error;
-- `store`: where builds that don't name a store put their outputs ([`xin.project.store`](project.md#store)), ids unchanged:
-  `with xin.under(store=lab): …`;
+- `replace`: `{old: new}`: the jobs use `new` wherever they use `old` (see [`Node.replace`](nodes.md#Node.replace));
 - `export`: where the exports made inside go, a library's included: `False` nowhere,
   `"qc"` all into the export `qc`, or by name, `{"default": "qc", "plots": False}`. A
   name the dict doesn't mention is an error, unless it has `"*"` (`"*": True` keeps the
-  rest as they are); a key nothing inside exported to is an error too.
+  rest as they are); a key nothing inside exported to is an error too;
+- the job options, as [`Node.set`](nodes.md#Node.set) takes them, functions included
+  (`path=lambda old: [*old, pigz]`), but for `script` and `args`.
 
-`under` nests; the innermost value of each wins.
+`base=` is the base of every job inside. A library's job may have none, then it needs one from
+here; the base a library gives is a default, which this one replaces.
+
+The changes are for the jobs declared inside, not for all below the prefix. An option a node
+doesn't have is skipped (an ingest has no `cpus`); one that fits nothing inside is an error, as
+is a replacement of what nothing inside uses.
+
+**Who wins:** a change wins over the declaration, and the project's over a library's. Of what the
+same code says, an outer `under` gives way to an inner one, that to a pattern
+(`xin.tree[...].set`), and that to a job named by its id.
 
 ## `xin.tree` {#tree}
 
@@ -158,9 +167,3 @@ sh.build("report", script=t"cat {xin.node('qc/summary')} > r.txt")
 
 Relative to the current `under`. Referring to a node that is never declared is an error
 when the graph is written.
-
-## `xin.CALLER` {#CALLER}
-
-A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`.
-
-The base is that of the enclosing `xin.under(prefix, base=…)`, where the library is used.

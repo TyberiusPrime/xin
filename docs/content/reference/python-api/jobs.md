@@ -85,15 +85,13 @@ sh.build("count", script=t"…")  # xin.build("count", base=base, script=t"…")
 py = sh.builder(python, "bin/python3")  # an interpreter, with the same base
 ```
 
-Every build names its base; there is no project-wide default, so a library's jobs always
-get the base the library chose. Bind it once per library (or project) this way.
+Bind it once per library or project this way: there is no project-wide default. For a library's
+jobs it is the default: whoever uses the library may give another, `with xin.under(…, base=other)`.
+A library whose jobs have no base at all ([`xin.build`](#build)) needs one from there.
 
 `base` may be a function that makes it: `xin.with_base(base)` after `def base(): return nixpkgs.expr(…)`.
 It is called where a job is declared. A library needs it so, for a module declares nothing
 while it is imported.
-
-`xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
-`with xin.under(prefix, base=…)` where the library is used.
 
 ## `xin.Builder` {#Builder}
 
@@ -111,7 +109,7 @@ the builder alone.
 
 - `program: SubPath | None`: The interpreter: a path inside a node's output (`None`: the base's `/bin/sh`).
 - `lang: str`: Its language: `python`, `R`, `perl` or `sh`.
-- `base: Base | None`: The base environment of its jobs, unless a job gives `base=`; [`xin.CALLER`](graph.md#CALLER): the base of the enclosing `xin.under(…, base=)`.
+- `base: Base | None`: The base environment of its jobs, unless a job gives `base=` the enclosing `xin.under(…, base=)`.
 
 ### `Builder.build` {#Builder.build}
 

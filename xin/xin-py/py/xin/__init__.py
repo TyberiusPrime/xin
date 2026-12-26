@@ -66,7 +66,6 @@ from . import _code, _core, _nix
 from . import project as project
 from . import types as types
 from ._core import (
-    CALLER,
     STATE,
     Builder,
     BuildFields,
@@ -88,7 +87,6 @@ from ._nix import Flake
 from ._write import build_text, pick_file, symlink_join
 
 __all__ = [
-    "CALLER",
     "Builder",
     "Flake",
     "Node",
@@ -668,20 +666,7 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
 def _build(
     id: str, fields: dict[str, object], export: Export, builder: Builder | None, kind: str = "build"
 ) -> Node:
-    caller = isinstance(fields.get("base"), _core.Caller)
-    if caller:  # D-65: the base of the innermost `under(base=)`, if any
-        given = _core._under_base.get()  # pyright: ignore[reportPrivateUsage]
-        if given is None:
-            del fields["base"]
-        else:
-            fields["base"] = given
-    elif callable(base := fields.get("base")):
-        fields["base"] = _core.made_base(base, id)
-    if "store" not in fields and (store := _core._under_store.get()) is not None:  # pyright: ignore[reportPrivateUsage]
-        fields["store"] = store  # D-65: a default; the build's own store= wins
     n = _core.build_node(id, fields, user_stack(), builder, kind)
-    if caller:
-        STATE.nodes[n.id].caller = True
     return _core.export_as(n, export)
 
 
@@ -694,16 +679,15 @@ def with_base(base: Base) -> Builder:
     py = sh.builder(python, "bin/python3")  # an interpreter, with the same base
     ```
 
-    Every build names its base; there is no project-wide default, so a library's jobs always
-    get the base the library chose. Bind it once per library (or project) this way.
+    Bind it once per library or project this way: there is no project-wide default. For a library's
+    jobs it is the default: whoever uses the library may give another, `with xin.under(…, base=other)`.
+    A library whose jobs have no base at all (`xin.build`) needs one from there.
 
     `base` may be a function that makes it: `xin.with_base(base)` after `def base(): return nixpkgs.expr(…)`.
     It is called where a job is declared. A library needs it so, for a module declares nothing
     while it is imported.
-
-    `xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
-    `with xin.under(prefix, base=…)` where the library is used."""
-    if not isinstance(base, _core.Caller) and not callable(base):
+    """
+    if not callable(base):
         _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
     return Builder(None, None, base)
 

@@ -78,14 +78,13 @@ Prefixes, exports, changing many nodes at once, code in other files.
 
 | | |
 |---|---|
-| [`xin.under`](graph.md#under) | Defaults for what is declared inside: a prefix, a base, a store, where exports go. |
+| [`xin.under`](graph.md#under) | A prefix, and changes, for everything declared inside: how a library is used more than once, and made to fit. |
 | [`xin.tree`](graph.md#tree) | All nodes, by job id, to change many at once: `xin.tree["align/*"].set(cpus=4)`. |
 | [`xin.export`](graph.md#export) | Add jobs to the export `name`: what `xin build <name>` builds. |
 | [`xin.unexport`](graph.md#unexport) | Take out of the export `name` what was added to it, here or by a library. |
 | [`xin.exports`](graph.md#exports) | All exports, by name, to take one into another: `xin.exports["qc"]`. |
 | [`xin.use`](graph.md#use) | Make Python code importable, then `import` it as usual. |
 | [`xin.node`](graph.md#node) | The node with the job id `path`, which may be declared later. |
-| [`xin.CALLER`](graph.md#CALLER) | A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`. |
 
 ## [Nodes and outputs](nodes.md)
 

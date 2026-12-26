@@ -2065,7 +2065,7 @@ bases.
   `flake.export()` is an error that points to these.
 
 **D-65. A library may take the caller's base: `xin.CALLER` and `under(base=)`** (Python API;
-refines D-16; to be replaced by D-192).
+refines D-16; replaced by D-192: `xin.CALLER` is gone, `under(base=)` and `under(store=)` win over the job's own).
 Some libraries don't care which base they get, as long as it has `/bin/sh`.
 Their tools come through `path=` from a flake the project can follow (D-64), so this costs
 no extra packages. Such a library declares it once: `sh = xin.with_base(xin.CALLER)`. Its
@@ -3211,9 +3211,9 @@ functions and builder classes, plus a handful of calls that each settle one part
 | Reuse a pipeline written elsewhere | `xin.use(xin.fetch(…, git=…))`: its code, fetched, pinned in `xin.lock` (D-23), imported (D-59) |
 | Configure it | Python: function arguments, builder classes with defaults (D-63) |
 | Place it in the project | `with xin.under("qc/a")`: its jobs under a prefix (D-59 rule 5) |
-| Give it the project's base or store | `xin.CALLER`, `under(base=)` (D-65); `under(store=)` (D-69) |
+| Give it the project's base or store | `under(base=, store=, …)` (D-192) |
 | Make libraries share one nixpkgs | `xin.flake(name, url)` and one `xin.follow(name, url)` (D-64) |
-| Change something inside it | Mutations through the tree until the graph is written: `tree["qc/*"].set(cpus=8)` (D-59 rules 4, 5); `replace`, `clone` (D-189) |
+| Change something inside it | `under(cpus=8, replace={…})` for one use (D-192); `tree["qc/*"].set(cpus=8)` until the graph is written (D-59 rules 4, 5); `replace`, `clone` (D-189) |
 | Share a tool or download between uses | Nothing to do: the same recipe is the same thing (D-190) |
 | Decide which of its results are the project's | `under(export=)`, `xin.exports[…]`, `xin.unexport` (D-98) |
 | Bring in a whole project and its results | `xin.nest` (D-194, not built) |
@@ -5559,8 +5559,8 @@ unasked.
 - A plain `set(inputs=…)` or `set(env=…)` replaces what `inputs=` or `env=` gave, and also leaves alone what
   the script and `path=` brought in. An input or variable under a name the script uses takes its place.
 
-(D-190 changed how `old` is matched. D-192, not built, adds `under` to the order below and makes patterns skip
-fields that don't fit.)
+(D-190 changed how `old` is matched. D-192 adds `under` to the order below and makes patterns skip fields that
+don't fit.)
 
 *Who wins,* field by field, without `override=`. It asked "are you sure?" of a `set` that is already
 explicit, and gave the project no way past a library's. From weak to strong:
@@ -5648,8 +5648,9 @@ with samtools in it kept the old one. Its id was also the project's, for two lib
 - A function given as `base=` is called once per `under`, not once per job.
 - `set(base=function)` is another thing: there a function gets the old value (D-189).
 
-**D-192. `under` is a prefix and a `set` for everything declared inside** (decided, not built; replaces D-65;
-refines D-69, D-189).
+**D-192. `under` is a prefix and a `set` for everything declared inside** (replaces D-65; refines D-69,
+D-189; implemented: `Block`, `under`, `State.sets_of`, `State.fits` in `xin-py/py/xin/_core.py`; test:
+`under_changes_what_is_declared_inside`).
 
 ```python
 with xin.under("qc/a", base=b, cpus=4, replace={qc.samtools(): mine}):
@@ -5677,6 +5678,11 @@ word. Of nested `under`s the innermost won, so the library beat the project, aga
   inside; a `set` after a read is an error (rule 3 of D-59).
 - One job declared inside two `under`s without a prefix gets both; two different values are D-189's tie.
 - A clone made inside a block is declared there.
+- **Details:** what is in the header is read outside the block, so a node made there isn't below the prefix. A
+  function given as `base=` by the library isn't called if an `under` gives a base; two jobs with the same such
+  function have the same recipe, whatever took its place. An option of jobs (`path`, `inputs`) isn't applied to
+  another kind's field of that name if a job is among the nodes. A script's literal (`xin-scripts/…`) is in no
+  `under`, as jobs of several share it. `store=` is now a change like the others: it wins over the job's own.
 - **Out of reach:** what is inside one Nix expression (`buildEnv` with samtools). Replace the environment.
 - **The cost:** a library's job may lack a tool on the caller's base. That is what "overwritable" means.
 

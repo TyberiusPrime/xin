@@ -90,8 +90,8 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         Some(&["which language is 'run'? pass lang="]),
     ),
     (
-        "caller-without-base",
-        Some(&["qc/count: no base: it takes the caller's"]),
+        "library-without-base",
+        Some(&["with xin.under(…, base=base):` around the call"]),
     ),
     (
         "changed-after-read",
@@ -2524,8 +2524,8 @@ async def main():
             &["j: script= can't be a function", "replace(old, new)"],
         ),
         (
-            r#"xin.tree["*"].set(env=lambda old: old.update(X="1"))"#,
-            &["unknown field 'env' for a node of kind ingest"],
+            r#"xin.tree["*"].set(env=lambda old: old.update(X="1"))"#, // skips the ingests
+            &["j: env: the function given to `set` returned None"],
         ),
         (
             r#"xin.node("j").set(env=lambda old: old.update(X="1"))"#,
@@ -2717,6 +2717,226 @@ a.clone("a_too").set(store=None)
         let (ok, out) = eval(program);
         assert!(!ok && out.contains(want), "{program}\n{out}");
     }
+}
+
+/// `under` (D-192): a prefix and a `set` for what is declared inside.
+#[test]
+fn under_changes_what_is_declared_inside() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for d in ["base", "libbase", "old", "new", "third", "lib"] {
+        fs::create_dir(dir.join(d)).unwrap();
+        fs::write(dir.join(d).join("f"), d).unwrap();
+    }
+    fs::write(
+        dir.join("lib/lib.py"),
+        r#"import xin
+
+def own_base(): return xin.ingest("own_base", "libbase")
+def tool(): return xin.ingest("tool", "old")
+
+def bare(): return xin.build("bare", script=t"{tool()}/f", cpus=1)
+
+def own():
+    sh = xin.with_base(own_base)
+    j = sh.build("own", script=t"true", path=[tool()], memory="1G")
+    xin.node("own").set(timeout="1m", cpus=3)
+    return j
+
+def built_tool(): return xin.with_base(own_base).build("btool", script=t"echo tool")
+def uses_built(): return xin.build("uses", script=t"{built_tool()}/x")
+
+def nested():
+    with xin.under("in", cpus=5, env={"WHO": "lib"}):
+        bare()
+"#,
+    )
+    .unwrap();
+    let head = r#"import xin
+xin.use("lib/lib.py")
+import lib
+base, new, third = (xin.ingest(d) for d in ("base", "new", "third"))
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let (ok, out) = eval(
+        r#"
+sh = xin.with_base(base)
+with xin.under("a", base=base, cpus=4, replace={lib.tool(): new}):
+    lib.bare()
+    lib.own()
+sh.build("a/other", script=t"true")                 # below the prefix, declared elsewhere
+with xin.under("fn", base=base, path=lambda old: [*old, third]):
+    lib.own()
+with xin.under("plain"):
+    lib.own()
+with xin.under("outer", base=third, env={"WHO": "outer"}, memory="2G"):
+    with xin.under("inner", base=base, env=lambda old: old | {"MORE": "1"}):
+        lib.bare()
+    lib.nested()
+    xin.tree["in/*"].set(memory="3G")
+    xin.node("in/bare").set(env={"WHO": "id"})
+with xin.under("built", base=base, replace={lib.built_tool(): new}):
+    lib.uses_built()
+with xin.under("both", cpus=2):
+    lib_job = sh.build("j", script=t"true")
+with xin.under(memory="6G"):
+    with xin.under("both"):
+        sh.build("j", script=t"true")
+with xin.under("copy", cpus=9):
+    copy = xin.node("bare")                          # an id is below the prefix here too
+    lib_job.clone("j")
+
+async def main():
+    with xin.under("read", replace={third: new}):
+        d = xin.ingest("d", "old")
+        await xin.read(d, "f")
+        with xin.under("x", base=base):
+            await xin.read_dir(xin.ingest("e", "old"))
+            sh.build("k", script=t"{third}")
+"#,
+    );
+    assert!(ok, "{out}");
+    use xin_store::Value;
+    let graph = Value::decode_lenient(&fs::read(dir.join("xin.json")).unwrap()).unwrap();
+    // The value at `at` in the node `id`, as text; `None` if it isn't there.
+    let find = |id: &str, at: &str| -> Option<String> {
+        let mut v = &graph;
+        for k in ["nodes", id]
+            .into_iter()
+            .chain(at.split('/').filter(|s| !s.is_empty()))
+        {
+            v = match v {
+                Value::Object(m) => m.get(k)?,
+                Value::Array(a) => a.get(k.parse::<usize>().ok()?)?,
+                _ => return None,
+            };
+        }
+        Some(match v {
+            Value::Str(s) => s.clone(),
+            v => String::from_utf8(v.encode()).unwrap(),
+        })
+    };
+    for (id, at, want) in [
+        ("a/bare", "/drv/base", "base"),
+        ("a/bare", "/meta/resources/cpus", "4"), // over the job's own
+        ("a/bare", "/drv/inputs/tool", "new"),
+        ("a/own", "/drv/base", "base"), // over the library's default
+        ("a/own", "/meta/resources/cpus", "4"), // over the library's `set`, by id
+        ("a/own", "/meta/resources/timeout", "1m"),
+        ("a/other", "/meta/resources/cpus", "none"),
+        ("fn/own", "/drv/path/1", "third"),
+        ("plain/own", "/drv/base", "plain/own_base"),
+        ("outer/inner/bare", "/drv/base", "base"),
+        ("outer/inner/bare", "/drv/env/WHO", "outer"),
+        ("outer/inner/bare", "/drv/env/MORE", "1"),
+        ("outer/in/bare", "/drv/base", "third"),
+        ("outer/in/bare", "/meta/resources/cpus", "5"), // the library's own under
+        ("outer/in/bare", "/drv/env/WHO", "id"),        // by id over a pattern over under
+        ("outer/in/bare", "/meta/resources/memory", "3G"),
+        ("built/uses", "/drv/inputs/built_tool", "new"), // a tool that is a job, whose base is a default
+        ("both/j", "/meta/resources/cpus", "2"),         // in both
+        ("both/j", "/meta/resources/memory", "6G"),
+        ("copy/j", "/meta/resources/cpus", "9"), // a copy is declared where it is made
+        ("copy/j", "/meta/resources/memory", "6G"),
+        ("read/x/k", "/drv/inputs/third", "new"),
+    ] {
+        let node = find(id, "").unwrap_or_else(|| panic!("no {id}"));
+        assert_eq!(
+            find(id, at).as_deref().unwrap_or("none"),
+            want,
+            "{id} {at}: {node}"
+        );
+    }
+    // A default base whose place was taken isn't made, nor a tool only there to be replaced.
+    for id in ["a/own_base", "a/tool", "tool", "btool", "own_base"] {
+        assert_eq!(find(id, ""), None, "{id}");
+    }
+
+    for (program, says) in [
+        (
+            "with xin.under('q'): lib.bare()",
+            &[
+                "q/bare: no base: give base=",
+                "with xin.under(…, base=base):",
+                "xinfile.py:5",
+                "lib/lib.py:6",
+            ][..],
+        ),
+        (
+            "with xin.under('q', cpus=2): xin.ingest('d', 'old')",
+            &[
+                "xin.under('q'): cpus= fits nothing: what is declared inside is of kind ingest",
+                "xinfile.py:5",
+            ],
+        ),
+        (
+            "with xin.under('q', cpus=2): pass",
+            &["xin.under('q') declares nothing inside"],
+        ),
+        (
+            "with xin.under('q', base=base, replace={third: new}): lib.bare()",
+            &["xin.under('q'): no job declared inside uses third (no job uses it)"],
+        ),
+        (
+            "with xin.under(script=t'x'): pass",
+            &["xin.under(script=…): that is one job's"],
+        ),
+        (
+            "with xin.under('q', cpu=2): pass",
+            &["under() got an unexpected keyword argument 'cpu'. Did you mean 'cpus'?"],
+        ),
+        (
+            "with xin.under(): pass",
+            &["give a prefix, or something to change"],
+        ),
+        (
+            "with xin.under('q', base=lambda: base): lib.bare()",
+            &["q/bare: base: the function given to `set` failed on None"],
+        ),
+        (
+            // Two blocks side by side: neither is inside the other.
+            "sh = xin.with_base(base)\nfor n in 2, 3:\n    with xin.under(cpus=n): sh.build('j', script=t'true')",
+            &[
+                "j: cpus is set twice, differently, and neither wins",
+                "cpus = 2:",
+                "cpus = 3:",
+            ],
+        ),
+        (
+            "xin.tree['*'].set(cpus=2)",
+            &["'*': cpus= fits nothing: what it matches is of kind ingest"],
+        ),
+        (
+            "xin.tree['*'].set(cpu=2)",
+            &["'*': unknown field 'cpu'. Did you mean 'cpus'?"],
+        ),
+        (
+            // A job read before, then declared in an `under` that changes it.
+            "sh = xin.with_base(base)\nd = xin.ingest('d', 'old')\nasync def main():\n    await xin.read(d, 'f')\n    with xin.under(path='third'): xin.ingest('d', 'old')",
+            &[
+                "d was changed after the program read it",
+                "changed:\n    xinfile.py:9",
+            ],
+        ),
+    ] {
+        let (ok, out) = eval(program);
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
+    // What a pattern's node hasn't is skipped, if another has it.
+    let (ok, out) = eval(
+        "with xin.under('q', base=base): lib.bare()\nxin.tree['**'].set(cpus=2, path=[new], store=xin.project.store('s', '/nowhere/s'))",
+    );
+    assert!(ok, "{out}");
 }
 
 /// A module declares nothing while it is imported (D-191), but what it loads code from; `base=`

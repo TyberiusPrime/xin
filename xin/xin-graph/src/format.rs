@@ -1347,8 +1347,8 @@ pub fn parse(text: &str) -> Result<Graph> {
 /// Check one node alone, as the Python program declares it (D-59), so that a mistake is raised
 /// at the call that made it: what [`parse`] checks of a node, but nothing that needs the rest of
 /// the graph. References may dangle, store names aren't known here (the program checks them
-/// against the graph's stores), and a build's `base` may come later (a `xin.CALLER` builder's
-/// job takes it from `under(base=)`, D-65). Places are as `parse` names them: `<id>.drv.…`.
+/// against the graph's stores), and a build's `base` may come later (a library's job
+/// takes it from `under(base=)`, D-192). Places are as `parse` names them: `<id>.drv.…`.
 pub fn check_node(id: &str, node: &str) -> Result<()> {
     if !valid_job_id(id) {
         return invalid(
