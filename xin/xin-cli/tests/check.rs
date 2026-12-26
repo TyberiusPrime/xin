@@ -1309,3 +1309,63 @@ fn a_copied_result_is_not_reproduced() {
     let out = ok(&["check", "report", "--json"]);
     assert!(out.contains("\"state\": \"reproduced\""), "{out}");
 }
+
+/// `xin job show` says when a job ran, not when its result was copied to another store.
+#[test]
+fn a_copy_is_not_the_latest_run() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    let served = tmp.path().join("served");
+    fs::write(&served, "version 1").unwrap();
+    let ok = |args: &[&str]| {
+        let o = xin(&dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    // What `job show` says of the latest run, and where a fetch came from.
+    let ran = |job: &str| -> Vec<String> {
+        ok(&["job", "show", job])
+            .lines()
+            .filter(|l| ["ran ", "used ", "from "].iter().any(|h| l.starts_with(h)))
+            .map(str::to_owned)
+            .collect()
+    };
+    ok(&["store", "init", "../lab"]);
+    let graph = |meta: &str| {
+        let fetch = format!(
+            r#""src": {{"kind": "fetch", "drv": {{"url": "file://{}"}}, "meta": {}}}"#,
+            served.display(),
+            if meta.is_empty() { "{}" } else { meta }
+        );
+        project_with(
+            &dir,
+            &[("j", &[("r", "r1")], "cat $in_r > f", meta)],
+            &[fetch],
+            r#""stores": [{"name": "lab", "path": "../lab"}], "#,
+        );
+    };
+    graph("");
+    ok(&["build"]);
+    let before = (ran("j"), ran("src"));
+    assert_eq!((before.0.len(), before.1.len()), (2, 2), "{before:?}");
+    graph(r#"{"store": "lab"}"#);
+    ok(&["store", "locations", "makeitso"]);
+
+    // The number is the one `xin job log --list` gives it, the copy after it.
+    let of_two = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.replace("(run 1 of 1)", "(run 1 of 2)"))
+            .collect()
+    };
+    assert_eq!(ran("j"), of_two(&before.0));
+    assert_eq!(ran("src"), of_two(&before.1));
+    for job in ["j", "src"] {
+        let out = ok(&["job", "show", job, "--json"]);
+        assert!(!out.contains("\"copy\""), "{out}");
+    }
+}
