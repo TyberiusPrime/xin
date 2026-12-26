@@ -1574,6 +1574,110 @@ mod tests {
         assert_eq!(state(3, 0, true), "differs");
     }
 
+    /// A run's record: its status, when it started, and more.
+    fn ran(store: &Store, ih: &Ih, status: &str, start_ms: i64, more: &[(&str, Value)]) {
+        let record = [
+            ("status", Value::str(status)),
+            ("start_ms", Value::Int(start_ms)),
+        ];
+        let record = Value::object(record.into_iter().chain(more.iter().cloned()));
+        store.put_exec_record(ih, &record).unwrap();
+    }
+
+    /// The runs behind a result: those that agree and those that don't, and of the latest that
+    /// agrees where and how it ran.
+    #[test]
+    fn evidence_from_the_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let object = |b: &[u8]| store.put_bytes_object(b).unwrap();
+        let outputs = |oh: Oh| -> BTreeMap<String, Oh> { [("out".to_owned(), oh)].into() };
+        let recorded = |oh: Oh| ("outputs", Value::object([("out", Value::id(oh))]));
+        let (a, b, c) = (object(b"a"), object(b"b"), object(b"c"));
+        let ih = Ih::new(Digest::of(b"job"));
+        assert!(evidence(&store, &store, &ih).unwrap().is_none());
+
+        store.claim(&ih, &outputs(a), None).unwrap();
+        let e = evidence(&store, &store, &ih).unwrap().unwrap();
+        assert_eq!((e.agree, e.differ, e.conflicted), (0, 0, false));
+        let cpus = |n: i64| {
+            let cpus = Value::Array((0..n).map(Value::Int).collect());
+            let requested = Value::object([("cpus", cpus)]);
+            ("resources", Value::object([("requested", requested)]))
+        };
+        let host = |h: &str| ("host", Value::str(h));
+        let forked = ("fork", Value::object([("outcome", Value::str("forked"))]));
+        ran(&store, &ih, "failed", 1, &[host("h0")]);
+        ran(&store, &ih, "mismatch", 2, &[]);
+        ran(&store, &ih, "mismatch", 3, &[]);
+        ran(&store, &ih, "ok", 4, &[recorded(b), host("h1")]);
+        let first = [
+            recorded(a),
+            host("h2"),
+            ("wall_ms", Value::Int(70)),
+            cpus(1),
+        ];
+        ran(&store, &ih, "ok", 5, &first);
+        let second = [
+            recorded(a),
+            host("h3"),
+            ("wall_ms", Value::Int(80)),
+            cpus(3),
+            forked,
+        ];
+        ran(&store, &ih, "ok", 6, &second);
+        ran(&store, &ih, "ok", 7, &[recorded(a), host("h3")]);
+        let e = evidence(&store, &store, &ih).unwrap().unwrap();
+        assert_eq!((e.agree, e.differ, e.conflicted), (3, 3, false));
+        assert_eq!(e.hosts, ["h2", "h3"].map(str::to_owned).into());
+        assert_eq!((e.wall_ms, e.cpus), (Some(80), Some(3)));
+        assert_eq!(e.fork.as_deref(), Some("forked"));
+
+        // A conflict whose runs were elsewhere: by its claims.
+        let ih = Ih::new(Digest::of(b"other"));
+        for oh in [a, b, c] {
+            store.claim(&ih, &outputs(oh), None).unwrap();
+        }
+        let e = evidence(&store, &store, &ih).unwrap().unwrap();
+        assert_eq!((e.agree, e.differ, e.conflicted), (0, 2, true));
+        assert_eq!(e.state(), "differs");
+        ran(&store, &ih, "ok", 1, &[recorded(c)]);
+        let e = evidence(&store, &store, &ih).unwrap().unwrap();
+        assert_eq!(e.differ, 1);
+    }
+
+    /// A source's readings count since the last that differed, in the order they were made.
+    #[test]
+    fn evidence_from_a_sources_readings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let oh = Oh::new(Digest::of(b"data"));
+        let of = |readings: &[(i64, &str)]| {
+            let name: Vec<String> = readings.iter().map(|(t, s)| format!("{t}{s}")).collect();
+            let ih = Ih::new(Digest::of(name.join(" ").as_bytes()));
+            for (t, status) in readings {
+                let more = [("wall_ms", Value::Int(*t * 10)), ("host", Value::str("h"))];
+                ran(&store, &ih, status, *t, &more);
+            }
+            let e = source_evidence(&store, &ih, &oh).unwrap();
+            (e.agree, e.differ, e.wall_ms, e.state())
+        };
+        assert_eq!(of(&[]), (1, 0, None, "unchecked"));
+        assert_eq!(of(&[(1, "failed")]), (1, 0, None, "unchecked"));
+        assert_eq!(
+            of(&[(3, "ok"), (1, "ok"), (2, "ok")]),
+            (4, 0, Some(30), "reproduced")
+        );
+        assert_eq!(
+            of(&[(3, "mismatch"), (2, "ok"), (1, "ok")]),
+            (1, 1, Some(20), "differs")
+        );
+        assert_eq!(
+            of(&[(4, "ok"), (2, "mismatch"), (1, "ok")]),
+            (2, 0, Some(40), "reproduced")
+        );
+    }
+
     #[test]
     fn another_number_of_cpus() {
         assert_eq!([1, 2, 3, 4, 8].map(varied), [2, 1, 2, 2, 4]);

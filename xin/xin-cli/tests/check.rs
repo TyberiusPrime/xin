@@ -1154,3 +1154,114 @@ fn a_failed_check_is_no_difference() {
         "{rec}"
     );
 }
+
+/// The end of a check counts each outcome, and says only what applies to those that differ;
+/// the report counts the same by group.
+#[test]
+fn a_check_and_its_report_count_the_same() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let served = dir.join("served");
+    fs::write(&served, "version 1").unwrap();
+    let net = |id: &str| {
+        format!(
+            r#""{id}": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}}"#,
+            served.display()
+        )
+    };
+    project_with(
+        dir,
+        &[
+            ("det", &[("r", "r1")], "cat $in_r > f", ""),
+            ("late", &[("r", "r2")], "cat $in_r > f", ""),
+            ("one", &[], "nproc > /dev/null; echo > f", ""),
+        ],
+        &[net("net")],
+        "",
+    );
+    let run = |args: &[&str]| {
+        let o = xin(dir, args);
+        (o.status.success(), text(&o))
+    };
+    // The line that ends a check, and its session.
+    let end = |out: &str| -> (String, String) {
+        let line = out
+            .lines()
+            .find_map(|l| l.strip_prefix("--- check done: "))
+            .unwrap_or_else(|| panic!("{out}"));
+        let (counts, session) = line.split_once("; session ").unwrap_or((line, ""));
+        (counts.to_owned(), session.to_owned())
+    };
+    let row = |out: &str, group: &str| -> Vec<String> {
+        out.lines()
+            .map(|l| l.split('\t').map(str::to_owned).collect::<Vec<_>>())
+            .find(|r| r[0] == group)
+            .unwrap_or_else(|| panic!("no {group}: {out}"))
+    };
+    assert!(run(&["build"]).0);
+
+    let (ok, first) = run(&["check", "det"]);
+    assert!(ok && !first.contains("round"), "{first}");
+    let (ok, again) = run(&["check", "--times", "2", "late"]);
+    assert!(
+        ok && again.matches("--- round ").count() == 1
+            && again.contains("--- round 2: 1 job again\n"),
+        "{again}"
+    );
+    let (first, again) = (end(&first), end(&again));
+    assert_eq!(first.0, "1 same, 0 differ");
+    assert_eq!(again.0, "1 same, 0 differ");
+    assert_eq!(first.1.len(), 16);
+    assert_ne!(first.1, again.1);
+    let (ok, out) = run(&["check", "det"]);
+    assert!(ok, "{out}");
+    assert_eq!(
+        end(&out),
+        ("0 same, 0 differ, 1 reproduced before".into(), "".into())
+    );
+
+    // A job that had one CPU needs two for another number.
+    let (ok, out) = run(&["check", "--vary-cores", "-j", "1", "one"]);
+    assert!(!ok && out.contains("may use only 1 (-j)"), "{out}");
+    let (ok, out) = run(&["check", "--vary-cores", "-j", "2", "one"]);
+    assert!(ok, "{out}");
+
+    let kinds = ["--include", "builds,fetches"];
+    let (ok, _) = run(&[&["check", "report", "--json"][..], &kinds].concat());
+    assert!(ok);
+    fs::write(&served, "version 2").unwrap();
+    let (ok, out) = run(&[&["check"][..], &kinds].concat());
+    assert!(!ok, "{out}");
+    assert_eq!(end(&out).0, "0 same, 1 differ, 3 reproduced before");
+    assert!(
+        out.contains("a netbuild or fetch that differs keeps its pin")
+            && !out.contains("a job that differs blocks")
+            && !out.contains("an ingest or reference that differs"),
+        "{out}"
+    );
+    // Known now, and counted.
+    let (ok, out) = run(&[&["check"][..], &kinds].concat());
+    assert!(!ok, "{out}");
+    assert_eq!(end(&out).0, "0 same, 1 differ, 3 reproduced before");
+
+    let (ok, _) = run(&[&["check", "report", "--json"][..], &kinds].concat());
+    assert!(!ok);
+    let (ok, out) = run(&[&["check", "report"][..], &kinds].concat());
+    assert!(!ok && out.contains("\n1 job differs:\n"), "{out}");
+    let head = row(&out, "GROUP");
+    assert_eq!(
+        head[1..],
+        ["JOBS", "REPRODUCED", "UNCHECKED", "DIFFER", "NO RESULT"]
+    );
+    let sum = |i: usize| -> usize {
+        out.lines()
+            .map(|l| l.split('\t').collect::<Vec<_>>())
+            .filter(|r| r.len() == 6 && r[0] != "GROUP")
+            .map(|r| r[i].parse::<usize>().unwrap_or(0))
+            .sum()
+    };
+    assert_eq!([1, 2, 3, 4, 5].map(sum), [4, 3, 0, 1, 0], "{out}");
+}
