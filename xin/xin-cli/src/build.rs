@@ -403,6 +403,7 @@ impl<'a> Rounds<'a> {
             journal: RefCell::new(None),
             current: RefCell::new(first.graph.clone()),
             before: RefCell::new(snapshot::Before::new(store)),
+            start_again: Cell::new(false),
             rounds: None,
             for_program: true,
         };
@@ -505,6 +506,7 @@ fn version_of(g: Graph, export: &str) -> Result<Version, String> {
         changed: Default::default(),
         targets: Some(target.jobs.clone()),
         linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+        starts_nothing: false,
     })
 }
 
@@ -583,164 +585,182 @@ fn run(
     let store = cx.project_store(&root)?;
     // A clone records where it is, so GC finds its result links (D-68).
     store.refresh_worktree_root(&root).pass()?;
-    // Before the program: the pins its builds for reads make are this snapshot's changes.
     let lock_path = root.join(LOCK);
-    let lock_before = fs::read(&lock_path).ok();
     let rounds = Rounds::new(&sup, &store, root.clone(), budget.clone());
-    let loaded = match load(
-        program.as_deref(),
-        &file,
-        store_arg,
-        targets,
-        Some(&rounds),
-        how.profile,
-    ) {
-        Ok(l) => l,
-        // `xin watch` starts with a broken program or graph file too: it waits for a fix.
-        Err(e) if watching => {
-            e.report();
-            watch_header();
-            header_shown = true;
-            match watch::until_loaded(e.watch, &status, &mut || {
-                rounds.forget_builds();
-                load(
-                    program.as_deref(),
-                    &file,
-                    store_arg,
-                    targets,
-                    Some(&rounds),
-                    false,
-                )
-            })
-            .pass()?
-            {
-                Some(l) => l,
-                None => return Ok(ExitCode::from(130)),
+    let load_open = |profile: bool| {
+        let l = load(
+            program.as_deref(),
+            &file,
+            store_arg,
+            targets,
+            Some(&rounds),
+            profile,
+        )?;
+        // The error names the store: the graph's file (maybe one made from the program) is noise.
+        match l.graph.open_stores(&root, &store).pass() {
+            Ok(attached) => Ok((l, attached)),
+            Err(error) => Err(l.unusable(error)),
+        }
+    };
+    let mut profile = how.profile;
+    // Once, but for `xin watch` when the graph declares other stores or remotes: what is open
+    // stays so for a whole evaluation, so it starts again with those (D-53).
+    let (interrupted, failed) = loop {
+        // Before the program: the pins its builds for reads make are this snapshot's changes.
+        let lock_before = fs::read(&lock_path).ok();
+        let loaded = match load_open(std::mem::take(&mut profile)) {
+            Ok(l) => l,
+            // `xin watch` starts with a broken program or graph file too: it waits for a fix.
+            Err(e) if watching => {
+                e.report();
+                if !std::mem::replace(&mut header_shown, true) {
+                    watch_header();
+                }
+                match watch::until_loaded(e.watch, &status, &mut || {
+                    rounds.forget_builds();
+                    load_open(false)
+                })
+                .pass()?
+                {
+                    Some(l) => l,
+                    None => return Ok(ExitCode::from(130)),
+                }
+            }
+            Err(e) => return Err(e.error),
+        };
+        let (
+            Loaded {
+                file,
+                text,
+                made_from,
+                graph,
+                target,
+            },
+            attached,
+        ) = loaded;
+        for (name, s) in &attached {
+            if !s.writable() {
+                eprintln!(
+                    "xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC"
+                );
             }
         }
-        Err(e) => return Err(e.error),
-    };
-    let Loaded {
-        file,
-        text,
-        made_from,
-        graph,
-        target,
-    } = loaded;
-    let file = file.as_path();
-    // The error names the store: the graph's file (maybe one made from the program) is noise.
-    let attached = graph.open_stores(&root, &store).pass()?;
-    for (name, s) in &attached {
-        if !s.writable() {
-            eprintln!(
-                "xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC"
-            );
-        }
-    }
-    let open = graph.open_remotes(&xin_remote::default_marks_dir());
-    let remotes = xin_graph::world::tiers(&open);
-    let ecx = xin_graph::Context {
-        store: &store,
-        sup: &sup,
-        root: &root,
-        lock: &lock_path,
-        attached: &attached,
-        remotes: &remotes,
-        hosts: Some(&host_line),
-        check: None,
-        load: Some(&|l| status.load(l)),
-        interrupt: Some(&interrupt::INTERRUPTED),
-        drain: Some(&interrupt::DRAIN),
-        exit: Some(&interrupt::EXIT),
-        plan: None,
-    };
-    // The snapshot first: every job then started knows where it comes from (D-53).
-    let (snap, _) = xin_graph::snapshot::begin(
-        &store,
-        &xin_graph::snapshot::SnapshotInput {
-            graph: text.as_bytes(),
-            lock_before: lock_before.as_deref(),
-            targets,
+        let open = graph.open_remotes(&xin_remote::default_marks_dir());
+        let remotes = xin_graph::world::tiers(&open);
+        let ecx = xin_graph::Context {
+            store: &store,
+            sup: &sup,
             root: &root,
-            sources: &graph.sources,
-            leaves: Some(&target.leaves),
-            ephemeral: &graph.ephemeral_jobs(),
-        },
-    )
-    .pass()?;
-    rounds.hand_builds_to(&snap);
-    let mut watcher = match watching {
-        true => {
-            let program = program
-                .as_ref()
-                .map(|p| watch::Program::new(p.clone(), cx.given.clone(), &made_from));
-            Some(
-                watch::FileWatch::new(
-                    file.to_owned(),
-                    root.clone(),
-                    &store,
-                    targets.to_vec(),
-                    text.clone(),
-                    &graph,
-                    program,
+            lock: &lock_path,
+            attached: &attached,
+            remotes: &remotes,
+            hosts: Some(&host_line),
+            check: None,
+            load: Some(&|l| status.load(l)),
+            interrupt: Some(&interrupt::INTERRUPTED),
+            drain: Some(&interrupt::DRAIN),
+            exit: Some(&interrupt::EXIT),
+            plan: None,
+        };
+        // The snapshot first: every job then started knows where it comes from (D-53).
+        let (snap, _) = xin_graph::snapshot::begin(
+            &store,
+            &xin_graph::snapshot::SnapshotInput {
+                graph: text.as_bytes(),
+                lock_before: lock_before.as_deref(),
+                targets,
+                root: &root,
+                sources: &graph.sources,
+                leaves: Some(&target.leaves),
+                ephemeral: &graph.ephemeral_jobs(),
+            },
+        )
+        .pass()?;
+        rounds.hand_builds_to(&snap);
+        let mut watcher = match watching {
+            true => {
+                let program = program
+                    .as_ref()
+                    .map(|p| watch::Program::new(p.clone(), cx.given.clone(), &made_from));
+                Some(
+                    watch::FileWatch::new(
+                        file,
+                        root.clone(),
+                        &store,
+                        targets.to_vec(),
+                        text.clone(),
+                        &graph,
+                        program,
+                    )
+                    .pass()?
+                    .reporting_to(status.clone())
+                    .with_rounds(&rounds),
                 )
-                .pass()?
-                .reporting_to(status.clone())
-                .with_rounds(&rounds),
-            )
+            }
+            false => None,
+        };
+        if watching && !std::mem::replace(&mut header_shown, true) {
+            watch_header();
         }
-        false => None,
+        let first = Version {
+            graph: Arc::new(graph.clone()),
+            snapshot: Some(snap),
+            changed: Default::default(),
+            targets: Some(target.jobs.clone()),
+            linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+            starts_nothing: false,
+        };
+        let report = Progress {
+            store: &store,
+            root: &root,
+            attached: &attached,
+            targets,
+            how,
+            status: &status,
+            remotes: graph.remotes.iter().map(|r| r.name.clone()).collect(),
+            failed_nodes: Cell::new(0),
+            drained: Cell::new(false),
+            live: RefCell::new(None),
+            journal: RefCell::new(None),
+            current: RefCell::new(first.graph.clone()),
+            before: RefCell::new(snapshot::Before::new(&store)),
+            start_again: Cell::new(false),
+            rounds: Some(&rounds),
+            for_program: false,
+        };
+        let result = xin_graph::eval::evaluate_versions(
+            &ecx,
+            first,
+            budget.clone(),
+            watcher
+                .as_mut()
+                .map(|w| w as &mut dyn xin_graph::eval::Watch),
+            &mut |id, st| report.settled(id, st),
+            &mut |version, carried| report.started(version, carried),
+            &mut |version, eval| report.done(version, eval),
+        );
+        // Register what we glued, also after an error: our temp roots end with this process.
+        refresh_roots(&store, &attached, &root, &report.current.borrow());
+        result.pass()?;
+        if report.start_again.get() && !interrupt::interrupted() {
+            status.broken(None);
+            // The program runs again: what was built for its last run belongs to no snapshot.
+            rounds.forget_builds();
+            continue;
+        }
+        break (
+            interrupt::interrupted() || report.drained.get(),
+            report.failed_nodes.get() > 0,
+        );
     };
-    if watching && !header_shown {
-        watch_header();
-    }
-    let first = Version {
-        graph: Arc::new(graph.clone()),
-        snapshot: Some(snap),
-        changed: Default::default(),
-        targets: Some(target.jobs.clone()),
-        linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
-    };
-    let report = Progress {
-        store: &store,
-        root: &root,
-        attached: &attached,
-        targets,
-        how,
-        status: &status,
-        remotes: graph.remotes.iter().map(|r| r.name.clone()).collect(),
-        failed_nodes: Cell::new(0),
-        drained: Cell::new(false),
-        live: RefCell::new(None),
-        journal: RefCell::new(None),
-        current: RefCell::new(first.graph.clone()),
-        before: RefCell::new(snapshot::Before::new(&store)),
-        rounds: Some(&rounds),
-        for_program: false,
-    };
-    let result = xin_graph::eval::evaluate_versions(
-        &ecx,
-        first,
-        budget,
-        watcher
-            .as_mut()
-            .map(|w| w as &mut dyn xin_graph::eval::Watch),
-        &mut |id, st| report.settled(id, st),
-        &mut |version, carried| report.started(version, carried),
-        &mut |version, eval| report.done(version, eval),
-    );
-    // Register what we glued, also after an error: our temp roots end with this process.
-    refresh_roots(&store, &attached, &root, &report.current.borrow());
     drop(keys);
     drop(bar);
-    result.pass()?;
-    if interrupt::interrupted() || report.drained.get() {
-        return Ok(ExitCode::from(130));
-    }
-    Ok(if report.failed_nodes.get() == 0 {
-        ExitCode::SUCCESS
-    } else {
+    Ok(if interrupted {
+        ExitCode::from(130)
+    } else if failed {
         ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     })
 }
 
@@ -775,6 +795,9 @@ struct Progress<'a> {
     journal: RefCell<Option<xin_store::Journal>>,
     /// The graph of the version being evaluated: where it declared its nodes, for FAILED lines.
     current: RefCell<Arc<Graph>>,
+    /// The version being evaluated needs other stores or remotes: `xin watch` starts again
+    /// once what runs is done (D-53).
+    start_again: Cell<bool>,
     /// What each job gave before, to say when a job that ran gave the same outputs again.
     before: RefCell<snapshot::Before<'a>>,
     /// The program's builds: what they built goes into each version's snapshot (D-145).
@@ -810,6 +833,7 @@ impl Progress<'_> {
     /// A version started: a new result view.
     fn started(&self, version: &Version, carried: &[Carried]) {
         self.status.version_started();
+        self.start_again.set(version.starts_nothing);
         self.current.replace(version.graph.clone());
         self.before.borrow_mut().refresh();
         *self.journal.borrow_mut() = version.snapshot.and_then(|snap| {

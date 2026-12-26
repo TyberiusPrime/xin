@@ -446,10 +446,11 @@ fn the_end_of_a_watch_keeps_what_was_placed_meanwhile() {
         .unwrap();
 }
 
-/// D-53: the stores and remotes of a watch are those it started with. A graph that declares
-/// others is built with the old ones, and `xin watch` says that it has to be started again.
+/// D-53: what is open stays so for a whole evaluation. For a graph that declares other stores or
+/// remotes the watch starts again by itself: first the running jobs that graph keeps finish,
+/// those it doesn't are cancelled, and nothing new starts.
 #[test]
-fn other_stores_or_remotes_need_a_restart_and_the_watch_says_so() {
+fn other_stores_or_remotes_start_the_watch_again() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
         return;
     }
@@ -458,48 +459,106 @@ fn other_stores_or_remotes_need_a_restart_and_the_watch_says_so() {
     fs::create_dir(dir).unwrap();
     let lab = tmp.path().join("lab");
     let lab = lab.to_str().unwrap();
-    let o = xin(tmp.path(), &["store", "init", "--shared", lab]);
-    assert!(o.status.success(), "{}", text(&o));
+    let init = || {
+        let o = xin(tmp.path(), &["store", "init", "--shared", lab]);
+        assert!(o.status.success(), "{}", text(&o));
+    };
     base(dir);
-    let graph = |stores: &str, script: &str| {
+    let job = |id: &str, script: &str, meta: &str| {
+        format!(
+            r#", "{id}": {{"kind": "build", "drv": {{"base": "base", "script": "{script}"}}, "meta": {{{meta}}}}}"#
+        )
+    };
+    let graph = |declared: &str, jobs: &[String]| {
         fs::write(
             dir.join("xin.json"),
             format!(
-                r#"{{"xin": 1, {stores} "nodes": {{
-"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
-"top": {{"kind": "build", "drv": {{"base": "base", "script": "{script}"}}}}}}}}"#
+                r#"{{"xin": 1, {declared} "nodes": {{"base": {{"kind": "ingest", "drv": {{"path": "base"}}}}{}}}}}"#,
+                jobs.concat()
             ),
         )
         .unwrap();
     };
-    graph("", "echo 1 > f");
+    let stores = format!(r#""stores": [{{"name": "lab", "path": "{lab}"}}],"#);
+    let in_lab = r#""store": "lab""#;
+    let top = job("top", "echo 1 > f", "");
+    graph("", std::slice::from_ref(&top));
     let mut w = Watching::start(dir);
     w.until("watching for changes", 60);
-    let stores = format!(r#""stores": [{{"name": "lab", "path": "{lab}"}}],"#);
-    graph(&stores, "echo 2 > f");
-    w.until("new version", 10);
-    let line = w.until("start `xin watch` again", 10);
-    assert!(line.contains("the graph's stores changed"), "{line}");
+
+    // A store that isn't there (yet): waits for a graph that can be built.
+    graph(&stores, std::slice::from_ref(&top));
+    let line = w.until("starting again", 10);
+    assert!(
+        line.ends_with("xin.json changed: other stores: starting again"),
+        "{line}"
+    );
+    w.until("nothing runs: watching for changes", 30);
+    init();
+    // Nothing ran: a job goes to the new store at once.
+    graph(&stores, &[top.clone(), job("a", "echo a > f", in_lab)]);
+    w.until("trying again", 10);
+    w.until("graph done: ✔", 60);
+    w.until("watching for changes", 10);
+    assert_eq!(fs::read_to_string(dir.join("results/a/f")).unwrap(), "a\n");
+    let real = fs::canonicalize(dir.join("results/a/f")).unwrap();
+    assert!(real.starts_with(fs::canonicalize(lab).unwrap()), "{real:?}");
+    // And the watch goes on from there.
+    graph(&stores, &[job("top", "echo 2 > f", "")]);
+    w.until("new version, snapshot", 10);
     w.until("watching for changes", 60);
 
-    // Said once, not for each version; and not when they are the first ones again.
-    let mut quiet = |stores: &str, script: &str| {
-        w.seen.clear();
-        graph(stores, script);
-        w.until("new version", 10);
-        w.until("watching for changes", 60);
-        let seen = w.seen.join("\n");
-        assert!(!seen.contains("start `xin watch` again"), "{seen}");
-    };
-    quiet(&stores, "echo 3 > f");
-    quiet("", "echo 4 > f");
+    // While jobs run: the one that stays the same finishes, and isn't run again; the other is
+    // cancelled; the new one waits for its store.
+    let keep = job("keep", "sleep 4; echo k > f", "");
+    graph(&stores, &[keep.clone(), job("drop", "sleep 100", "")]);
+    w.until("new version, snapshot", 10);
+    w.quiet(1500);
+    w.seen.clear();
+    let next = job("next", "echo n > f", "");
+    graph("", &[keep.clone(), next]);
+    let line = w.until("starting again", 10);
+    assert!(
+        line.ends_with("other stores: starting again once the running jobs it keeps are done"),
+        "{line}"
+    );
+    w.until("built     keep", 30);
+    assert!(!w.seen.iter().any(|l| l.contains("  next")), "{:?}", w.seen);
+    w.until("built     next", 30);
+    w.until("graph done: ✔", 10);
+    w.until("watching for changes", 10);
+    let seen = w.seen.join("\n");
+    assert_eq!(seen.matches("built     keep").count(), 1, "{seen}");
+    assert!(seen.contains("cached    keep"), "{seen}");
+    assert_eq!(
+        fs::read_to_string(dir.join("results/keep/f")).unwrap(),
+        "k\n"
+    );
 
+    // Taken back before the running job is done: nothing starts again, the version goes on.
+    let slow = job("slow", "sleep 5; echo s > f", "");
+    graph("", std::slice::from_ref(&slow));
+    w.until("new version, snapshot", 10);
+    w.quiet(1000);
+    w.seen.clear();
+    graph(&stores, std::slice::from_ref(&slow));
+    w.until("starting again once", 10);
+    graph("", &[slow.clone(), job("more", "echo m > f", "")]);
+    w.until("new version, snapshot", 10);
+    w.until("built     more", 10);
+    w.until("built     slow", 30);
+    w.until("watching for changes", 10);
+    let seen = w.seen.join("\n");
+    assert_eq!(seen.matches("starting again").count(), 1, "{seen}");
+
+    // Remotes too.
     graph(
         r#""remotes": [{"name": "hub", "url": "http://127.0.0.1:9", "keys": ["hub:WGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY="]}],"#,
-        "echo 5 > f",
+        &[slow],
     );
-    let line = w.until("start `xin watch` again", 10);
-    assert!(line.contains("the graph's remotes changed"), "{line}");
+    let line = w.until("starting again", 10);
+    assert!(line.contains("other remotes"), "{line}");
+    w.until("watching for changes", 60);
     Command::new("chmod")
         .args(["-R", "u+w"])
         .arg(tmp.path())
@@ -618,7 +677,7 @@ fn a_broken_graph_is_waited_out() {
     // Another file changes nothing.
     fs::write(dir.join("other"), "x").unwrap();
     let woke = w.quiet(1000);
-    assert!(woke.is_empty(), "{woke:?}");
+    assert!(woke.iter().all(String::is_empty), "{woke:?}");
     graph("echo 1 > f");
     w.until("xin.json changed: trying again", 10);
     w.until("graph done: ✔", 60);
@@ -634,11 +693,11 @@ fn a_broken_graph_is_waited_out() {
     );
     fs::write(dir.join("other"), "y").unwrap();
     let woke = w.quiet(1000);
-    assert!(woke.is_empty(), "{woke:?}");
+    assert!(woke.iter().all(String::is_empty), "{woke:?}");
     // The same graph as before the mistake: nothing to do.
     graph("echo 1 > f");
     let woke = w.quiet(1000);
-    assert!(woke.is_empty(), "{woke:?}");
+    assert!(woke.iter().all(String::is_empty), "{woke:?}");
     // The same for the lock.
     let lock = fs::read_to_string(dir.join("xin.lock")).ok();
     fs::write(dir.join("xin.lock"), "{").unwrap();
@@ -649,7 +708,7 @@ fn a_broken_graph_is_waited_out() {
     );
     fs::write(dir.join("other"), "z").unwrap();
     let woke = w.quiet(1000);
-    assert!(woke.is_empty(), "{woke:?}");
+    assert!(woke.iter().all(String::is_empty), "{woke:?}");
     match lock {
         Some(l) => fs::write(dir.join("xin.lock"), l).unwrap(),
         None => fs::remove_file(dir.join("xin.lock")).unwrap(),

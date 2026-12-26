@@ -1031,6 +1031,7 @@ fn run(
                 targets: Some(this.iter().map(|t| t.id.clone()).collect()),
                 // A check runs what it checks: nothing stays absent.
                 linked: this.iter().map(|t| t.id.clone()).collect(),
+                starts_nothing: false,
             };
             let result = xin_graph::eval::evaluate_versions(
                 &cx,

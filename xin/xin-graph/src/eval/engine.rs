@@ -426,6 +426,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                     && (self.fatal.is_some()
                         || (!self.more && (self.nothing_left() || self.drained()))
                         || (self.run.reported && self.exiting())
+                        || self.run.version.starts_nothing
                         || self.interrupted.is_some())
                 {
                     break;
@@ -458,6 +459,10 @@ impl<'a, 'f> Engine<'a, 'f> {
                 let _ = self.lock.save();
             }
             return Err(e);
+        }
+        // Not reported, so not saved yet: the pins of what finished for it.
+        if self.run.version.starts_nothing && cx.plan.is_none() {
+            self.lock.save().pass()?;
         }
         Ok(())
     }
@@ -1584,6 +1589,10 @@ impl<'a, 'f> Engine<'a, 'f> {
             d.store(false, Ordering::Relaxed);
         }
         let cancelled = supersede(self.cx.store, &mut self.run, &mut new, &self.cancels);
+        if new.version.starts_nothing {
+            new.reported = true;
+            new.drained = true;
+        }
         let old = std::mem::replace(&mut self.run, new);
         // What waited for the old version's nodes is evaluated anew.
         self.queue.clear();
@@ -1673,7 +1682,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             fetching: fetching + self.fetches.len(),
             netbuilding,
             stopping: self.in_flight.saturating_sub(live),
-            draining: self.draining(),
+            draining: self.draining() && !self.run.version.starts_nothing,
             jobs,
         });
     }

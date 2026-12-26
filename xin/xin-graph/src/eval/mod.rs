@@ -460,6 +460,11 @@ pub struct Version {
     /// The jobs the result view links (D-115): an ephemeral one among them is made even when
     /// no job needs it.
     pub linked: BTreeSet<String>,
+    /// Start nothing for this version: the running jobs it keeps finish (the others are
+    /// cancelled, as by any version), then the evaluation ends, unless a newer version comes
+    /// first. It isn't reported to `done`. For a graph that needs another [`Context`]: other
+    /// stores or remotes (`xin watch` then starts again, D-53).
+    pub starts_nothing: bool,
 }
 
 impl Version {
@@ -470,6 +475,7 @@ impl Version {
             changed: BTreeSet::new(),
             targets,
             linked: BTreeSet::new(),
+            starts_nothing: false,
         }
     }
 }

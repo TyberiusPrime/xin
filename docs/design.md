@@ -1624,9 +1624,16 @@ job is built; after `meta.store` changes, results stay where they are until move
   cache). Downloads in flight finish (they are store-level); fetch, ingest and Nix tasks that are
   no longer wanted finish and are dropped. Each job's result links are set as it settles
   (D-54), also in a version that is superseded later; removing stale links waits for a version
-  that finishes. `stores` and `remotes` are those of the first version (a change needs a
-  restart, and `xin watch` says so). Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval/`,
+  that finishes. Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval/`,
   `xin-cli/src/watch.rs`.
+- **Other `stores` or `remotes`: `xin watch` starts again by itself.** Those of an evaluation are
+  open for all of it. A graph that declares others is handed over as a version that starts nothing
+  (`Version::starts_nothing`): the running jobs it keeps finish, the others are cancelled (as by any
+  version), and then the evaluation ends and `xin watch` loads the graph anew, with its stores and
+  remotes open and a snapshot. Edits meanwhile are taken as usual: one that declares what is open
+  again goes on without starting again. Cancelling everything, as Ctrl-C and a new start by hand
+  would, could cost hours of work. A store that doesn't open is waited out like a graph that doesn't
+  load, also at the start.
 - **Not yet:** rename detection across versions (`renamed_from`), size-scaled estimates,
   an ETA in the progress display.
 

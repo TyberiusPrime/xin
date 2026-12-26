@@ -93,12 +93,10 @@ pub struct FileWatch<'a> {
     rounds: Option<&'a crate::build::Rounds<'a>>,
     /// The stores and remotes of the first version: those that are open (D-53).
     opened: Declared,
-    /// Those of the version last taken.
-    declared: Declared,
 }
 
 /// The stores and remotes a graph declares.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Declared {
     stores: Vec<StoreDecl>,
     remotes: Vec<RemoteDecl>,
@@ -166,7 +164,6 @@ impl<'a> FileWatch<'a> {
             lock_error: None,
             rounds: None,
             opened: Declared::of(graph),
-            declared: Declared::of(graph),
         };
         w.watch(graph)?;
         Ok(w)
@@ -336,6 +333,36 @@ impl<'a> FileWatch<'a> {
             .filter(|(id, fp)| self.sources.get(*id) != Some(*fp))
             .map(|(id, _)| id.clone())
             .collect();
+        if let Some(others) = self.not_open(&Declared::of(&graph)) {
+            let at = if ran {
+                String::new()
+            } else {
+                self.begin();
+                format!("{} {} changed: ", now(), self.what().display())
+            };
+            let when = if self.status.busy() {
+                " once the running jobs it keeps are done"
+            } else {
+                ""
+            };
+            println!(
+                "{}",
+                crate::style::header(&format!("--- {at}other {others}: starting again{when}"))
+            );
+            self.status
+                .broken(Some(format!("other {others}: starting again")));
+            self.text = text;
+            self.sources = sources;
+            return Some(Version {
+                graph: Arc::new(graph),
+                // Written when it starts.
+                snapshot: None,
+                changed: sources_changed.into_iter().chain(lock_changed).collect(),
+                linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+                targets: Some(target.jobs),
+                starts_nothing: true,
+            });
+        }
         let lock_before = fs::read(self.root.join("xin.lock")).ok();
         let snapshot = match xin_graph::snapshot::begin(
             self.store,
@@ -398,39 +425,30 @@ impl<'a> FileWatch<'a> {
         );
         self.text = text;
         self.sources = sources;
-        self.say_not_open(Declared::of(&graph));
         Some(Version {
             graph: Arc::new(graph),
             snapshot: Some(snapshot),
             changed,
             linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
             targets: Some(target.jobs),
+            starts_nothing: false,
         })
     }
 }
 
 impl FileWatch<'_> {
-    /// A version that declares other stores or remotes is built with those of the first one
-    /// (D-53): say so, once per change.
-    fn say_not_open(&mut self, now: Declared) {
-        if now == self.declared {
-            return;
+    /// What a version declares that isn't open: the stores and remotes of an evaluation are
+    /// those it started with, so `xin watch` starts again for others (D-53).
+    fn not_open(&self, now: &Declared) -> Option<&'static str> {
+        match (
+            now.stores != self.opened.stores,
+            now.remotes != self.opened.remotes,
+        ) {
+            (true, true) => Some("stores and remotes"),
+            (true, false) => Some("stores"),
+            (false, true) => Some("remotes"),
+            (false, false) => None,
         }
-        let what: Vec<&str> = [
-            (now.stores != self.opened.stores, "stores"),
-            (now.remotes != self.opened.remotes, "remotes"),
-        ]
-        .into_iter()
-        .filter_map(|(changed, what)| changed.then_some(what))
-        .collect();
-        if !what.is_empty() {
-            let what = what.join(" and ");
-            eprintln!(
-                "xin: {} the graph's {what} changed, and this watch goes on with the {what} it started with: start `xin watch` again to use the new ones",
-                crate::style::warning()
-            );
-        }
-        self.declared = now;
     }
 
     /// What the user edits: the program, or the graph file.
@@ -676,11 +694,11 @@ impl Watch for FileWatch<'_> {
 /// Until the graph loads (`xin watch` started with a broken program or graph file): wait
 /// for one of `files` to change, then `attempt` again; its failures say what to watch next.
 /// `None`: interrupted (Ctrl-C).
-pub fn until_loaded(
+pub fn until_loaded<T>(
     mut files: xin_py::MadeFrom,
     status: &Status,
-    attempt: &mut dyn FnMut() -> Result<crate::program::Loaded, crate::program::NotLoaded>,
-) -> io::Result<Option<crate::program::Loaded>> {
+    attempt: &mut dyn FnMut() -> Result<T, crate::program::NotLoaded>,
+) -> io::Result<Option<T>> {
     let name = |f: &Path| {
         let cwd = std::env::current_dir().unwrap_or_default();
         f.strip_prefix(&cwd).unwrap_or(f).display().to_string()

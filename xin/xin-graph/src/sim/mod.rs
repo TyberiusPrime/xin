@@ -598,6 +598,7 @@ fn clone_version(v: &Version) -> Version {
         changed: v.changed.clone(),
         targets: v.targets.clone(),
         linked: v.linked.clone(),
+        starts_nothing: v.starts_nothing,
     }
 }
 

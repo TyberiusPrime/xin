@@ -361,6 +361,19 @@ pub(crate) struct Loaded {
     pub target: xin_graph::Target,
 }
 
+impl Loaded {
+    /// It was read, but can't be built (a store it declares doesn't open).
+    pub fn unusable(self, error: xin_store::Report<crate::error::CliError>) -> NotLoaded {
+        let watch = if self.made_from.is_empty() {
+            let fp = xin_py::fingerprint(&self.file);
+            xin_py::MadeFrom::from([(self.file, fp)])
+        } else {
+            self.made_from
+        };
+        NotLoaded { error, watch }
+    }
+}
+
 /// Why a graph couldn't be read, and the files to watch for a fix.
 pub(crate) struct NotLoaded {
     pub error: xin_store::Report<crate::error::CliError>,
