@@ -335,3 +335,39 @@ sh.build("use", script=t"{script}", export=True)
         "downloaded, noted\n"
     );
 }
+
+/// `xin snapshot list` counts an input that is another one than in the build before: a Nix
+/// node's result is a store path, not an object.
+#[test]
+fn an_edited_flake_is_a_changed_input() {
+    let Some(bb) = nix_tests() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let flake = dir.join("flake");
+    fs::create_dir_all(&flake).unwrap();
+    fs::write(flake.join("flake.nix"), FLAKE.replace("@BB@", &bb)).unwrap();
+    fs::write(flake.join("note.txt"), "one").unwrap();
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes"])
+        .args(["flake", "lock"])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    fs::write(
+        dir.join("xin.json"),
+        r#"{"xin": 1, "nodes": {"tool": {"kind": "nix", "drv": {"flake": "./flake"}}}}"#,
+    )
+    .unwrap();
+    for note in ["one", "one", "two"] {
+        fs::write(flake.join("note.txt"), note).unwrap();
+        let o = xin(dir, &["build"]);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    let o = xin(dir, &["snapshot", "list"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
+    let at = rows[0].iter().position(|c| *c == "INPUTS").unwrap();
+    let inputs: Vec<&str> = rows[1..].iter().map(|r| r[at]).collect();
+    assert_eq!(inputs, ["1", "0", "1"], "{out}");
+}
