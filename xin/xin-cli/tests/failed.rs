@@ -937,3 +937,64 @@ fn a_log_as_long_as_the_window() {
         assert!(out.contains("bbbbbbbb"), "{out}");
     }
 }
+
+/// A fetch has a recipe, but no script and no sandbox to enter: `xin job show --script` and
+/// `xin job enter` say so, whether it succeeded or failed. `xin job show` shows a failed leaf,
+/// with why it failed.
+#[test]
+fn leaves_have_no_script_also_failed_ones() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let up = dir.join("up.txt");
+    fs_err::write(&up, "x").unwrap();
+    for (file, state) in [("up.txt", "fetched"), ("gone.txt", "failed")] {
+        let url = format!("file://{}", dir.join(file).display());
+        fs_err::write(
+            dir.join("xin.json"),
+            format!(
+                r#"{{"xin": 1, "nodes": {{"dl": {{"kind": "fetch", "drv": {{"url": "{url}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        xin(dir, &["build"]);
+        for args in [
+            &["job", "show", "dl", "--script"][..],
+            &["job", "enter", "dl"],
+        ] {
+            let o = xin(dir, args);
+            assert!(
+                !o.status.success()
+                    && text(&o)
+                        .contains(&format!("dl is a leaf ({state}): no script; `xin job log")),
+                "{args:?}: {}",
+                text(&o)
+            );
+        }
+    }
+    let o = xin(dir, &["job", "show", "dl"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("state    failed: ") && out.contains("gone.txt"),
+        "{out}"
+    );
+    let o = xin(dir, &["job", "show", "dl", "--json"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("\"state\": \"failed\"") && out.contains("\"why\": \""),
+        "{out}"
+    );
+
+    // So is an ingest whose path isn't there.
+    project(dir, &[("j", "r1", "echo > f")]);
+    fs_err::remove_file(dir.join("r1")).unwrap();
+    assert!(!xin(dir, &["build"]).status.success());
+    let o = xin(dir, &["job", "show", "r1"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("state    failed: ") && out.contains("does not exist"),
+        "{out}"
+    );
+}
