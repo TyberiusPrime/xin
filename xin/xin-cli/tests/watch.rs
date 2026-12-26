@@ -827,3 +827,44 @@ fn a_broken_graph_is_waited_out() {
     w.until("graph done: ✔", 30);
     assert_eq!(fs::read_to_string(&result).unwrap(), "3\n");
 }
+
+/// An edit while jobs run: those that are as before run on in the new version, the others are
+/// cancelled, and the old version says how many of each.
+#[test]
+fn a_superseded_version_says_what_it_carried_over() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    let write = |mark: &str| {
+        let job = |id: &str, inputs: &str, script: &str| {
+            format!(
+                r#""{id}": {{"kind": "build", "drv": {{"base": "base", "inputs": {{{inputs}}}, "script": "{script}"}}}}"#
+            )
+        };
+        let nodes = [
+            r#""base": {"kind": "ingest", "drv": {"path": "base"}}"#.to_owned(),
+            job("keep", "", "sleep 4; echo > f"),
+            job("change", "", &format!("echo {mark} > f; sleep {mark}")),
+            job("use", r#""c": "change""#, "cat $in_c/f > f"),
+        ];
+        let text = format!(r#"{{"xin": 1, "nodes": {{{}}}}}"#, nodes.join(", "));
+        fs::write(dir.join("new"), text).unwrap();
+        fs::rename(dir.join("new"), dir.join("xin.json")).unwrap();
+    };
+    write("60");
+    let mut w = Watching::start(dir);
+    w.until("ingested  base", 60);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    write("0");
+    let line = w.until(" superseded (", 10);
+    assert!(
+        line.starts_with("--- snapshot ")
+            && line.ends_with(" superseded (2 unfinished job(s) carried over; cancelled: change)"),
+        "{line}"
+    );
+    w.until("--- graph done: ✔ 4 nodes", 30);
+    assert_eq!(fs::read(dir.join("results/use/f")).unwrap(), b"0\n");
+}

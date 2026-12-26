@@ -170,7 +170,19 @@ fn pushed_results_are_served_to_another_project() {
     assert!(t.contains("    download 2 objects, "), "{t}");
     assert!(t.contains("run       b"), "{t}");
     let o = xin(&two, &["build"]);
-    assert!(o.status.success(), "{}", text(&o));
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("cached    a/x  ")
+                && l.ends_with("  (on remote lab, downloaded)")),
+        "{t}"
+    );
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("downloaded 2 object(s), ") && l.ends_with(" from remote lab")),
+        "{t}"
+    );
     assert_eq!(fs::read(two.join("results/a/x/f")).unwrap(), b"one");
     assert_eq!(fs::read(two.join("results/a/y/f")).unwrap(), b"two");
     let o = xin(&two, &["job", "log", "a/x", "--list"]);
@@ -185,9 +197,37 @@ fn pushed_results_are_served_to_another_project() {
         // The second is not to see the first one's.
         declare(dir, &remote.replace(&serving.1, "http://127.0.0.1:9"));
         let o = xin(dir, &["build"]);
-        assert!(o.status.success(), "{}", text(&o));
+        let t = text(&o);
+        assert!(o.status.success(), "{t}");
+        assert!(
+            t.contains("xin: remote lab was down: ")
+                && t.contains("xin: decided without it (it may have had them): noise\n"),
+            "{t}"
+        );
         let o = push(dir, &["lab", "noise"]);
         assert_eq!(o.status.success(), ok, "{}", text(&o));
         assert_eq!(text(&o).contains("noise: CONFLICT: lab has"), !ok);
     }
+
+    // What only led to a result that comes from the remote stays there.
+    let chain = [
+        ("mid", "r1", "echo mid > f"),
+        ("top", "mid", "echo top > f"),
+    ];
+    let four = tmp.path().join("four");
+    fs::create_dir(&four).unwrap();
+    for dir in [&one, &four] {
+        project(dir, &chain);
+        declare(dir, &remote);
+    }
+    let o = xin(&one, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = push(&one, &["lab", "mid", "top"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let t = text(&xin(&four, &["build"]));
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("known     mid  ") && l.ends_with("  (on remote lab)")),
+        "{t}"
+    );
 }

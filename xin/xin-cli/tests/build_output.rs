@@ -326,3 +326,139 @@ fn outcomes_have_their_colours() {
     assert!(!with(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]));
     assert!(with(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "0")]));
 }
+
+/// How a build with failures ends: each count, and of each failure what there is to say.
+#[test]
+fn failures_are_counted_and_explained() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("silent", "r1", "exit 3"),
+            ("loud", "r1", "echo out; echo err >&2; exit 4"),
+            ("after", "silent", "echo > f"),
+            ("more", "after", "echo > f"),
+            ("third", "loud", "echo > f"),
+            ("fine", "r1", "echo > f"),
+        ],
+    );
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let end = out
+        .lines()
+        .find(|l| l.starts_with("--- graph done: "))
+        .unwrap();
+    assert!(
+        end.starts_with("--- graph done: ✘ 8 nodes (2 failed, 3 skipped) in "),
+        "{end}"
+    );
+    // The time of day is for `xin watch`.
+    assert!(!end.contains(" at "), "{end}");
+    // A job's block: its lines up to the next thing said.
+    let block = |out: &str, head: &str| -> String {
+        let at = out.find(head).unwrap_or_else(|| panic!("{head}: {out}"));
+        let lines = out[at..].lines().enumerate();
+        lines
+            .take_while(|(i, l)| *i == 0 || l.starts_with(' '))
+            .map(|(_, l)| format!("{}\n", l.trim()))
+            .collect()
+    };
+    let silent = block(&out, "FAILED    silent (ih_");
+    assert!(
+        silent.contains("\nexit code 3\n")
+            && silent.contains("\nstderr: (empty)\n")
+            && silent.contains("\nstdout: (empty)\n")
+            && silent.contains("\ntime-till-failure: "),
+        "{silent}"
+    );
+    let loud = block(&out, "FAILED    loud (ih_");
+    assert!(
+        loud.contains("\nstderr: all 1 line(s)\n│ err\n") && loud.contains("\nstdout: 1 line(s): "),
+        "{loud}"
+    );
+
+    // Nothing ran for it: nothing to look at.
+    fs::remove_file(dir.join("r1")).unwrap();
+    let out = text(&xin(dir, &["build"]));
+    let r1 = block(&out, "FAILED    r1\n");
+    for what in ["time-till-failure", "stderr", "stdout", "logs", "xin job"] {
+        assert!(!r1.contains(what), "{r1}");
+    }
+
+    // Interrupted: what failed until then is counted.
+    project(
+        dir,
+        &[
+            ("silent", "r1", "exit 5"),
+            ("slow", "r2", "sleep 1; echo > started; sleep 60"),
+            ("after", "slow", "echo > f"),
+        ],
+    );
+    let out = interrupted_build(dir);
+    assert!(
+        out.contains("--- interrupted: 4 of 6 node(s) done, 1 failed, 2 not done; "),
+        "{out}"
+    );
+}
+
+/// The graph is looked for here, or where `--file` says, and its paths are from there.
+#[test]
+fn the_graph_file_says_where_the_project_is() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    project(&dir, &[("j", "r1", "cat $in_r > f")]);
+    let o = xin(tmp.path(), &["build"]);
+    assert!(
+        !o.status.success() && text(&o).contains("no graph program (`xinfile.py`)"),
+        "{}",
+        text(&o)
+    );
+    let o = xin(tmp.path(), &["build", "--file", "p/xin.json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read(dir.join("results/j/f")).unwrap(), b"one");
+    assert!(!tmp.path().join(".xin").exists());
+    // Its result was removed: it says why it ran again, and that nothing changed.
+    let o = xin(&dir, &["store", "forget", "j"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&xin(&dir, &["build"]));
+    let line = out.lines().find(|l| l.starts_with("built     j")).unwrap();
+    assert!(
+        line.ends_with("  (its outputs weren't here: same output as before)"),
+        "{line}"
+    );
+}
+
+/// A job that is skipped, or failed, says where the program declared it.
+#[test]
+fn a_skipped_job_says_where_it_is_declared() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    fs::remove_file(dir.join("xin.json")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\n\
+         sh = xin.with_base(xin.ingest(\"base\"))\n\
+         bad = sh.build(\"bad\", script=t\"exit 3\")\n\
+         use = sh.build(\"use\", script=t\"cat {bad} > f\")\n",
+    )
+    .unwrap();
+    let out = text(&xin(dir, &["build"]));
+    let line = out.lines().find(|l| l.starts_with("skipped ")).unwrap();
+    assert!(
+        line.contains("use (trace: xinfile.py:4): its input bad failed"),
+        "{line}"
+    );
+}
