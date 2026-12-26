@@ -3440,6 +3440,33 @@ fn alternates_are_the_other_results() {
     assert!(s.alternates(&ih).is_err());
 }
 
+/// D-190: another store's claim that differs from ours is a conflict, its objects not here.
+#[test]
+fn a_different_claim_elsewhere_is_a_conflict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let ih = s
+        .put_recipe(&Value::object([("v", Value::Int(1))]))
+        .unwrap();
+    let c = s
+        .commit(&stage_dir(&s, "ours"), &ScanSpec::default())
+        .unwrap();
+    let ours: BTreeMap<String, Oh> = [("out".to_owned(), c.oh)].into();
+    let theirs: BTreeMap<String, Oh> =
+        [("out".to_owned(), Oh::new(Digest::of(b"never here")))].into();
+    assert!(
+        s.claimed_elsewhere(&ih, &theirs).is_err(),
+        "no claim of ours"
+    );
+    s.claim(&ih, &ours, None).unwrap();
+    s.claimed_elsewhere(&ih, &ours).unwrap();
+    assert!(!s.lookup(&ih).unwrap().unwrap().conflicted, "the same");
+    s.claimed_elsewhere(&ih, &theirs).unwrap();
+    let r = s.lookup(&ih).unwrap().unwrap();
+    assert!(r.conflicted && r.outputs == ours);
+    assert_eq!(s.alternates(&ih).unwrap(), [theirs]);
+}
+
 /// D-62: one reference per content; it leads to the data last given, and an object that
 /// stood for a reference goes with it.
 #[test]

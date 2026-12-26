@@ -354,7 +354,8 @@ source(oh) : for oh ∈ demand \ available, the first that applies (Q-20: downlo
   attached store that GC emptied fills again with what its projects demand.
 - **Nix nodes stay as they are:** they are resolved (realised) eagerly. D-50's argument that
   remote results need no Nix transfer relies on that.
-- **A remake that differs is a conflict (D-4):** the producer is `Blocked`, and every node
+- **A remake that differs is a conflict (D-4, D-190),** whichever tier claims the outputs it should
+  have made: the producer is `Blocked`, and every node
   waiting for those objects, now or later in the version, fails and says why. A source that
   failed is remembered per object for the version, so no later waiter can wait forever
   (fixes O-1 by construction).

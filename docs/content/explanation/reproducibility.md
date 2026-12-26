@@ -14,7 +14,9 @@ system gives them.
 
 When the same input hash produces different outputs on two runs, xin keeps the first as *the*
 result, and records the other. It doesn't pick silently and move on: it's a *conflict*, and
-the jobs that use the result wait until it's resolved. The rest of the graph goes on.
+the jobs that use the result wait until it's resolved. The rest of the graph goes on. The first
+result may be a remote's: if its files can't be downloaded and the job runs again here, it has
+to give the same.
 
 Why block? Because a result that changes from run to run defeats everything else. Early cutoff
 stops working downstream of it. A shared store or a server would give different projects

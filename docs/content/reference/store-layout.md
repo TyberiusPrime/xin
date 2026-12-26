@@ -172,7 +172,9 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   ```
 - **`r/<sh>/<ih>.json`** is the canonical claim, `{v, ih, outputs, by, first_seen, exec, sig}`.
   The first writer wins (`link(2)`). A later build with *different* outputs goes to
-  `<ih>.alt/<hash>.json` and creates `<ih>.conflict`, which blocks downstream jobs.
+  `<ih>.alt/<hash>.json` and creates `<ih>.conflict`, which blocks downstream jobs. So does the
+  result a remote or an attached store has, if the job had to run again here and gave another:
+  that one's objects needn't be in this store.
   To resolve a conflict, make the job deterministic, which gives it a new IH.
 - **`x/<sh>/<ih>/<ts>-<rand>.json`** has one record per attempt: status (`ok`, `exit`, `signal`,
   `oom`, `timeout`, `commit`, `mismatch`: a netbuild's output wasn't its pin, `detail: {expected,

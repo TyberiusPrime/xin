@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
-use xin_store::{Forbidden, Ih, LockFile, Oh, Pass, Report, passed};
+use xin_store::{ClaimOutcome, Forbidden, Ih, LockFile, Oh, Pass, Report, StoreError, passed};
 
 use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
 use super::check::{self, CHECKED_COLD};
@@ -211,6 +211,39 @@ fn host_events<'c>(cx: &'c Context) -> impl FnMut(HostEvent) + 'c {
         if let Some(f) = cx.hosts {
             f(&e);
         }
+    }
+}
+
+/// `s`, of a job made again for its `expected` outputs. Other ones are a conflict (D-4), also
+/// if only a remote or an attached store claims the expected ones, so that the run's own claim
+/// met no other: it is recorded where the run's claim is.
+fn differs_from(cx: &Context, s: Status, expected: &BTreeMap<String, Oh>) -> EvalResult<Status> {
+    match s {
+        Status::Built {
+            ih,
+            outputs,
+            claim: ClaimOutcome::New | ClaimOutcome::Same,
+            wall,
+            into,
+            again_for,
+        } if outputs != *expected => {
+            let store = match cx.target(into.as_deref()) {
+                Ok(s) => s,
+                Err(why) => return Err(StoreError::Invalid(why)).pass(),
+            };
+            store.claimed_elsewhere(&ih, expected).pass()?;
+            Ok(Status::Built {
+                ih,
+                outputs,
+                claim: ClaimOutcome::Conflict {
+                    canonical: expected.clone(),
+                },
+                wall,
+                into,
+                again_for,
+            })
+        }
+        s => Ok(s),
     }
 }
 
@@ -1452,6 +1485,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         by: String,
     ) {
         self.remakes.remove(&task);
+        let result = result.and_then(|(s, v)| Ok((differs_from(self.cx, s, &expected)?, v)));
         // The job of this version, if it has the remake's IH (as it was evaluated, or as a new
         // version took its status over): the remake was its.
         let ours = |ih: &Ih| {

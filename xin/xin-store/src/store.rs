@@ -239,7 +239,9 @@ pub enum ClaimOutcome {
     /// A canonical claim with the same outputs existed.
     Same,
     /// A canonical claim with different outputs exists. Ours was stored as an
-    /// alternate and the conflict marker is set.
+    /// alternate and the conflict marker is set. (A job made again for outputs that only
+    /// another store or a remote claims: `canonical` is that claim, stored as the alternate,
+    /// see [`Store::claimed_elsewhere`].)
     Conflict { canonical: BTreeMap<String, Oh> },
 }
 
@@ -1104,8 +1106,44 @@ impl Store {
                 return Err(Report::new(StoreError::OutputNotCommitted(*oh)));
             }
         }
-        let outputs_v = to_value(outputs).pass()?;
-        let record = to_value(&ClaimRec {
+        let record = self.claim_record(ih, outputs, exec)?;
+        let dst = self.claim_path(ih);
+        let outcome = if self.put_immutable(&dst, &record)? {
+            ClaimOutcome::New
+        } else {
+            let canonical = parse_claim_outputs(&dst, &fs::read(&dst).pass()?)?;
+            if &canonical == outputs {
+                ClaimOutcome::Same
+            } else {
+                self.record_conflict(ih, &record, outputs)?;
+                ClaimOutcome::Conflict { canonical }
+            }
+        };
+        // After the claim (alternate claims included): the index only points at claims.
+        for oh in outputs.values() {
+            self.index_producer(oh, &ih.digest.to_hex(), b"")?;
+        }
+        Ok(outcome)
+    }
+
+    /// Record that another store or a remote says `ih` gave `outputs`, where our claim says
+    /// otherwise: a conflict (D-4). Those outputs needn't be here, nor ever have been.
+    pub fn claimed_elsewhere(&self, ih: &Ih, outputs: &BTreeMap<String, Oh>) -> Result<()> {
+        self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        let ours = self.claim_path(ih);
+        if parse_claim_outputs(&ours, &fs::read(&ours).pass()?)? == *outputs {
+            return Ok(());
+        }
+        self.record_conflict(ih, &self.claim_record(ih, outputs, None)?, outputs)
+    }
+
+    fn claim_record(
+        &self,
+        ih: &Ih,
+        outputs: &BTreeMap<String, Oh>,
+        exec: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        Ok(to_value(&ClaimRec {
             v: 1,
             ih: *ih,
             outputs: outputs.clone(),
@@ -1119,25 +1157,7 @@ impl Store {
             sig: None,
         })
         .pass()?
-        .pretty();
-
-        let dst = self.claim_path(ih);
-        let outcome = if self.put_immutable(&dst, &record)? {
-            ClaimOutcome::New
-        } else {
-            let canonical = parse_claim_outputs(&dst, &fs::read(&dst).pass()?)?;
-            if &canonical == outputs {
-                ClaimOutcome::Same
-            } else {
-                self.record_conflict(ih, &record, &outputs_v)?;
-                ClaimOutcome::Conflict { canonical }
-            }
-        };
-        // After the claim (alternate claims included): the index only points at claims.
-        for oh in outputs.values() {
-            self.index_producer(oh, &ih.digest.to_hex(), b"")?;
-        }
-        Ok(outcome)
+        .pretty())
     }
 
     /// `p/<sh>/<oh>/<name>`: "this object was produced by …" (D-37). Write-once.
@@ -1242,7 +1262,13 @@ impl Store {
             .join(format!("{}.zst", log.digest.sharded_path()))
     }
 
-    fn record_conflict(&self, ih: &Ih, record: &[u8], outputs_v: &Value) -> Result<()> {
+    fn record_conflict(
+        &self,
+        ih: &Ih,
+        record: &[u8],
+        outputs: &BTreeMap<String, Oh>,
+    ) -> Result<()> {
+        let outputs_v = to_value(outputs).pass()?;
         let base = self.claim_path(ih);
         let alt = base
             .with_extension("alt")

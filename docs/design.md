@@ -5514,3 +5514,17 @@ for our trash there, and deletes it, so showing a job could take as long as remo
 - **The price:** a GC may delete what is being read. The command then fails or says it isn't in the
   store; run again, it is right. `xin snapshot link` keeps its lease: the links it makes are roots.
 - **Not dry runs** of commands that write (`xin store gc -n`, …): they open the store as the real run.
+
+**D-190. A job made again that differs from a remote's result is a conflict** (refines D-4, D-115,
+D-146; implemented: `differs_from` in `xin-graph/src/eval/engine.rs`, `Store::claimed_elsewhere`;
+the scenarios `remake-differs-from-remote`, `remake-differs-from-attached`). A job known only from
+a remote, or from an attached store without its bytes, runs again if they can't be had. Our store
+had no claim to compare with, so other outputs counted as a new result, and the next run went on
+with them.
+- **Recorded where the run's claim is:** ours stays the canonical claim, with its run; the other
+  tier's is the alternate, and the marker is set. The job is blocked from the next version on, and
+  what waited for the old outputs fails in this one, as with any remake that differs.
+- **The alternate's objects needn't be here,** nor ever have been: `xin job diff --conflict` lists it
+  as claimed, its run recorded elsewhere.
+- **A result only looked up isn't claimed** (D-50): dropping a remote's key still forgets it, until a
+  rerun here has disagreed with it.
