@@ -2233,6 +2233,70 @@ pub fn hosts(store: &Store, host: &str, snap: Option<&Snap>) -> Res<Option<Vec<I
 mod tests {
     use super::*;
 
+    /// Where snapshots were pruned: one note for what nothing is left between, before the
+    /// first row made after it, and none from before what is shown.
+    #[test]
+    fn notes_where_snapshots_were_pruned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let dir = store.root().join("refs/history");
+        fs::create_dir_all(&dir).unwrap();
+        const DAY: i64 = 86_400_000;
+        let markers = [(1, 1, 1, 20), (3, 4, 2, 30), (5, 6, 3, 21), (9, 9, 1, 30)];
+        for (first, last, count, at) in markers {
+            fs::write(
+                dir.join(format!("{first:015}-pruned-{last}.json")),
+                Value::object([
+                    ("v", Value::Int(1)),
+                    ("first_ms", Value::Int(first * DAY)),
+                    ("last_ms", Value::Int(last * DAY)),
+                    ("count", Value::Int(count)),
+                    ("at_ms", Value::Int(at * DAY)),
+                ])
+                .pretty(),
+            )
+            .unwrap();
+        }
+        let rows = [2 * DAY, 7 * DAY, 8 * DAY];
+        let all: Vec<HistoryEntry> = rows
+            .iter()
+            .map(|&time_ms| HistoryEntry {
+                time_ms,
+                snap: Snap::new(xin_store::Digest::from_hex(&"ab".repeat(32)).unwrap()),
+            })
+            .collect();
+        let notes = |after: i64, rows: &[i64]| prune_notes(&store, &all, after, rows).unwrap();
+        let wanted = [
+            (
+                0,
+                "1 snapshot pruned on 1970-01-21, made 1970-01-02 00:00:00 UTC",
+            ),
+            (
+                1,
+                "5 snapshots pruned on 1970-01-31, made 1970-01-04 00:00:00 to 1970-01-07 00:00:00 UTC",
+            ),
+            (
+                3,
+                "1 snapshot pruned on 1970-01-31, made 1970-01-10 00:00:00 UTC",
+            ),
+        ];
+        let check = |got: Vec<(usize, String)>, wanted: &[(usize, &str)]| {
+            assert_eq!(got.len(), wanted.len(), "{got:?}");
+            for ((at, text), (want_at, want)) in got.iter().zip(wanted) {
+                assert!(at == want_at && text.contains(want), "{got:?}");
+            }
+        };
+        check(notes(i64::MIN, &rows), &wanted);
+        // Only the rows from the second on: what was pruned between the first and it too.
+        check(
+            notes(2 * DAY, &rows[1..]),
+            &[(0, wanted[1].1), (2, wanted[2].1)],
+        );
+        check(notes(6 * DAY, &rows[1..]), &[(2, wanted[2].1)]);
+        // A row of the very time of a marker is after it.
+        check(notes(7 * DAY, &[9 * DAY]), &[(0, wanted[2].1)]);
+    }
+
     /// Which way a job succeeded is no change; that it did or didn't is one.
     #[test]
     fn what_changed_for_a_job() {

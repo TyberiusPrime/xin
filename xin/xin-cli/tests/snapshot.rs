@@ -1325,3 +1325,251 @@ fn a_clone_says_what_it_left_out() {
         text(&o)
     );
 }
+
+/// The run behind a cached job is the one its result was from then: not a later one, nor a
+/// check's.
+#[test]
+fn a_cached_job_has_the_time_of_the_run_before_it() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ok = |args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        o
+    };
+    project(dir, &[("j", "r1", "cat $in_r > f")]);
+    // The record of j's run in a snapshot, and how the build went.
+    let record = |snap: &str| -> String {
+        let o = ok(&["snapshot", "times", snap, "--json"]);
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        let at = out
+            .find("\"record\": \"")
+            .unwrap_or_else(|| panic!("{out}"));
+        out[at..].split('"').nth(3).unwrap().to_owned()
+    };
+    ok(&["build"]);
+    ok(&["build"]);
+    ok(&["store", "forget", "j"]);
+    ok(&["build"]);
+    ok(&["check", "j"]);
+    ok(&["build"]);
+    let runs: Vec<String> = ["HEAD~3", "HEAD~2", "HEAD~1", "HEAD"].map(record).into();
+    assert_eq!(runs[0], runs[1], "{runs:?}");
+    assert_ne!(runs[1], runs[2], "{runs:?}");
+    assert_eq!(runs[2], runs[3], "{runs:?}");
+
+    let head = |snap: &str| {
+        let o = ok(&["snapshot", "times", snap]);
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let (ran, cached) = (head("HEAD~3"), head("HEAD~2"));
+    let words: Vec<&str> = ran.split_whitespace().collect();
+    assert_eq!(words[2..4], ["finished", "in"], "{ran}");
+    assert!(
+        words[4]
+            .strip_suffix("s:")
+            .is_some_and(|w| w.parse::<f64>().is_ok()),
+        "{ran}"
+    );
+    assert!(
+        ran.contains(": 1 job(s) ran, ") && ran.ends_with(" in all (2 input(s) not shown)\n"),
+        "{ran}"
+    );
+    assert!(
+        cached.ends_with(": 0 job(s) ran (2 input(s) not shown)\n"),
+        "{cached}"
+    );
+}
+
+/// The histories' columns: names, targets, the commit, changed inputs, what changed for a job
+/// and why it failed; and the same in the head of a snapshot and of a diff.
+#[test]
+fn histories_name_what_was_built() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ok = |args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", text(&o));
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    fs::write(dir.join(".gitignore"), ".xin\nresults*\nxin.*\nr1\nbase\n").unwrap();
+    project(
+        dir,
+        &[("j", "r1", "cat $in_r > f"), ("k", "r2", "echo > f")],
+    );
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    let commit = git(&["rev-parse", "HEAD"])[..10].to_owned();
+    ok(&["build"]);
+    ok(&["snapshot", "bookmark", "v1"]);
+    fs::write(dir.join("r1"), "changed").unwrap();
+    fs::write(dir.join("r2"), "changed").unwrap();
+    ok(&["build", "j"]);
+    project(
+        dir,
+        &[
+            ("j", "r1", "cat $in_r > f"),
+            ("k", "r2", "echo why >&2; exit 7"),
+        ],
+    );
+    assert!(!xin(dir, &["build"]).status.success());
+
+    let rows = |out: String| -> Vec<Vec<String>> {
+        out.lines()
+            .skip(1)
+            .map(|l| l.split('\t').map(str::to_owned).collect())
+            .collect()
+    };
+    let list = rows(ok(&["snapshot", "list"]));
+    let columns: Vec<[&str; 4]> = list
+        .iter()
+        .map(|r| [&*r[2], &*r[3], &*r[4], &*r[5]])
+        .collect();
+    let clean = format!("git {commit}");
+    let dirty = format!("git {commit} (dirty)");
+    // `project` writes r1 and r2 again.
+    assert_eq!(
+        columns,
+        [
+            ["v1", "default", &clean, "3"],
+            ["", "j", &dirty, "1"],
+            ["HEAD", "default", &clean, "2"],
+        ],
+        "{list:?}"
+    );
+    assert_eq!(rows(ok(&["snapshot", "list", "-n", "1"]))[0], list[2]);
+
+    let cells = |rows: Vec<Vec<String>>, at: &[usize]| -> Vec<String> {
+        rows.iter()
+            .map(|r| at.iter().map(|&i| &*r[i]).collect::<Vec<_>>().join("|"))
+            .collect()
+    };
+    // State, changed, note.
+    assert_eq!(
+        cells(rows(ok(&["job", "history", "j"])), &[3, 5, 8]),
+        ["built||", "built|*|", "cached|*|"]
+    );
+    assert_eq!(
+        cells(rows(ok(&["job", "history", "k"])), &[2, 3, 5, 8]),
+        ["v1|built||", "HEAD|failed||exit code 7"]
+    );
+    let all = ok(&["job", "history", "*"]);
+    assert_eq!(all.split('\t').nth(3), Some("JOB"), "{all}");
+    assert_eq!(
+        cells(rows(all), &[3]),
+        [
+            "base", "j", "k", "r1", "r2", "base", "j", "r1", "base", "j", "k", "r1", "r2"
+        ]
+    );
+    let none = ok(&["job", "history", "nope*"]);
+    assert_eq!(none, "nope*: no job matches in the last 3 snapshot(s)\n");
+
+    let show = ok(&["snapshot", "show", "v1"]);
+    assert!(show.contains(&format!("  vcs     {clean}\n")), "{show}");
+    let diff = ok(&["snapshot", "diff", "v1", "HEAD~1"]);
+    let (a, b) = {
+        let mut lines = diff.lines();
+        (lines.next().unwrap(), lines.next().unwrap())
+    };
+    assert!(
+        a.starts_with("--- ") && a.contains(" UTC  v1 (set ") && !a.contains("also"),
+        "{diff}"
+    );
+    assert!(
+        b.starts_with("+++ ") && b.ends_with(" UTC  HEAD~1"),
+        "{diff}"
+    );
+    assert!(
+        !diff.contains("~ the graph changed") && diff.ends_with("(1 job(s) unchanged)\n"),
+        "{diff}"
+    );
+    assert!(ok(&["snapshot", "diff", "v1"]).contains("~ the graph changed"));
+
+    // Not a snapshot: too short for a hash, or none starts so.
+    for what in ["abc", "beef0123beef", "nope"] {
+        let o = xin(dir, &["snapshot", "show", what]);
+        assert!(
+            !o.status.success() && text(&o).contains("no snapshot, bookmark or HEAD~n matches"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+/// `xin snapshot link`: what is linked, what can't be, and whether GC keeps it.
+#[test]
+fn a_linked_snapshot_says_what_is_missing() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    let link = |args: &[&str]| {
+        let o = xin(&dir, &[&["snapshot", "link"], args].concat());
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    project(
+        &dir,
+        &[
+            ("j", "r1", "cat $in_r > f"),
+            ("k", "r2", "cat $in_r > f"),
+            ("bad", "r1", "exit 3"),
+        ],
+    );
+    assert!(!xin(&dir, &["build"]).status.success());
+    // Named after the snapshot, in the project's root.
+    let out = link(&["HEAD"]);
+    let id = out.split(" of snapshot ").nth(1).unwrap()[..8].to_owned();
+    assert!(
+        out.contains(&format!("results@{id}/: 2 entries of snapshot {id}\n"))
+            && out.contains("left out:\n  bad: failed\n")
+            && out.contains("\nprotected: "),
+        "{out}"
+    );
+    assert!(dir.join(format!("results@{id}/j/f")).exists());
+    // Per job: base, r1, r2, j and k have outputs.
+    let out = link(&["HEAD", "../jobs", "--jobs"]);
+    assert!(
+        out.contains(&format!("../jobs/: 5 link(s) to snapshot {id}\n"))
+            && out.contains("no outputs in that snapshot: bad (failed)\n")
+            && !out.contains("not in the store any more")
+            && out.contains("not protected: "),
+        "{out}"
+    );
+    // A view's name is kept only in the project.
+    assert!(link(&["HEAD", "../results-x"]).contains("not protected: "));
+    assert!(link(&["HEAD", "results-x"]).contains("\nprotected: "));
+    assert!(link(&["HEAD", "other"]).contains("not protected: "));
+
+    for d in [&*format!("results@{id}"), "results-x"] {
+        fs::remove_dir_all(dir.join(d)).unwrap();
+    }
+    let o = xin(&dir, &["store", "forget", "k"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = link(&["HEAD", "../jobs", "--jobs"]);
+    assert!(out.contains("not in the store any more"), "{out}");
+    let out = link(&["HEAD"]);
+    assert!(
+        out.contains(": 1 entry of snapshot ") && out.contains("  k: "),
+        "{out}"
+    );
+}

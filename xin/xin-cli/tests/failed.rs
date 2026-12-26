@@ -449,13 +449,22 @@ fn a_running_build_is_named_when_an_older_entry_is_shown() {
     let dir = tmp.path();
     project(
         dir,
-        &[("fine", "r1", "echo ok > out"), ("slow", "r1", "exit 1")],
+        &[
+            ("fine", "r1", "echo ok > out"),
+            ("same", "fine", "echo same > out"),
+            ("dep", "r1", "echo 1 > out"),
+            ("use", "dep", "echo use > out"),
+            ("slow", "r1", "exit 1"),
+        ],
     );
     assert!(!xin(dir, &["build"]).status.success());
     project(
         dir,
         &[
             ("fine", "r1", "echo ok > out"),
+            ("same", "fine", "echo same > out"),
+            ("dep", "r1", "echo 2 > out"),
+            ("use", "dep", "echo use > out"),
             ("slow", "r1", "sleep 60"),
             ("fresh", "r2", "sleep 60"),
         ],
@@ -477,6 +486,9 @@ fn a_running_build_is_named_when_an_older_entry_is_shown() {
     };
     let fine = xin(dir, &["job", "show", "fine"]);
     let fresh = xin(dir, &["job", "show", "fresh"]);
+    // Their own recipes are as before; what `use` is made from isn't.
+    let same = xin(dir, &["job", "show", "same"]);
+    let used = xin(dir, &["job", "show", "use"]);
     // A clean stop (D-107): xin cancels its jobs, which a kill would leave sleeping.
     // SAFETY: a signal to our own child, which `wait` below reaps.
     unsafe { libc::kill(build.id() as libc::pid_t, libc::SIGTERM) };
@@ -493,6 +505,12 @@ fn a_running_build_is_named_when_an_older_entry_is_shown() {
         fine.status.success() && !text(&fine).contains("no result yet"),
         "{}",
         text(&fine)
+    );
+    assert!(!text(&same).contains("no result yet"), "{}", text(&same));
+    assert!(
+        text(&used).contains("has use but no result yet"),
+        "{}",
+        text(&used)
     );
     assert!(
         text(&fresh).contains("fresh: in no finished build yet; build ")
