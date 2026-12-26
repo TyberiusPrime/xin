@@ -4068,3 +4068,26 @@ fn a_file_for_nix_has_its_own_hash() {
     assert_ne!(hash, s.object_nar_hash(&oh).unwrap());
     assert_eq!(s.nix_file(&oh, "g").unwrap(), None);
 }
+
+/// The runs of a job come oldest first, also those recorded within one second: their names
+/// have only the second and a random part.
+#[test]
+fn runs_within_a_second_come_oldest_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+    let ih = Value::str("job").encode_with_id::<Ih>().1;
+    for ms in 0..12 {
+        s.put_exec_record(&ih, &Value::object([("start_ms", Value::Int(ms))]))
+            .unwrap();
+    }
+    let order: Vec<Value> = s
+        .exec_records(&ih)
+        .unwrap()
+        .into_iter()
+        .map(|(_, r)| match r {
+            Value::Object(m) => m["start_ms"].clone(),
+            _ => panic!("a record"),
+        })
+        .collect();
+    assert_eq!(order, (0..12).map(Value::Int).collect::<Vec<_>>());
+}
