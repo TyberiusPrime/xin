@@ -3692,6 +3692,71 @@ except PermissionError as e:
     );
 }
 
+/// A clone has each ingested path once, also where they overlap: a source that is an input too,
+/// data ingested twice, a file of an ingested directory, sources inside one; and one written
+/// `./…`. What it ingests again is what the snapshot had.
+#[test]
+fn a_clone_with_overlapping_data() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proj");
+    for d in ["data/sub", "scripts/sub"] {
+        fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    for (f, t) in [
+        ("tool.py", "N = 1\n"),
+        ("scripts/lib.py", "M = 1\n"),
+        ("scripts/run.sh", "echo\n"),
+        ("scripts/sub/x.sh", "echo x\n"),
+        ("data/a.txt", "a\n"),
+        ("data/sub/b.txt", "b\n"),
+        ("dot.txt", "dot\n"),
+    ] {
+        fs::write(dir.join(f), t).unwrap();
+    }
+    fs_err::os::unix::fs::symlink("run.sh", dir.join("scripts/link.sh")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+xin.use("tool.py")
+xin.use("scripts/lib.py")
+xin.ingest("tool", "tool.py")
+xin.ingest("again", "tool.py")
+xin.ingest("a-file", "data/sub/b.txt")
+xin.ingest("data", "data")
+xin.ingest("scripts", "scripts")
+xin.ingest("dot", "./dot.txt")
+"#,
+    )
+    .unwrap();
+    let nodes = ["tool", "again", "a-file", "data", "scripts", "dot"];
+    let build = |dir: &Path| {
+        let o = xin(dir, &[&["build"], &nodes[..]].concat());
+        assert!(o.status.success(), "{}", text(&o));
+        let o = xin(dir, &["snapshot", "show"]);
+        let shown = text(&o);
+        let jobs = shown.split_once("\n\n").unwrap().1;
+        jobs.lines()
+            .filter_map(|l| l.split_once("out=").map(|(_, oh)| oh.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let had = build(&dir);
+    assert_eq!(had.len(), nodes.len(), "{had:?}");
+
+    let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let clone = tmp.path().join("clone");
+    // Sources are files of their own, to edit, with what else is in their directory.
+    for f in ["tool.py", "scripts/lib.py", "scripts/sub/x.sh"] {
+        let m = fs::symlink_metadata(clone.join(f)).unwrap();
+        assert!(m.is_file() && !m.permissions().readonly(), "{f}: {m:?}");
+    }
+    assert!(clone.join("data").is_symlink() && clone.join("dot.txt").is_symlink());
+    assert_eq!(build(&clone), had);
+}
+
 /// A bookmark may begin like `HEAD`, but isn't called that: `HEAD` is the latest snapshot.
 #[test]
 fn bookmarks_like_head() {
