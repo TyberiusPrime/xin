@@ -313,14 +313,16 @@ pub fn resolve_given(store: &Store, given: Option<&str>) -> Res<Option<Snap>> {
 /// `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a snapshot hash
 /// prefix (`snap_…` or bare hex).
 pub fn resolve_snap(store: &Store, what: &str) -> Res<Snap> {
-    if let Some(rest) = what.strip_prefix("HEAD") {
-        let n: usize = match rest {
-            "" => 0,
-            r => r
-                .strip_prefix('~')
-                .and_then(|n| n.parse().ok())
+    // `HEADroom` is a bookmark's name: none has a `~`, and none is `HEAD`.
+    let back = match what.strip_prefix("HEAD~") {
+        Some(n) => Some(
+            n.parse::<usize>()
+                .ok()
                 .with_context(|| format!("bad snapshot {what:?}"))?,
-        };
+        ),
+        None => (what == "HEAD").then_some(0),
+    };
+    if let Some(n) = back {
         let h = store.history().pass()?;
         return h
             .iter()

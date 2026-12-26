@@ -378,6 +378,11 @@ impl Store {
 
     pub fn set_bookmark(&self, name: &str, snap: &Snap) -> Result<()> {
         check_bookmark(name)?;
+        if name == "HEAD" {
+            return Err(Report::new(StoreError::Invalid(
+                "no bookmark can be called HEAD: HEAD is the latest snapshot".into(),
+            )));
+        }
         self.set_ref(&Path::new("bookmarks").join(name), snap)
     }
 
