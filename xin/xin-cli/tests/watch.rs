@@ -445,3 +445,64 @@ fn the_end_of_a_watch_keeps_what_was_placed_meanwhile() {
         .status()
         .unwrap();
 }
+
+/// D-53: the stores and remotes of a watch are those it started with. A graph that declares
+/// others is built with the old ones, and `xin watch` says that it has to be started again.
+#[test]
+fn other_stores_or_remotes_need_a_restart_and_the_watch_says_so() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("p");
+    fs::create_dir(dir).unwrap();
+    let lab = tmp.path().join("lab");
+    let lab = lab.to_str().unwrap();
+    let o = xin(tmp.path(), &["store", "init", "--shared", lab]);
+    assert!(o.status.success(), "{}", text(&o));
+    base(dir);
+    let graph = |stores: &str, script: &str| {
+        fs::write(
+            dir.join("xin.json"),
+            format!(
+                r#"{{"xin": 1, {stores} "nodes": {{
+"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "script": "{script}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    graph("", "echo 1 > f");
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    let stores = format!(r#""stores": [{{"name": "lab", "path": "{lab}"}}],"#);
+    graph(&stores, "echo 2 > f");
+    w.until("new version", 10);
+    let line = w.until("start `xin watch` again", 10);
+    assert!(line.contains("the graph's stores changed"), "{line}");
+    w.until("watching for changes", 60);
+
+    // Said once, not for each version; and not when they are the first ones again.
+    let mut quiet = |stores: &str, script: &str| {
+        w.seen.clear();
+        graph(stores, script);
+        w.until("new version", 10);
+        w.until("watching for changes", 60);
+        let seen = w.seen.join("\n");
+        assert!(!seen.contains("start `xin watch` again"), "{seen}");
+    };
+    quiet(&stores, "echo 3 > f");
+    quiet("", "echo 4 > f");
+
+    graph(
+        r#""remotes": [{"name": "hub", "url": "http://127.0.0.1:9", "keys": ["hub:WGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY="]}],"#,
+        "echo 5 > f",
+    );
+    let line = w.until("start `xin watch` again", 10);
+    assert!(line.contains("the graph's remotes changed"), "{line}");
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(tmp.path())
+        .status()
+        .unwrap();
+}
