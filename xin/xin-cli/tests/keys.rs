@@ -30,13 +30,13 @@ struct Terminal {
 
 impl Terminal {
     fn start(dir: &std::path::Path, args: &[&str]) -> Terminal {
+        Terminal::of(dir, args, (40, 200), "xterm")
+    }
+
+    /// One of `rows` and `cols`, and what `TERM` says it is.
+    fn of(dir: &std::path::Path, args: &[&str], (rows, cols): (u16, u16), term: &str) -> Terminal {
         let (mut a, mut b) = (0, 0);
-        let size = libc::winsize {
-            ws_row: 40,
-            ws_col: 200,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
+        let size = Terminal::size(rows, cols);
         // SAFETY: openpty(3) writes the two descriptors, which are ours from then on.
         let (ours, theirs) = unsafe {
             let r = libc::openpty(
@@ -54,7 +54,7 @@ impl Terminal {
         let mut cmd = Command::new(XIN);
         cmd.args(args)
             .current_dir(dir)
-            .env("TERM", "xterm")
+            .env("TERM", term)
             .stdin(theirs.try_clone().unwrap())
             .stdout(theirs.try_clone().unwrap())
             .stderr(theirs.try_clone().unwrap());
@@ -86,6 +86,22 @@ impl Terminal {
             seen: String::new(),
             at: 0,
         }
+    }
+
+    fn size(ws_row: u16, ws_col: u16) -> libc::winsize {
+        libc::winsize {
+            ws_row,
+            ws_col,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }
+    }
+
+    fn resize(&self, rows: u16, cols: u16) {
+        let size = Terminal::size(rows, cols);
+        // SAFETY: the terminal is open, and TIOCSWINSZ only reads the size.
+        let r = unsafe { libc::ioctl(self.theirs.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+        assert_eq!(r, 0);
     }
 
     fn press(&mut self, keys: &str) {
@@ -285,4 +301,71 @@ fn a_stopped_xin_leaves_the_terminal_alone() {
     t.press("q");
     t.exit_code();
     assert!(t.cooked());
+}
+
+/// The status line is on the last row, wherever that is, and gone at the end.
+#[test]
+fn the_status_line_follows_the_terminal() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    project(tmp.path(), &[("slow", "r2", "sleep 5; echo > f")]);
+    let mut t = Terminal::start(tmp.path(), &["build"]);
+    t.until(RESERVE);
+    t.until(DRAW);
+    t.until("▸1 ");
+    t.until("cpu ");
+    t.until(" mem ");
+    // Narrow: the times and the usage don't fit together, and take turns.
+    t.resize(30, 45);
+    t.until("\x1b[1;29r");
+    t.until("\x1b[30;1H\x1b[2K");
+    let from = t.at;
+    t.until(RELEASE);
+    let lines: Vec<&str> = t.seen[from..]
+        .split("\x1b[30;1H\x1b[2K")
+        .map(|l| l.split("\x1b8").next().unwrap())
+        .filter(|l| l.contains("▸1 "))
+        .collect();
+    let usage = lines.iter().filter(|l| l.contains(" mem ")).count();
+    let times = lines.iter().filter(|l| l.contains(" · 0:0")).count();
+    assert!(usage > 0 && times > 0, "{lines:?}");
+    assert_eq!(usage + times, lines.len(), "{lines:?}");
+    assert_eq!(t.exit_code(), Some(0));
+    assert!(t.cooked());
+    // One change of size, one more time taken.
+    assert_eq!(t.seen.matches(";29r").count(), 1);
+    assert_eq!(t.seen.matches(RESERVE).count(), 1);
+}
+
+/// No status line, and no keys, where there is no room, on a terminal that can't, and when it
+/// is not wanted.
+#[test]
+fn no_status_line_without_room() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("good", "r2", "sleep 0.5; echo > f")]);
+    let build = &["build"][..];
+    for (args, size, term, bar) in [
+        (build, (4, 20), "xterm", true),
+        (build, (3, 80), "xterm", false),
+        (build, (24, 19), "xterm", false),
+        (build, (24, 80), "dumb", false),
+        (&["--no-status", "build"], (24, 80), "xterm", false),
+    ] {
+        let mut t = Terminal::of(dir, args, size, term);
+        t.until("--- graph done:");
+        assert_eq!(t.exit_code(), Some(0));
+        while let Ok(b) = t.output.recv_timeout(Duration::from_millis(200)) {
+            t.seen.push_str(&String::from_utf8_lossy(&b));
+        }
+        let reserved = format!("\x1b[1;{}r", size.0 - 1);
+        let what = format!("{args:?} {size:?} {term}: {:?}", t.seen);
+        assert_eq!(t.seen.contains(&reserved), bar, "{what}");
+        assert_eq!(t.seen.contains(RELEASE), bar, "{what}");
+    }
 }
