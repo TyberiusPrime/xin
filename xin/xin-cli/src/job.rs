@@ -599,14 +599,23 @@ pub(crate) fn abs_path(p: &Path) -> String {
     }
 }
 
-fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Ih, BuildJob)> {
-    let ih = parse_id::<Ih>(s(j, "ih")).ok_or_else(|| -> xin_store::Report<crate::error::CliError> {
-        let state = s(j, "state");
-        match state {
-            "resolved" | "fetched" | "ingested" | "written" | "referenced" => err!("{job} is a leaf ({state}): no script; `xin job log {}` says where it came from", xin_graph::shell_word(job)),
-            _ => err!("{job}: no recipe in its snapshot entry (state {state})"),
-        }
-    })?;
+/// The recipe of `job` with entry `j` in the snapshot with graph `graph`.
+fn the_recipe(
+    store: &Store,
+    graph: Option<&xin_graph::Graph>,
+    j: &Entry,
+    job: &str,
+) -> Res<(Ih, BuildJob)> {
+    let state = s(j, "state");
+    // A fetch has a recipe too, but not a job's.
+    if is_leaf(store, graph, j, job) {
+        return Err(err!(
+            "{job} is a leaf ({state}): no script; `xin job log {}` says where it came from",
+            xin_graph::shell_word(job)
+        ));
+    }
+    let ih = parse_id::<Ih>(s(j, "ih"))
+        .with_context(|| format!("{job}: no recipe in its snapshot entry (state {state})"))?;
     if store.recipe(&ih).pass()?.is_none() {
         return Err(err!(
             "{job}: its recipe ih_{} is not in this store",
@@ -795,8 +804,12 @@ fn ran_text(r: &Entry) -> String {
     )
 }
 
-/// A node xin runs no script for: a fetch, a literal, an ingest, a reference, a Nix path.
-fn is_leaf(store: &Store, j: &Entry) -> bool {
+/// A node xin runs no script for: a fetch, a literal, an ingest, a reference, a Nix path. The
+/// snapshot's graph says so, also of one that failed; without it, the entry.
+fn is_leaf(store: &Store, graph: Option<&xin_graph::Graph>, j: &Entry, job: &str) -> bool {
+    if let Some(n) = graph.and_then(|g| g.nodes.get(job)) {
+        return !matches!(n, xin_graph::Node::Build(_));
+    }
     if matches!(
         s(j, "state"),
         "resolved" | "fetched" | "ingested" | "written" | "referenced"
@@ -956,7 +969,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
             None => return Err(e),
         },
     };
-    if how != ShowAs::Script && is_leaf(store, &j) {
+    if how != ShowAs::Script && is_leaf(store, graph_of(store, &snap).as_ref(), &j, job) {
         return show_leaf(store, job, &snap, &j, how);
     }
     show_entry(store, job, Some(&snap), &j, how)
@@ -994,7 +1007,7 @@ fn show_run(store: &Store, ih: &Ih, how: ShowAs) -> Res<()> {
             j.insert(to.to_owned(), v.clone());
         }
     }
-    if how != ShowAs::Script && is_leaf(store, &j) {
+    if how != ShowAs::Script && is_leaf(store, None, &j, &job) {
         return Err(err!(
             "{job} (ih_{}) is a fetch in no snapshot: `xin job log ih_{}` shows its runs",
             crate::format::short(ih),
@@ -1007,7 +1020,8 @@ fn show_run(store: &Store, ih: &Ih, how: ShowAs) -> Res<()> {
 /// `xin job show` of job `job` with entry `j`, as snapshot `snap` has it (`None`: no snapshot
 /// has it, D-153).
 fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: ShowAs) -> Res<()> {
-    let (ih, recipe) = the_recipe(store, j, job)?;
+    let graph = snap.and_then(|snap| graph_of(store, snap));
+    let (ih, recipe) = the_recipe(store, graph.as_ref(), j, job)?;
     let (script, args) = match xin_sandbox::split_script(&recipe.argv) {
         Some((s, a)) => (Some(String::from_utf8_lossy(s).into_owned()), a.to_vec()),
         None => (None, vec![]),
@@ -1025,7 +1039,6 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         Some(snap) => producers(store, snap)?,
         None => BTreeMap::new(),
     };
-    let graph = snap.and_then(|snap| graph_of(store, snap));
     let exports = exports_of(graph.as_ref(), job);
     let ephemeral = is_ephemeral(graph.as_ref(), job);
     let placed = Placed::of(store, graph.as_ref(), j);
@@ -1465,8 +1478,8 @@ pub fn enter(
         crate::snapshot::warn_unfinished(store, what, (sn, j));
     }
     let status = match found {
-        Some((_, j)) => {
-            let (ih, _) = the_recipe(store, &j, what)?;
+        Some((sn, j)) => {
+            let (ih, _) = the_recipe(store, graph_of(store, &sn).as_ref(), &j, what)?;
             let outs = outputs(&j);
             if s(&j, "state") == "failed" || outs.is_empty() {
                 let attempt = crate::failed::resolve_attempt(store, &ih.digest.to_hex()).map_err(|_| {
