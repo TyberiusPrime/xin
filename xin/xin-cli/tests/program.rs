@@ -184,6 +184,16 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-report", None),
     ("listing", None),
     (
+        "field-is-a-string",
+        Some(&[
+            "j: argv is a list of strings, not a string: argv=['true']",
+            "j: outputs is a list of strings, not a string: outputs=['bam']",
+            "j: env is a dict, not list",
+            "j: inputs is a dict, not list",
+            ".set(outputs=\"bam\")\nj: outputs is a list of strings, not a string: outputs=['bam']",
+        ]),
+    ),
+    (
         "redeclared-long",
         Some(&[
             "run is declared twice, differently",
