@@ -174,6 +174,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         Some(&["the program can't list data: a directory comes in as a node"]),
     ),
     ("library-code", None),
+    ("library-project", None),
     ("listing", None),
     (
         "list-too-big",
