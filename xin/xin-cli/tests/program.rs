@@ -180,6 +180,14 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-reads", None),
     ("listing", None),
     (
+        "read-invalid",
+        Some(&[
+            "stray: store='lap' is not declared",
+            "error: baseless: no base: give base=",
+            "read:\n    xinfile.py:15",
+        ]),
+    ),
+    (
         "use-python-module",
         Some(&[
             "xin.use: 'xin' is the name of a module already",
