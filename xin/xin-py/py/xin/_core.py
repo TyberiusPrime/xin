@@ -2628,6 +2628,26 @@ def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
             )
 
 
+def _path_inputs(path: Sequence[object], inputs: dict[str, Any], id: str) -> list[str]:
+    """`path=` as the graph has it: names of inputs. A node that isn't one yet becomes one, named
+    after its job, or `<name>_2`, … where another input has that name."""
+    names: list[str] = []
+    for i, p in enumerate(path):
+        if isinstance(p, str):
+            names.append(p)
+            continue
+        r = _ref(p, f"{id}: path[{i}]")
+        name = next((k for k, v in inputs.items() if v == r), None)
+        if name is None:
+            base = name = _name(r.split("/")[-1].split(":")[0])
+            n = 2
+            while name in inputs:
+                name, n = f"{base}_{n}", n + 1
+            inputs[name] = r
+        names.append(name)
+    return names
+
+
 def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None, kind: str = "build") -> Node:
     for k, v in fields.items():
         try:
@@ -2673,19 +2693,8 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]
         group = f"{parent}/t-{h}"
     if "path" in conv:
-        names: list[str] = []
-        for i, p in enumerate(conv["path"]):
-            if isinstance(p, str):
-                names.append(p)
-                continue
-            r = _ref(p, f"{id}: path[{i}]")
-            hit = [k for k, v in inputs.items() if v == r]
-            if not hit:
-                hit = [_name(r.split("/")[-1].split(":")[0])]
-                inputs[hit[0]] = r
-            names.append(hit[0])
-        conv["path"] = names
-        derived -= set(names)  # `path=` needs them whatever the script
+        conv["path"] = _path_inputs(conv["path"], inputs, id)
+        derived -= set(conv["path"])  # `path=` needs them whatever the script
     if inputs:
         conv["inputs"] = inputs
         if conv.get("list_env", True) is not False:
