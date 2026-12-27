@@ -2012,6 +2012,72 @@ py.script("tools/pyqc", t"print(open({data / 'a.txt'}).read())", name="pyqc", ex
     );
 }
 
+/// The inputs of the job `id` in `xin.json`, and which of them are on its `PATH`.
+fn tools_of(dir: &Path, id: &str) -> String {
+    use xin_store::Value;
+    let text = |v: &Value| match v {
+        Value::Str(s) => s.clone(),
+        v => panic!("{v:?}"),
+    };
+    let mut v = Value::decode_lenient(&fs::read(dir.join("xin.json")).unwrap()).unwrap();
+    for k in ["nodes", id, "drv"] {
+        let Value::Object(mut o) = v else {
+            panic!("{v:?}")
+        };
+        v = o.remove(k).unwrap();
+    }
+    let Value::Object(drv) = v else {
+        panic!("{v:?}")
+    };
+    let (Value::Object(inputs), Value::Array(path)) = (&drv["inputs"], &drv["path"]) else {
+        panic!("{drv:?}")
+    };
+    let inputs: Vec<String> = inputs
+        .iter()
+        .map(|(k, v)| format!("{k}={}", text(v)))
+        .collect();
+    let path: Vec<String> = path.iter().map(text).collect();
+    format!("{} PATH={}", inputs.join(" "), path.join(":"))
+}
+
+/// `path=` gives each tool an input of its own, also where one has its name already: the
+/// script's `{samtools}` stays what it says, and two versions of a tool can be on `PATH`.
+#[test]
+fn a_tool_never_takes_an_inputs_name() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let oh = format!("oh_{}", "0".repeat(64));
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r##"import xin
+
+sh = xin.with_base("{oh}")
+samtools = sh.build("old/samtools", script=t"true")
+new = sh.build("new/samtools", script=t"true")
+sh.build("script", script=t"cat {{samtools}}/x", path=[new], export=True)
+sh.build("inputs", script=t"true", inputs={{"samtools": samtools}}, path=new, export=True)
+sh.build("both", script=t"true", path=[samtools, new], export=True)
+sh.build("same", script=t"cat {{new}}/x", path=[new], export=True)
+"##
+        ),
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let two = "samtools=old/samtools samtools_2=new/samtools";
+    assert_eq!(tools_of(dir, "script"), format!("{two} PATH=samtools_2"));
+    assert_eq!(tools_of(dir, "inputs"), format!("{two} PATH=samtools_2"));
+    assert_eq!(
+        tools_of(dir, "both"),
+        format!("{two} PATH=samtools:samtools_2")
+    );
+    assert_eq!(tools_of(dir, "same"), "new=new/samtools PATH=new");
+}
+
 /// The helper a node in a Python script needs goes below what has to come first in one: its
 /// docstring and `from __future__` imports.
 #[test]
