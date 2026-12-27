@@ -1697,4 +1697,330 @@ mod tests {
             assert!(!is_stub_name(bad), "{bad:?}");
         }
     }
+
+    /// What an output's directory has instead of the file that was read: at most ten names.
+    #[test]
+    fn what_is_there_instead() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        let why = |path: &str| why_not(d, path, &missing);
+        assert_eq!(
+            why("a"),
+            "not there: the output is empty (did the job write \"a\"?)"
+        );
+        assert_eq!(
+            sole_file(d).unwrap_err(),
+            "the output is an empty directory, so there is no file to read"
+        );
+        fs::write(d.join("f0"), "x").unwrap();
+        assert_eq!(sole_file(d).unwrap(), d.join("f0"));
+        fs::create_dir_all(d.join("sub/deep")).unwrap();
+        for i in 1..9 {
+            fs::write(d.join(format!("f{i}")), "x").unwrap();
+        }
+        let ten = "f0, f1, f2, f3, f4, f5, f6, f7, f8, sub/";
+        let not_one = "the output is a directory, not a single file; name the file to read: it has";
+        assert_eq!(why("a"), format!("not there: the output has {ten}"));
+        assert_eq!(sole_file(d).unwrap_err(), format!("{not_one} {ten}"));
+        fs::write(d.join("z"), "x").unwrap();
+        assert_eq!(
+            why("no/such/file"),
+            format!("not there: the output has {ten}, … (1 more)")
+        );
+        assert_eq!(
+            sole_file(d).unwrap_err(),
+            format!("{not_one} {ten}, … (1 more)")
+        );
+        assert_eq!(why("sub/x/y"), "not there: \"sub\" has deep/");
+        assert_eq!(
+            why("sub/deep/x"),
+            "not there: \"sub/deep\" is empty (did the job write \"sub/deep/x\"?)"
+        );
+        assert_eq!(why(""), missing.to_string());
+        let other = io::Error::other("else");
+        assert_eq!(why_not(d, "a", &other), "else");
+        let file =
+            "not there: the output is a single file, not a directory (read it without a path)";
+        assert_eq!(why_not(&d.join("z"), "a", &missing), file);
+        // One directory is no file.
+        assert_eq!(
+            sole_file(&d.join("sub")).unwrap_err(),
+            format!("{not_one} deep/")
+        );
+    }
+
+    /// Code is the `.py` files of a file or package, without hidden ones and `__pycache__`.
+    #[test]
+    fn code_of_a_package() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        for f in [
+            "p/__init__.py",
+            "p/sub/a.py",
+            "p/data.txt",
+            "p/.hidden.py",
+            "p/.git/b.py",
+            "p/__pycache__/c.py",
+        ] {
+            fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            fs::write(d.join(f), f).unwrap();
+        }
+        let code = |p: &str| {
+            let (v, files) = code_at(&d.join(p)).unwrap();
+            let files: Vec<String> = files
+                .iter()
+                .map(|(f, fp)| {
+                    assert_eq!(*fp, fingerprint(f));
+                    f.strip_prefix(d).unwrap().to_string_lossy().into_owned()
+                })
+                .collect();
+            (String::from_utf8(v.encode()).unwrap(), files.join(" "))
+        };
+        assert_eq!(
+            code("p"),
+            (
+                r#"{"package":{"__init__.py":"p/__init__.py","sub/a.py":"p/sub/a.py"}}"#.into(),
+                "p/__init__.py p/sub/a.py".into()
+            )
+        );
+        assert_eq!(
+            code("p/data.txt"),
+            (r#"{"file":"p/data.txt"}"#.into(), "p/data.txt".into())
+        );
+        assert_eq!(code("nope"), (r#"{"missing":true}"#.into(), "".into()));
+        // Below a file there is nothing, for another reason than a missing file's.
+        assert!(code_at(&d.join("p/data.txt/x")).is_err());
+    }
+
+    #[derive(Default)]
+    struct Said(Vec<String>);
+
+    impl Host for Said {
+        fn ifd_asked(&mut self, jobs: &[&str]) {
+            self.0.push(format!("asked {}", jobs.join(" ")));
+        }
+        fn editor(&mut self, _: &[&str], _: &Path) -> Result<(), String> {
+            unreachable!()
+        }
+        fn note(&mut self, _: &str) {
+            unreachable!()
+        }
+        fn output(&mut self, line: &str, stderr: bool) {
+            self.0.push(format!("{line} {stderr}"));
+        }
+        fn message(&mut self, level: Level, text: &str) {
+            self.0.push(format!("{level:?} {text}"));
+        }
+    }
+
+    /// The parent of a program in `root`, given `messages` (JSON) and news of jobs; what it
+    /// answered, the graphs it asked to build, and what the host was told.
+    struct Asker<'a> {
+        parent: Parent<'a>,
+        versions: mpsc::Sender<String>,
+        asked: mpsc::Receiver<String>,
+        halt: AtomicBool,
+        to: Vec<u8>,
+    }
+
+    impl<'a> Asker<'a> {
+        fn new(root: &'a Path, host: &'a mut Said) -> Self {
+            let (versions, asked) = mpsc::channel();
+            let parent = Parent {
+                root,
+                host,
+                served: MadeFrom::new(),
+                read: MadeFrom::new(),
+                reported: false,
+                reads: Reads::default(),
+            };
+            let (halt, to) = (AtomicBool::new(false), Vec::new());
+            Asker {
+                parent,
+                versions,
+                asked,
+                halt,
+                to,
+            }
+        }
+
+        /// The program sends `msg`: the answers.
+        fn send(&mut self, msg: &str) -> String {
+            let msg = Value::decode_lenient(msg.as_bytes()).unwrap();
+            self.parent
+                .message(&mut self.to, msg, &self.versions)
+                .unwrap();
+            self.answers()
+        }
+
+        fn settled(&mut self, job: &str, r: Settled) -> String {
+            self.parent.settled(job.into(), r, &self.halt);
+            self.answers()
+        }
+
+        fn answers(&mut self) -> String {
+            self.parent.reply(&mut self.to).unwrap();
+            let to = std::mem::take(&mut self.to);
+            let mut from = to.as_slice();
+            let mut out = Vec::new();
+            while let Some(b) = recv_bytes(&mut from).unwrap() {
+                out.push(String::from_utf8(b).unwrap());
+            }
+            out.join("\n")
+        }
+
+        /// The graph it asked to build since, on one line.
+        fn version(&mut self) -> Option<String> {
+            let v = self.asked.try_recv().ok()?;
+            assert!(self.asked.try_recv().is_err(), "one at a time");
+            let v = Value::decode_lenient(v.as_bytes()).unwrap();
+            Some(String::from_utf8(v.encode()).unwrap())
+        }
+    }
+
+    fn outputs(paths: &[(&str, &Path)], all: bool) -> Settled {
+        let paths = paths
+            .iter()
+            .map(|(o, p)| ((*o).to_owned(), Ok((*p).to_owned())))
+            .collect();
+        Ok(Outputs { paths, all })
+    }
+
+    /// Reads (D-139): of a source at once, of a job when it is done, each output asked for once.
+    #[test]
+    fn reads_ask_for_what_they_need() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        fs::write(d.join("a.txt"), "A").unwrap();
+        fs::write(d.join("o"), "O").unwrap();
+        let mut said = Said::default();
+        let mut p = Asker::new(d, &mut said);
+        let graph = r#""graph":{"xin":1,"exports":{"no":{}},"nodes":{"s":{"kind":"ingest","drv":{"path":"a.txt"}},"r":{"kind":"reference","drv":{"path":"a.txt"}},"j":{"kind":"build","drv":{"path":["a.txt"]}},"f":{"kind":"fetch","drv":{"path":"a.txt"}}}}"#;
+        let read = |id: u32, job: &str, out: &str| {
+            format!(
+                r#"{{"t":"read",{graph},"reqs":[{{"id":{id},"job":"{job}","output":"{out}","path":""}}]}}"#
+            )
+        };
+        let wait = r#"{"t":"wait"}"#;
+        assert_eq!(p.send(&read(1, "s", "out")), "", "no answer before a wait");
+        assert_eq!(p.send(&read(2, "r", "out")), "");
+        assert_eq!(
+            p.send(wait),
+            r#"{"answers":[{"id":1,"ok":"A"},{"id":2,"ok":"A"}]}"#
+        );
+        assert_eq!(p.version(), None, "a source needs no build");
+        assert!(!p.parent.reads.asked);
+
+        assert_eq!(p.send(&read(3, "j", "out")), "");
+        let v = p.version().unwrap();
+        assert!(
+            v.starts_with(r#"{"exports":{"xin-ifd":{"j":["out"]}},"nodes":{"f":{"#)
+                && v.ends_with(r#","xin":1}"#),
+            "{v}"
+        );
+        assert_eq!(p.send(&read(4, "j", "out")), "");
+        assert_eq!(p.version(), None, "asked for already");
+        p.send(&read(5, "j", "log"));
+        assert!(p.version().unwrap().contains(r#"{"j":["log","out"]}"#));
+        p.send(&read(6, "f", "out"));
+        let v = p.version().unwrap();
+        assert!(v.contains(r#"{"f":["out"],"j":["log","out"]}"#), "{v}");
+        assert_eq!(p.send(wait), "");
+        assert_eq!(
+            p.settled("j", outputs(&[("out", &d.join("o"))], false)),
+            r#"{"answers":[{"id":3,"ok":"O"},{"id":4,"ok":"O"}]}"#
+        );
+        // Not all its outputs yet: the read of another one waits on.
+        assert_eq!(p.send(wait), "");
+        assert_eq!(
+            p.settled("j", outputs(&[("out", &d.join("o"))], true)),
+            r#"{"answers":[{"err":"j has no output \"log\"","id":5}]}"#
+        );
+        // Done: answered at once.
+        p.send(&read(7, "j", "out"));
+        assert_eq!(p.version(), None);
+        assert_eq!(p.send(wait), r#"{"answers":[{"id":7,"ok":"O"}]}"#);
+        // A failure stops the build; what still waits, and what is asked later, says so.
+        assert_eq!(p.send(wait), "");
+        assert_eq!(
+            p.settled("x", Err("failed".into())),
+            r#"{"answers":[{"err":"building f for xin.read stopped: x failed","id":6}]}"#
+        );
+        assert!(p.halt.load(Ordering::SeqCst));
+        p.send(&read(8, "f", "out"));
+        assert_eq!(p.version(), None);
+        assert_eq!(
+            p.send(wait),
+            r#"{"answers":[{"err":"building f for xin.read stopped: x failed","id":8}]}"#
+        );
+        // The first failure counts.
+        p.settled("f", Err("failed too".into()));
+        assert_eq!(p.parent.reads.stopped.as_deref(), Some("x failed"));
+        assert_eq!(said.0, ["asked j", "asked f"]);
+    }
+
+    /// The job that failed is named to its own readers as such.
+    #[test]
+    fn a_failed_job_is_named_to_its_readers() {
+        let d = tempfile::tempdir().unwrap();
+        let mut said = Said::default();
+        let mut p = Asker::new(d.path(), &mut said);
+        let req = |id, job| {
+            format!(
+                r#"{{"id":{id},"job":"{job}","output":"out","path":"","ls":false,"real":false}}"#
+            )
+        };
+        p.send(&format!(
+            r#"{{"t":"read","graph":{{"nodes":{{}}}},"reqs":[{},{}]}}"#,
+            req(1, "a"),
+            req(2, "b")
+        ));
+        assert_eq!(p.send(r#"{"t":"wait"}"#), "");
+        assert_eq!(
+            p.settled("b", Err("broke".into())),
+            r#"{"answers":[{"err":"building b for xin.read failed: b broke","id":2},{"err":"building a for xin.read stopped: b broke","id":1}]}"#
+        );
+        assert_eq!(said.0, ["asked a b"]);
+    }
+
+    /// The program gets the project's files only, by plain paths (D-75).
+    #[test]
+    fn the_program_sees_only_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.py"), "A").unwrap();
+        fs::write(tmp.path().join("b.py"), "B").unwrap();
+        fs::write(tmp.path().join("p.py"), "B").unwrap();
+        let mut said = Said::default();
+        let mut p = Asker::new(&root, &mut said);
+        let r = root.display();
+        assert_eq!(
+            p.send(&format!(
+                r#"{{"t":"exists","paths":["{r}/a.py","{r}/no.py","a.py","{r}/../b.py","{r}.py","/etc/passwd"]}}"#
+            )),
+            r#"{"exists":[true,false,false,false,false,false]}"#
+        );
+        let mut code = |path: String| p.send(&format!(r#"{{"t":"code","path":"{path}"}}"#));
+        assert_eq!(code(format!("{r}/a.py")), r#"{"file":"A"}"#);
+        for bad in [format!("{r}/../b.py"), format!("{r}.py"), "a.py".into()] {
+            assert_eq!(
+                code(bad.clone()),
+                format!(
+                    r#"{{"err":"{bad} is outside the project: code comes from the project or from nodes"}}"#
+                )
+            );
+        }
+        let served: Vec<&PathBuf> = p.parent.served.keys().collect();
+        assert_eq!(served, [&root.join("a.py")]);
+
+        p.send(r#"{"t":"print","stream":"stdout","text":"x"}"#);
+        p.send(r#"{"t":"print","stream":"stderr","text":"y"}"#);
+        p.send(r#"{"t":"message","level":"warning","text":"w"}"#);
+        assert!(!p.parent.reported);
+        p.send(r#"{"t":"message","level":"error","text":"e"}"#);
+        assert!(p.parent.reported);
+        assert_eq!(said.0, ["x false", "y true", "Warning w", "Error e"]);
+    }
 }
