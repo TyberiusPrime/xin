@@ -211,9 +211,18 @@ fn set_version(
     Ok(())
 }
 
-/// Does the version specifier `spec` (PEP 440, e.g. `>=3.10,<3.13`) admit `version`? `None`
-/// if it isn't understood.
-fn admits(spec: &str, version: &[u64]) -> Option<bool> {
+/// Does the version specifier `spec` (PEP 440, e.g. `>=3.10,<3.13`) admit a patch version of
+/// `minor` (`[3, 14]`: 3.14.0, 3.14.1, …)? `None` if it isn't understood.
+fn admits(spec: &str, minor: &[u64]) -> Option<bool> {
+    for patch in 0..100 {
+        if admits_exactly(spec, &[minor, &[patch]].concat())? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn admits_exactly(spec: &str, version: &[u64]) -> Option<bool> {
     let cmp = |v: &[u64]| {
         let n = v.len().max(version.len());
         let at = |x: &[u64], i: usize| x.get(i).copied().unwrap_or(0);
@@ -226,6 +235,7 @@ fn admits(spec: &str, version: &[u64]) -> Option<bool> {
         version.iter().take(v.len()).eq(v.iter())
             || v.len() > version.len() && v[version.len()..].iter().all(|&x| x == 0)
     };
+    let mut all = true;
     for clause in spec.split(',').map(str::trim).filter(|c| !c.is_empty()) {
         let op_len = clause
             .find(|c: char| c.is_ascii_digit() || c.is_whitespace())
@@ -255,11 +265,9 @@ fn admits(spec: &str, version: &[u64]) -> Option<bool> {
             }
             _ => return None,
         };
-        if !ok {
-            return Some(false);
-        }
+        all &= ok;
     }
-    Some(true)
+    Some(all)
 }
 
 #[cfg(test)]
