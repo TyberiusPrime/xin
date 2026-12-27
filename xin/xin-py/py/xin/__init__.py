@@ -729,6 +729,28 @@ def _read[T](target: Node | Output, path: str, mode: str, fn: str, post: Callabl
     return _core.start_read(target, path, mode, user_stack(), what, post)
 
 
+type _Request = tuple[str, str, str, str, asyncio.Future[Any]]
+
+
+def _graph_for(reqs: list[_Request]) -> tuple[dict[str, Any], list[_Request], bool]:
+    """The graph the reads `reqs` need, those of them it has, and whether it refuses any: a job
+    that can't be built (without a base, say) is its read's error. Raised in the event loop's
+    callback, it would only be logged, and the read never answered."""
+    try:
+        return STATE.graph(sorted({r[0] for r in reqs})), reqs, False
+    except XinError:
+        pass
+    good: list[_Request] = []
+    for r in reqs:
+        try:
+            STATE.graph([r[0]])
+            good.append(r)
+        except XinError as e:
+            if not r[4].done():
+                r[4].set_exception(e)
+    return STATE.graph(sorted({r[0] for r in good})), good, True
+
+
 def _check(loop: asyncio.AbstractEventLoop) -> None:
     # Only once nothing else can run (`_ready` is private): every task waits. Send the reads
     # asked since the last time, then ask for answers: xin replies with those it has, or when
@@ -739,13 +761,18 @@ def _check(loop: asyncio.AbstractEventLoop) -> None:
     STATE.flush_scheduled = False
     if STATE.pending:
         reqs, STATE.pending = STATE.pending, []
-        jobs = sorted({j for j, _, _, _, _ in reqs})
+        graph, reqs, refused = _graph_for(reqs)
         sent: list[dict[str, Any]] = []
         for j, o, p, m, fut in reqs:
             STATE.read_ids += 1
             STATE.waiting[STATE.read_ids] = fut
             sent.append({"id": STATE.read_ids, "job": j, "output": o, "path": p, "ls": m == "ls", "real": m == "real"})
-        _xin.send(json.dumps({"t": "read", "graph": STATE.graph(jobs), "reqs": sent}))
+        if sent:
+            _xin.send(json.dumps({"t": "read", "graph": graph, "reqs": sent}))
+        if refused:  # their tasks run first
+            STATE.flush_scheduled = True
+            loop.call_soon(_check, loop)
+            return
     # The program is done (`main` returned, `_stopping` is private too): what is still asked
     # is for reads never awaited, reported as such.
     if not STATE.waiting or loop._stopping:  # type: ignore[attr-defined]  # pyright: ignore
