@@ -209,7 +209,8 @@ class UseFinder(importlib.abc.MetaPathFinder):
             return None
         last = name.rsplit(".", 1)[1]
         for d in path:
-            if os.path.join(d, last) in _code.DIRS:
+            # A folder without `__init__.py` is not a package: a module of its name comes first.
+            if os.path.join(d, last, "__init__.py") in _code.SOURCES:
                 return _spec(name, os.path.join(d, last))
             if os.path.join(d, last + ".py") in _code.SOURCES:
                 return _spec(name, os.path.join(d, last + ".py"))
