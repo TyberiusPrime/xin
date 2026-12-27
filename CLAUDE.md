@@ -91,6 +91,8 @@ The one exception: `docs/content/explanation/_index.md` points to `docs/design.m
   which it replaces). `// mutants::skip` on the line of a mutant that changes nothing that matters.
   Always through the script: it confines the mutants, which are broken versions of code that
   deletes files.
+  For the `xin` package's Python: `tools/mutants_py.sh` (all of it: about 2 hours; or `_nix.py`,
+  `--limit 50`, `--again` for what the last run missed), results in `xin/target/mutants-py/missed.txt`.
 - **Sandbox tests** (`xin-sandbox/tests/build.rs`, `xin-graph/tests/graph.rs`) need bubblewrap, a systemd user
   session with cgroup delegation and `XIN_BOOTSTRAP` (a static busybox; set by the dev
   shell). Each test re-executes itself in a delegated scope via `scoped()`. Set
