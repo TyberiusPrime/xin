@@ -182,6 +182,16 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-stubs", None),
     ("listing", None),
     (
+        "deep-recursion",
+        Some(&[
+            "xinfile.py:12\n",
+            "  … 9",
+            " calls more\n",
+            "locals:\n      n = ",
+            "RecursionError: maximum recursion depth exceeded",
+        ]),
+    ),
+    (
         "lone-surrogate",
         Some(&["printed a\\udcffb", "ValueError: raised a\\udcffb"]),
     ),
