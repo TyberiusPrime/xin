@@ -182,6 +182,17 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-stubs", None),
     ("listing", None),
     (
+        "task-left-running",
+        Some(&[
+            "main() returned while a task it started, sample(), was still running",
+            "started:\n    xinfile.py:15   asyncio.create_task(sample(\"a\"))",
+        ]),
+    ),
+    (
+        "task-failed-unseen",
+        Some(&["error: Traceback", "in sample()", "ValueError: no lost"]),
+    ),
+    (
         "code-id-taken",
         Some(&[
             "code/helper is declared twice, differently",
