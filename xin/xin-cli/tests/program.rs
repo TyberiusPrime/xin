@@ -182,6 +182,15 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-stubs", None),
     ("listing", None),
     (
+        "code-id-taken",
+        Some(&[
+            "code/helper is declared twice, differently",
+            "kind: literal vs ingest",
+            "declared:\n    xinfile.py:4",
+            "again:\n    xinfile.py:6",
+        ]),
+    ),
+    (
         "read-invalid",
         Some(&[
             "stray: store='lap' is not declared",
