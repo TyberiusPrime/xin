@@ -2,8 +2,10 @@
 `Builder.script`, `symlink_join`, `pick_file` (D-164). Each is a shell job whose script writes the files; a node's
 path is written relative to the file it is in (D-9.2), a Nix path as it is (D-9.3)."""
 
+import ast
 import re
 import shlex
+import warnings
 from collections.abc import Mapping, Sequence
 from string.templatelib import Interpolation, Template
 from typing import Any
@@ -273,11 +275,7 @@ def script_for(
         prelude, wrap = _HERE[self.lang]
         body = _text(text, f"{id}: {name}")
         if isinstance(body, list) and any(isinstance(p, Interpolation) for p in body):
-            if body and isinstance(body[0], str) and body[0].startswith("#!"):
-                first, _, rest = body[0].partition("\n")  # a shebang line stays first
-                body = [first + "\n" + prelude + rest, *body[1:]]
-            else:
-                body = [prelude, *body]
+            body = _insert(body, _first_lines(body, self.lang, wrap), prelude)
         tools = [] if path is None else [path] if isinstance(path, (Node, Output)) else list(path)
         sh_prelude, sh_wrap = _HERE["sh"]
         launcher: list[Piece] = ["#!/bin/sh\n" + sh_prelude]
@@ -298,6 +296,42 @@ def script_for(
     except XinError as e:
         raise XinError(f"{e}\n{where(stack, 'declared')}") from None
     return _job(id, sh, base if base is not None else self.base, export)
+
+
+def _first_lines(body: list[Piece], lang: str, wrap: Wrap) -> int:
+    """How many of the script's lines have to stay first: a shebang, and in Python the docstring
+    and the `from __future__` imports."""
+    text = "".join(p if isinstance(p, str) else wrap[0] + wrap[1] for p in body)
+    first = int(text.startswith("#!"))
+    if lang != "python":
+        return first
+    try:
+        with warnings.catch_warnings():  # the script's own, not the program's
+            warnings.simplefilter("ignore")
+            stmts = ast.parse(text).body
+    except (SyntaxError, ValueError):  # IPython's, say, or for another Python
+        return first
+    for i, s in enumerate(stmts):
+        doc = i == 0 and isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str)
+        if not doc and not (isinstance(s, ast.ImportFrom) and s.module == "__future__"):
+            break
+        first = s.end_lineno or first
+    return first
+
+
+def _insert(body: list[Piece], line: int, text: str) -> list[Piece]:
+    """`body` with `text` (lines) after its first `line` lines."""
+    if line == 0:
+        return [text, *body]
+    for i, p in enumerate(body):
+        if not isinstance(p, str):
+            continue
+        lines = p.split("\n")
+        if line < len(lines):
+            at = len("\n".join(lines[:line])) + 1
+            return [*body[:i], p[:at] + text + p[at:], *body[i + 1 :]]
+        line -= len(lines) - 1
+    return [*body, "\n" + text]
 
 
 def symlink_join(
