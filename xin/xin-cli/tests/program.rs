@@ -185,6 +185,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         "loop-closure",
         Some(&["xinfile.py:5: the function uses the loop variable 'name'"]),
     ),
+    ("loop-closure-of-its-own", None),
     (
         "nix-expr-node",
         Some(&[
