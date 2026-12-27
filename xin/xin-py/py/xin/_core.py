@@ -2201,7 +2201,7 @@ def render(
     parts: list[str] = []
     subst: list[str] = []
     shape: list[str] = []
-    env_of: dict[str, str] = {}  # variable → the expression it is of
+    env_of: dict[str, tuple[str, str | None]] = {}  # variable → the expression it is of
     refs: set[int] = set()  # those of `subst` that are inputs
     for item in t:
         if isinstance(item, str):
@@ -2210,6 +2210,7 @@ def render(
             continue
         assert isinstance(item, Interpolation)
         v, spec = item.value, item.format_spec
+        conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
         no_here(v, f"{{{item.expression}}}")
         sub = None
         if isinstance(v, Secret) and spec == "" and not item.conversion:
@@ -2286,18 +2287,17 @@ def render(
             shape.append(f"<in:{name}:{spec}>" if sub is None else f"<in:{name}:/{sub}>")
         elif spec == "env":
             name = "p_" + _name(item.expression)
-            val = v if isinstance(v, str) else repr(v) if item.conversion == "r" else str(v)
+            val = str(conv(v))
             base, i = name, 2
             while name in env and env[name] != val:
-                if env_of.get(name) == item.expression:
+                if env_of.get(name) == (item.expression, item.conversion):
                     raise XinError(f"{{{item.expression}:env}} has two values in one script")
                 name, i = f"{base}_{i}", i + 1  # another expression of that name
             env[name] = val
-            env_of[name] = item.expression
+            env_of[name] = (item.expression, item.conversion)
             text = lg.env.format(n=name)
             shape.append(f"<env:{name}>")
         else:
-            conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
             text = format(conv(v), spec)
             shape.append("<text>")
         parts.append(f"\x00{len(subst)}\x00")
