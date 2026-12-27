@@ -5569,3 +5569,14 @@ with them.
   as claimed, its run recorded elsewhere.
 - **A result only looked up isn't claimed** (D-50): dropping a remote's key still forgets it, until a
   rerun here has disagreed with it.
+
+**D-191. A dependency's unreleased fix is carried as a copy in `xin/vendor/`** (refines D-48;
+implemented: `[patch.crates-io]` in `xin/Cargo.toml`, `xin/vendor/README.md`). First one:
+`tiny_http` 0.12.0. Of connections that arrived together, some were queued without a thread, and
+got no answer until another client disconnected: `xin`, 60 s later, took the server for stalled.
+- **Why a copy:** the fix is one line (upstream's pull request 291, open), and a branch elsewhere
+  could disappear. Rejected: a client that closes each connection (slower for many small requests,
+  and no help against a long transfer or another client), and another server library.
+- **The copy is the published crate plus the fix,** each its own commit, and goes when a release has
+  the fix. It is no workspace member, so nothing lints, formats or mutates it; the test is ours, in
+  `xin-remote`.
