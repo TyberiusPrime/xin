@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use fs_err as fs;
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value as TomlValue};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value as TomlValue};
 use xin_store::Value;
 use xin_store::{Pass, passed};
 
@@ -366,8 +366,9 @@ pub fn pyproject(
     Ok((doc.to_string(), before))
 }
 
-/// `tool.pyright`, created if missing (without a `[tool]` header of its own).
-fn pyright_table(doc: &mut DocumentMut) -> Result<&mut Table, String> {
+/// `tool.pyright`, created if missing (without a `[tool]` header of its own); it may be
+/// an inline one.
+fn pyright_table(doc: &mut DocumentMut) -> Result<&mut dyn TableLike, String> {
     if doc.get("tool").is_none() {
         let mut t = Table::new();
         t.set_implicit(true);
@@ -375,7 +376,7 @@ fn pyright_table(doc: &mut DocumentMut) -> Result<&mut Table, String> {
     }
     let tool = doc
         .get_mut("tool")
-        .and_then(Item::as_table_mut)
+        .and_then(Item::as_table_like_mut)
         .ok_or("tool is not a table")?;
     if tool.get("pyright").is_none() {
         let mut t = Table::new();
@@ -383,7 +384,7 @@ fn pyright_table(doc: &mut DocumentMut) -> Result<&mut Table, String> {
         tool.insert("pyright", Item::Table(t));
     }
     tool.get_mut("pyright")
-        .and_then(Item::as_table_mut)
+        .and_then(Item::as_table_like_mut)
         .ok_or_else(|| "tool.pyright is not a table".into())
 }
 
