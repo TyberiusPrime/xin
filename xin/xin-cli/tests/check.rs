@@ -1369,3 +1369,45 @@ fn a_copy_is_not_the_latest_run() {
         assert!(!out.contains("\"copy\""), "{out}");
     }
 }
+
+/// A job whose result a build found in a store the graph doesn't place it in: the check says
+/// where it is, and what brings it here.
+#[test]
+fn a_check_says_that_a_result_is_in_another_store() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("p");
+    fs::create_dir(dir).unwrap();
+    let ok = |args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    ok(&["store", "init", "--shared", "../lab"]);
+    let graph = |meta: &str| {
+        let stores = r#""stores": [{"name": "lab", "path": "../lab"}], "#;
+        project_with(
+            dir,
+            &[("j", &[("r", "r1")], "cat $in_r > f", meta)],
+            &[],
+            stores,
+        );
+    };
+    graph(r#"{"store": "lab"}"#);
+    ok(&["build"]);
+    graph("");
+    let out = ok(&["build"]);
+    assert!(out.contains("(from store lab"), "{out}");
+    let out = ok(&["check"]);
+    assert!(
+        out.contains(
+            "unchecked j: its result is in store lab, where the graph doesn't place it (`xin store locations makeitso` puts it where it belongs)\n"
+        ),
+        "{out}"
+    );
+    ok(&["store", "locations", "makeitso"]);
+    let out = ok(&["check"]);
+    assert!(out.contains("same      j"), "{out}");
+}
