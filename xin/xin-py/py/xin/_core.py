@@ -2432,6 +2432,10 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
     for k, v in fields.items():
         if v is None:
             continue
+        if k in ("argv", "outputs") and isinstance(v, str):  # a sequence of str too: its letters
+            raise XinError(f"{who}{k} is a list of strings, not a string: {k}=[{v!r}]")
+        if k in ("inputs", "env") and not isinstance(v, Mapping):
+            raise XinError(f"{who}{k} is a dict, not {type(v).__name__}")
         if k == "script":
             if isinstance(v, str):
                 out[k] = Plain(v)  # as written: nothing substituted, indentation kept
