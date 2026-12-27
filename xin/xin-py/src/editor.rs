@@ -387,14 +387,16 @@ fn pyright_table(doc: &mut DocumentMut) -> Result<&mut Table, String> {
         .ok_or_else(|| "tool.pyright is not a table".into())
 }
 
-/// A root as written (`scripts/`, `./scripts`) as `xin.project.editor` normalizes it.
+/// A root as written (`scripts/`, `./scripts`) as `xin.project.editor` normalizes it; an absolute
+/// one (an environment's own files, [`with_libraries`]) stays absolute.
 fn root_of(r: Option<&str>) -> Option<String> {
     let r = r?;
     let parts: Vec<&str> = r
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
-    Some(parts.join("/"))
+    let top = if r.starts_with('/') { "/" } else { "" };
+    Some(format!("{top}{}", parts.join("/")))
 }
 
 fn depth(root: &str) -> usize {
