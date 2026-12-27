@@ -184,6 +184,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-report", None),
     ("library-graph", None),
     ("library-state", None),
+    ("library-use", None),
     ("listing", None),
     ("env-conversion", None),
     ("text-after-node", None),
