@@ -592,8 +592,9 @@ class Code:
         if isinstance(self.source, Output):
             return _ref(self.source)
         id = f"code/{self.name}"
-        if id not in STATE.nodes:
-            # D-181: `import` finds a file by its name.
+        old = STATE.nodes.get(id)
+        if old is None or old.kind != "ingest" or old.fields.get("path") != self.source:
+            # D-181: `import` finds a file by its name. Another job of this id is an error there.
             name = os.path.basename(self.source) if source_is_file(self.source) else None
             STATE.declare(id, "ingest", {"path": self.source, "name": name}, user_stack(), absolute=True)
         return id
