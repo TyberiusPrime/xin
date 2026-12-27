@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import textwrap
 from collections.abc import Sequence
 from types import ModuleType
 from typing import Any
@@ -365,19 +366,21 @@ def _showwarning(message: Warning | str, category: type[Warning], filename: str,
 
 
 def _report(e: BaseException) -> None:
-    from ._core import XinError
-
-    if isinstance(e, XinError) and "\n  " in str(e):  # already says where
-        _message("error", "\n".join([str(e), *_notes(e)]))
-        return
-    if isinstance(e, LintError):
-        _message("error", f"the program breaks a rule of the loader:\n{e}")
-        return
     try:
-        text = _traceback(e)
+        text = _error_text(e)
     except Exception:  # noqa: BLE001 (a failure here must not hide the program's error)
         text = _traceback_short(e)
     _message("error", text)
+
+
+def _error_text(e: BaseException) -> str:
+    from ._core import XinError
+
+    if isinstance(e, XinError) and "\n  " in str(e):  # already says where
+        return "\n".join([str(e), *_notes(e)])
+    if isinstance(e, LintError):
+        return f"the program breaks a rule of the loader:\n{e}"
+    return _traceback(e)
 
 
 def _kind(e: BaseException) -> str:
@@ -435,10 +438,17 @@ def _traceback(e: BaseException) -> str:
         if frames:
             out += ["Traceback (most recent call last):", *frames]
         out += [f"{_kind(x)}{x}", *_notes(x)]
+        if isinstance(x, BaseExceptionGroup):  # a task group's: what went wrong is in it
+            subs: tuple[BaseException, ...] = x.exceptions  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+            for k, sub in enumerate(subs[:_SUBS_MAX], 1):
+                out += ["", f"  {k} of {len(subs)}:", textwrap.indent(_error_text(sub), "    ")]
+            if len(subs) > _SUBS_MAX:
+                out += ["", f"  … and {len(subs) - _SUBS_MAX} more"]
     return "\n".join(out)
 
 
 _CONTEXT_BEFORE, _CONTEXT_AFTER = 2, 1
+_SUBS_MAX = 10
 
 
 def _frames(e: BaseException) -> list[str]:
