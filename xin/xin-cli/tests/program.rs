@@ -178,6 +178,8 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-lint", None),
     ("library-nix", None),
     ("library-reads", None),
+    ("library-files", None),
+    ("library-stubs", None),
     ("listing", None),
     (
         "read-invalid",
