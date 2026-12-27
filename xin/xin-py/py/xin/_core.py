@@ -2176,6 +2176,21 @@ def _one_file(v: object, expression: str) -> str | None:
     return path
 
 
+def _fill(script: str, subst: list[str], refs: set[int]) -> str:
+    """`script` with its interpolated texts. A shell variable (one of `refs`) that a letter, digit
+    or `_` follows gets braces: `{bam}_sorted` is `${in_bam}_sorted`, not another variable, which
+    would be empty. Only then, as the script is part of the job's identity."""
+    pieces = re.split(r"\x00(\d+)\x00", script)
+    out = pieces[-1]
+    for i in range(len(pieces) - 2, 0, -2):
+        n = int(pieces[i])
+        text = subst[n]
+        if n in refs and re.match(r"[A-Za-z0-9_]", out):
+            text = re.sub(r"\$(in_\w+)$", r"${\1}", text)
+        out = pieces[i - 1] + text + out
+    return out
+
+
 def render(
     t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str = "sh", strip: bool = True, lists: bool = True
 ) -> tuple[str, str]:
@@ -2187,6 +2202,7 @@ def render(
     subst: list[str] = []
     shape: list[str] = []
     env_of: dict[str, str] = {}  # variable → the expression it is of
+    refs: set[int] = set()  # those of `subst` that are inputs
     for item in t:
         if isinstance(item, str):
             parts.append(item)
@@ -2222,6 +2238,7 @@ def render(
                 shape.append(f"<in:{name}:/{esub or ''}>")
             open_, sep, close = _SEQ.get(lang, _SEQ["python"])
             parts.append(f"\x00{len(subst)}\x00")
+            refs.add(len(subst))
             subst.append(open_ + sep.join(texts) + close)
             continue
         if spec == "" and (one := _one_file(v, item.expression)) is not None:
@@ -2251,6 +2268,7 @@ def render(
             while name in inputs and inputs[name] != want:
                 name, i = f"{base}_{i}", i + 1
             inputs[name] = want
+            refs.add(len(subst))
             if not lists and lang == "sh" and not isinstance(want, str):
                 raise XinError(
                     f"{{{item.expression}}}: with list_env=False, a list of inputs has no $in_{name}: "
@@ -2285,8 +2303,7 @@ def render(
         parts.append(f"\x00{len(subst)}\x00")
         subst.append(text)
     script = dedent("".join(parts)) if strip else "".join(parts)
-    script = re.sub(r"\x00(\d+)\x00", lambda m: subst[int(m.group(1))], script)
-    return script, "\x00".join(shape)
+    return _fill(script, subst, refs if lang == "sh" else set()), "\x00".join(shape)
 
 
 _ARGS_FORM = 'args=[reads, "out.txt", t"--min={cutoff}"]'
