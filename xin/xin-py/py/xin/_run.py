@@ -628,7 +628,13 @@ def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
             _run_async(fn())
             _unawaited_reads()
         elif callable(fn):
-            fn()
+            made = fn()
+            if inspect.isgenerator(made) or inspect.isasyncgen(made):
+                code = made.gi_code if inspect.isgenerator(made) else made.ag_code
+                at = (_core.Frame(code.co_filename, code.co_firstlineno),)
+                raise _core.XinError(
+                    f"main() has a `yield`, so calling it runs nothing: declare the jobs without\n{_core.where(at, 'defined')}"
+                )
         graph = _core.STATE.resolve()
         for root, (job, _, stack) in _core.STATE.editors.items():
             if job not in graph["nodes"]:
