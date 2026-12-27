@@ -6,6 +6,7 @@ import builtins
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -567,7 +568,7 @@ def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
         sys.modules["xinfile"] = mod
         spec.loader.exec_module(mod)
         fn = getattr(mod, "main", None)
-        if fn is not None and fn.__code__.co_flags & 0x80:  # CO_COROUTINE: an async def
+        if inspect.iscoroutinefunction(fn):
             import asyncio
 
             loop = asyncio.new_event_loop()
