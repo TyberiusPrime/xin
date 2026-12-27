@@ -1123,12 +1123,20 @@ def _diff(a: NodeDef, b: NodeDef) -> str:
     for k in sorted(set(fa) | set(fb)):
         va, vb = fa.get(k, "(not given)"), fb.get(k, "(not given)")
         if va != vb:
-            lines.append(f"    {k}: {_short(va)}\n    {' ' * len(k)}  vs {_short(vb)}")
+            sa, sb = _short_pair(repr(va), repr(vb))
+            lines.append(f"    {k}: {sa}\n    {' ' * len(k)}  vs {sb}")
     return "\n".join(lines)
 
 
-def _short(v: object) -> str:
-    r = repr(v)
+def _short_pair(a: str, b: str) -> tuple[str, str]:
+    """Two different texts, each cut to 90 characters in which they differ."""
+    same = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    start = 0 if same < 60 else same - 40
+    return _short(a, start), _short(b, start)
+
+
+def _short(r: str, start: int = 0) -> str:
+    r = "..." + r[start:] if start else r
     return r if len(r) <= 90 else r[:87] + "..."
 
 
