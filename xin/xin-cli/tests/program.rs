@@ -2078,6 +2078,53 @@ sh.build("same", script=t"cat {{new}}/x", path=[new], export=True)
     assert_eq!(tools_of(dir, "same"), "new=new/samtools PATH=new");
 }
 
+/// `set(path=…)` takes what `build(path=…)` does: the tools replace the declared ones, whose
+/// inputs go; the script's stay, and a builder's interpreter stays first.
+#[test]
+fn set_changes_the_tools() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let oh = format!("oh_{}", "0".repeat(64));
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r##"import xin
+
+sh = xin.with_base("{oh}")
+a, b, python = (sh.build(x, script=t"true") for x in ["tools/a", "tools/b", "python"])
+py = sh.builder(python, "bin/python3")
+sh.build("added", script=t"true", export=True).set(path=[a, b.out("out")])
+sh.build("one", script=t"true", export=True).set(path=a)
+sh.build("replaced", script=t"true", path=[a], export=True).set(path=[b], override=True)
+sh.build("used", script=t"cat {{a}}/x", path=[a], export=True).set(path=[b], override=True)
+sh.build("script", script=t"cat {{a}}/x", path=[b], export=True).set(path=[a], script=t"cat {{b}}/x", override=True)
+py.build("py", script=t"print({{a}})", export=True)
+xin.tree["p?"].set(path=[b])
+sh.build("twice", script=t"true", export=True).set(path=[a]).set(path=[xin.node("tools/a")])
+sh.build("again", script=t"true", inputs={{"b": a}}, export=True).set(path=[b])
+"##
+        ),
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (id, want) in [
+        ("added", "a=tools/a b=tools/b:out PATH=a:b"),
+        ("one", "a=tools/a PATH=a"),
+        ("replaced", "b=tools/b PATH=b"),
+        ("used", "a=tools/a b=tools/b PATH=b"),
+        ("script", "a=tools/a b=tools/b PATH=a"),
+        ("py", "a=tools/a b=tools/b builder=python PATH=builder:b"),
+        ("twice", "a=tools/a PATH=a"),
+        ("again", "b=tools/a b_2=tools/b PATH=b_2"),
+    ] {
+        assert_eq!(tools_of(dir, id), want, "{id}");
+    }
+}
+
 /// The helper a node in a Python script needs goes below what has to come first in one: its
 /// docstring and `from __future__` imports.
 #[test]
