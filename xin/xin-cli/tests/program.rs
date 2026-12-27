@@ -175,6 +175,9 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ),
     ("library-code", None),
     ("library-project", None),
+    ("library-lint", None),
+    ("library-nix", None),
+    ("library-reads", None),
     ("listing", None),
     (
         "list-too-big",
