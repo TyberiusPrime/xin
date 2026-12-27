@@ -3255,6 +3255,31 @@ fn a_failed_dir_without_its_ih_is_left_alone() {
     assert!(lost.exists());
 }
 
+/// A failure that can't be kept is an error, not another try for ever: a directory that isn't
+/// writable, and one in the way that has the whole hash for its name.
+#[test]
+fn a_failed_dir_that_cannot_be_made_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ih = Ih::parse(&format!("ih_a7a8fc3012{}", "0".repeat(54))).unwrap();
+    let keep = |s: Store| {
+        let stage = s.stage().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(s.keep_failed(stage, &ih, "1-x", "out").is_err()));
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("it ends")
+    };
+    let s = new_store(tmp.path());
+    let failed = s.root().join("failed");
+    let taken = failed.join(ih.digest.to_hex());
+    fs::create_dir_all(taken.join("1-x")).unwrap();
+    assert!(keep(s));
+    fs::remove_dir_all(&taken).unwrap();
+    fs::set_permissions(&failed, Permissions::from_mode(0o555)).unwrap();
+    let refused = keep(Store::open(&tmp.path().join("store"), None).unwrap());
+    fs::set_permissions(&failed, Permissions::from_mode(0o755)).unwrap();
+    assert!(refused);
+}
+
 /// D-152: a line of a project's journal that was cut short (a full disk, a crash) doesn't
 /// take the next one with it: that object is glued, so it must stay.
 #[test]

@@ -1323,6 +1323,29 @@ fn a_clone_says_what_it_left_out() {
         out.contains("no sources recorded") && !out.contains("left out"),
         "{out}"
     );
+    // Data that is gone from the store.
+    let object = fs::canonicalize(tmp.path().join("none/r1")).unwrap();
+    let object = object
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n.len() == 64))
+        .unwrap();
+    let ok = Command::new("chmod")
+        .arg("-R")
+        .arg("u+w")
+        .arg(object)
+        .status();
+    assert!(ok.unwrap().success());
+    fs::remove_dir_all(object).unwrap_or_else(|_| fs::remove_file(object).unwrap());
+    let o = xin(&dir, &["snapshot", "clone", "HEAD", "../without"]);
+    let out = text(&o);
+    assert!(
+        o.status.success()
+            && out.contains(
+                "ingested data no longer in the store (a build there ingests it again, if it's there): r1\n"
+            ),
+        "{out}"
+    );
+    assert!(fs::symlink_metadata(tmp.path().join("without/r1")).is_err());
     let o = xin(&dir, &["snapshot", "clone", "HEAD", "../none"]);
     assert!(
         !o.status.success() && text(&o).contains("only makes a new directory"),

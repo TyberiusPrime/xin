@@ -964,3 +964,30 @@ impl Inotify {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Links that lead to links: each one's directory is watched.
+    #[test]
+    fn each_link_on_the_way_is_watched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        for d in ["a", "b", "c"] {
+            fs::create_dir(root.join(d)).unwrap();
+        }
+        fs::write(root.join("c/f"), "x").unwrap();
+        let link = |to: &str, at: &str| {
+            fs_err::os::unix::fs::symlink(root.join(to), root.join(at)).unwrap();
+        };
+        link("b/f", "a/f");
+        link("c/f", "b/f");
+        link("a", "d");
+        let mut dirs = BTreeSet::new();
+        let at = link_dirs(&root.join("d/f"), &mut dirs);
+        assert_eq!(at.as_os_str(), root.join("c/f").as_os_str());
+        let want = [root.clone(), root.join("a"), root.join("b")];
+        assert_eq!(dirs, BTreeSet::from(want));
+    }
+}

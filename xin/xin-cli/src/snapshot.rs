@@ -2436,5 +2436,44 @@ mod tests {
             ]
         );
         assert_eq!(table_lines(&["A", "B"], &[], 9, None, &[]), ["A  B"]);
+        // The group's columns are all empty: no label over nothing.
+        let row = ["a", ""].map(str::to_owned).to_vec();
+        assert_eq!(
+            table_lines(&["A", "B"], &[row], 1, Some((1, "J")), &[]),
+            ["A", "a"]
+        );
+    }
+
+    /// A clone's directory gets what it lacks, as files of its own that can be written, and
+    /// nothing goes through a link in it.
+    #[test]
+    fn a_directory_is_filled_not_what_it_links_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+        let elsewhere = tmp.path().join("elsewhere");
+        for d in ["from/sub", "from/linked", "to/sub", "elsewhere"] {
+            fs::create_dir_all(tmp.path().join(d)).unwrap();
+        }
+        for f in ["ro", "rw", "both", "sub/f", "linked/f"] {
+            fs::write(from.join(f), "store").unwrap();
+        }
+        fs::set_permissions(from.join("ro"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(from.join("rw"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(to.join("both"), "own").unwrap();
+        fs_err::os::unix::fs::symlink(&elsewhere, to.join("linked")).unwrap();
+        fill(&from, &to).unwrap();
+        for (f, text) in [
+            ("ro", "store"),
+            ("rw", "store"),
+            ("both", "own"),
+            ("sub/f", "store"),
+        ] {
+            let p = to.join(f);
+            assert_eq!(fs::read_to_string(&p).unwrap(), text, "{f}");
+            let mode = fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o200, 0o200, "{f}: {mode:o}");
+        }
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 }

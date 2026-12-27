@@ -231,6 +231,37 @@ fn only_spent_ephemeral_outputs_are_removed() {
     assert!(store.has_object(&loose));
     drop(store);
 
+    // Only a result link keeps it, no snapshot: it comes from a build that failed after it.
+    write(
+        "1998",
+        r#", "exports": {"mids": {"mid": ["out"]}, "default": {"top": ["out"]}}"#,
+    );
+    assert!(xin(dir, &["build", "mids"]).status.success());
+    write("3000", "");
+    let good = fs::read_to_string(dir.join("xin.json")).unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        good.replace("echo 3000 >> f", "exit 1"),
+    )
+    .unwrap();
+    assert!(!xin(dir, &["build"]).status.success());
+    let shown = xin(dir, &["job", "show", "mid"]);
+    let shown = text(&shown);
+    let outputs = shown.lines().find(|l| l.starts_with("outputs "));
+    let outputs = outputs.unwrap_or_else(|| panic!("{shown}"));
+    let object = &outputs[outputs.find("/o/").unwrap()..];
+    let link = dir.join("results-mids/mid");
+    let old = fs::read_link(&link).unwrap();
+    let store_part = old.to_str().unwrap().split("/o/").next().unwrap();
+    fs::remove_file(&link).unwrap();
+    fs_err::os::unix::fs::symlink(format!("{store_part}{object}"), &link).unwrap();
+    assert!(link.join("big").exists(), "{object}");
+    fs::write(dir.join("xin.json"), good).unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("removed the outputs"), "{}", text(&o));
+    assert!(link.join("big").exists());
+
     // Another process uses the store: nothing is removed now, and that is no error.
     let store = xin_store::Store::open(&dir.join(".xin/store"), None).unwrap();
     write("2002", "");
