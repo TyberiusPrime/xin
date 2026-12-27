@@ -179,6 +179,12 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-nix", None),
     ("library-reads", None),
     ("listing", None),
+    (
+        "exception-note",
+        Some(&[
+            "ValueError: invalid literal for int() with base 10: 'NA'\nin samples.tsv:\nline 3\n",
+        ]),
+    ),
     ("main-is-a-node", None),
     ("main-partial", None),
     (
