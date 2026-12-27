@@ -504,6 +504,7 @@ def _traceback(e: BaseException) -> str:
 
 _CONTEXT_BEFORE, _CONTEXT_AFTER = 2, 1
 _SUBS_MAX = 10
+_FRAMES_ENDS = 10
 
 
 def _frames(e: BaseException) -> list[str]:
@@ -521,6 +522,10 @@ def _frames(e: BaseException) -> list[str]:
         tb = tb.tb_next
     out: list[str] = []
     for i, tb in enumerate(tbs):
+        if len(tbs) > 2 * _FRAMES_ENDS and _FRAMES_ENDS <= i < len(tbs) - _FRAMES_ENDS:
+            if i == _FRAMES_ENDS:  # endless recursion: how it began and ended tells enough
+                out.append(f"  … {len(tbs) - 2 * _FRAMES_ENDS} calls more")
+            continue
         code, n = tb.tb_frame.f_code, tb.tb_lineno
         fn = code.co_filename
         where = f"  {_core_show_path(fn)}:{n}"
