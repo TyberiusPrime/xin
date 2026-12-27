@@ -183,6 +183,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-core", None),
     ("library-report", None),
     ("listing", None),
+    ("env-names-alike", None),
     (
         "field-is-a-string",
         Some(&[
