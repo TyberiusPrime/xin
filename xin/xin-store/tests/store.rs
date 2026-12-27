@@ -3255,6 +3255,40 @@ fn a_failed_dir_without_its_ih_is_left_alone() {
     assert!(lost.exists());
 }
 
+/// Processes that keep a failure of one recipe at the same time agree on its directory.
+#[test]
+fn concurrent_failures_of_a_recipe_share_a_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = new_store(tmp.path()).root().to_owned();
+    let start = std::sync::Barrier::new(8);
+    // Judged at the end: a thread that panicked would leave the others at the barrier.
+    let kept: Vec<(String, String)> = std::thread::scope(|t| {
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                let (root, start) = (&root, &start);
+                t.spawn(move || {
+                    let s = Store::open(root, None).unwrap();
+                    let keep = |i: u32| {
+                        let ih = Ih::parse(&format!("ih_{i:08x}{}", "0".repeat(56))).unwrap();
+                        let stage = s.stage().unwrap();
+                        start.wait();
+                        let kept = s.keep_failed(stage, &ih, &format!("{n}-x"), "out");
+                        let kept = kept.unwrap_or_else(|e| e.to_string());
+                        (kept, format!("failed/{i:08x}/{n}-x"))
+                    };
+                    (0..300).map(keep).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
+    });
+    let wrong: Vec<_> = kept.iter().filter(|(got, want)| got != want).collect();
+    assert!(wrong.is_empty(), "{} wrong: {:?}", wrong.len(), wrong[0]);
+}
+
 /// A failure that can't be kept is an error, not another try for ever: a directory that isn't
 /// writable, and one in the way that has the whole hash for its name.
 #[test]
