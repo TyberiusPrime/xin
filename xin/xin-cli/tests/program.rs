@@ -186,6 +186,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-state", None),
     ("library-use", None),
     ("listing", None),
+    ("literal-is-its-file", None),
     ("used-twice", None),
     ("env-conversion", None),
     ("text-after-node", None),
@@ -1575,6 +1576,9 @@ patched = p.with_(under="/patched", overlays=[t"final: prev: {{ msg = {'patched,
                   inputs={"msg": xin.ingest("msg")})
 xin.export("default", patched.pkg("tool"))
 xin.export("config", p.with_(under="/c", config={"x": True}).pkg("tool"))
+written = p.with_(under="/written", overlays=["final: prev: { msg = builtins.readFile inputs.msg; }"],
+                  inputs={"msg": xin.literal("text", "a literal's file")})
+xin.export("default", written.pkg("tool"))
 plain = xin.flake("plain", "./flakes/plain")
 xin.export("plain-tool", plain.pkg("tool"))
 xin.export("plain-ov", plain.with_(under="/o", overlays=["final: prev: { }"]).pkg("tool"))
@@ -1592,6 +1596,7 @@ plain.source_node(export="source")
         "patched, from xin",
         "an overlay, with an input"
     );
+    assert_eq!(read("written/tool"), "a literal's file");
     let o = xin(dir, &["build", "plain-tool"]);
     assert!(o.status.success(), "a plain set's packages: {}", text(&o));
     // The default package, linked at the flake's name: no `packages.<system>.default` folder.
@@ -1670,7 +1675,7 @@ sh.build("explicit", script=t"ls $in_p", inputs={"p": pyproject})
         "{graph}"
     );
 
-    // A one-file literal is its file in a script; several files, or inputs=, the directory.
+    // A one-file literal is its file; several files, the directory.
     assert!(
         graph.contains(r#""script": "cp $in_pyproject/pyproject.toml .\n""#),
         "{graph}"
@@ -2364,6 +2369,33 @@ sh.build("use", script=t"cat {both}/bin/x {both}/bin/y {both}/share/a {farm}/cfg
     let link = fs::read_link(farm.join("d/a.txt")).unwrap();
     assert!(link.to_str().unwrap().starts_with("../../../"), "{link:?}");
     assert_eq!(fs::read_to_string(farm.join("d/a.txt")).unwrap(), "A\n");
+}
+
+/// A literal with one file is that file for a job too: in a list, in `inputs=`, in `args=`.
+#[test]
+fn a_one_file_literal_is_a_file_for_jobs() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+a, b = xin.literal("a", "A\n", filename="sub/a.txt"), xin.literal("b", "B\n")
+sh.build("use", script=t"""
+    cat {[a, b]} $in_named "$@" {a} {a / "sub/a.txt"} > out.txt
+""", inputs={"named": a}, args=[[b, a]], export=True)
+"##,
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("results/use/out.txt")).unwrap(),
+        "A\nB\nA\nB\nA\nA\nA\n"
+    );
 }
 
 /// D-164: `pick_file` passes one file of a node on, so the jobs that use it rerun only when
