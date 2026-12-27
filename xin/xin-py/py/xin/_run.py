@@ -255,6 +255,12 @@ class HintFinder(importlib.abc.MetaPathFinder):
 # ---------------------------------------------------------------- running
 
 
+def _printable(s: str) -> str:
+    """`s` with a lone surrogate (from `errors="surrogateescape"`, say) as `\\udcff`: the parent
+    takes only text there is a UTF-8 for."""
+    return s.encode("utf-8", "backslashreplace").decode()
+
+
 class _Lines(io.TextIOBase):
     """`sys.stdout` and `sys.stderr` of the program (D-77): each line goes to the parent as a
     `print` event, so that xin can mark it as the program's, in order with its requests."""
@@ -281,7 +287,7 @@ class _Lines(io.TextIOBase):
     def _send(self, line: str) -> None:
         import _xin
 
-        _xin.send(json.dumps({"t": "print", "stream": self.stream, "text": line}))
+        _xin.send(json.dumps({"t": "print", "stream": self.stream, "text": _printable(line)}))
 
 
 def _send_profile(prof: Any, program: str) -> None:
@@ -334,7 +340,7 @@ def _message(level: str, text: str) -> None:
 
     for s in (sys.stdout, sys.stderr):
         s.flush()  # what the program printed before comes first
-    _xin.send(json.dumps({"t": "message", "level": level, "text": text}))
+    _xin.send(json.dumps({"t": "message", "level": level, "text": _printable(text)}))
 
 
 def _run_async(main: Coroutine[Any, Any, object]) -> None:
