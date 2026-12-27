@@ -12,6 +12,8 @@ import re
 from collections.abc import Sequence
 from typing import Any, Literal
 
+import _xin  # the host module (Rust)
+
 from ._core import STATE, Builder, Node, Output, Remote, Store, XinError, job_output, user_stack, where
 
 __all__ = ["configure_fetch", "editor", "follow", "remote", "retention", "store"]
@@ -108,8 +110,8 @@ def configure_fetch(host: str, *, concurrent: int = 1, delay: int | str | None =
     A host is matched exactly (`files.example.org` is another one); a fetch with mirrors counts
     against each of their hosts."""
     what = f"xin.project.configure_fetch({host!r}, concurrent={concurrent!r}, delay={delay!r})"
-    if not isinstance(host, str) or not host or not re.fullmatch(r"[A-Za-z0-9._~%!$&'()*+,;=:-]+", host) or "://" in host:  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise XinError(f"{what}: give the host alone, as in the URL https://<host>/…: \"example.org\"")
+    if not isinstance(host, str) or not _xin.host_ok(host.lower()):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"{what}: give the host alone, without a port, as in the URL https://<host>/…: \"example.org\"")
     if isinstance(concurrent, bool) or not isinstance(concurrent, int) or concurrent < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
         raise XinError(f"{what}: concurrent is a whole number of at least 1")
     settings: dict[str, Any] = {"concurrent": concurrent}

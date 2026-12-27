@@ -1329,8 +1329,9 @@ pub fn check_node(id: &str, node: &str) -> Result<()> {
 const HOST_EXPECTED: &str =
     "expected a host name, lowercase, without scheme, port or path (example.org)";
 
-/// A server as [`xin_sandbox::url_host`] names it (D-121).
-fn host_ok(host: &str) -> bool {
+/// Whether `host` is a server as [`xin_sandbox::url_host`] names it (D-121): what `fetch.hosts`
+/// and `meta.hosts` take.
+pub fn host_ok(host: &str) -> bool {
     let plain = !host.is_empty()
         && host
             .chars()

@@ -1605,6 +1605,12 @@ mod _xin {
         })
     }
 
+    /// Whether the graph format takes `host` as the name of a server (`xin_graph::format::host_ok`).
+    #[pyfunction]
+    fn host_ok(host: &str) -> bool {
+        xin_graph::format::host_ok(host)
+    }
+
     /// The fields of each kind of node, as the graph format reads them (JSON):
     /// `{"kinds": {kind: {"drv": [...], "meta": [...]}}, "resources": [...]}`. The program's
     /// tables come from here, so a field is added once, in `xin_graph::format`.
