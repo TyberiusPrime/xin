@@ -281,6 +281,43 @@ mod tests {
         assert_eq!(admits("bogus", &v), None);
     }
 
+    /// `requires-python` leaves Python 3.14 in if it leaves any 3.14.x in.
+    #[test]
+    fn a_patch_version_is_enough() {
+        for yes in [
+            ">=3.14.1",
+            ">3.14",
+            "!=3.14.0",
+            "~=3.14.2",
+            "==3.14.5",
+            "===3.14.5",
+            "<3.14.1",
+            "<=3.14",
+            "!=3.13",
+            ">=3.10, <4,",
+            "",
+            "!=3.14.1.*",
+        ] {
+            assert_eq!(admits(yes, &[3, 14]), Some(true), "{yes}");
+        }
+        for no in [
+            ">=3.14.3,<3.14.2",
+            ">3.15",
+            "<3.14",
+            "<3.14.0",
+            "<=3.13.9",
+            "==3.13",
+            "===3.13",
+            "~=3.13.0",
+            "!=3.14.*",
+        ] {
+            assert_eq!(admits(no, &[3, 14]), Some(false), "{no}");
+        }
+        for unknown in ["~=3", ">=3.x", "3.14", ">=3.14.*"] {
+            assert_eq!(admits(unknown, &[3, 14]), None, "{unknown}");
+        }
+    }
+
     #[test]
     fn new_pyproject() {
         let (text, warnings) = pyproject(None).unwrap();
