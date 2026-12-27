@@ -180,6 +180,14 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-reads", None),
     ("listing", None),
     (
+        "use-python-module",
+        Some(&[
+            "xin.use: 'xin' is the name of a module already",
+            "xin.use: 'json' is the name of a module already",
+            "used:\n    xinfile.py:11",
+        ]),
+    ),
+    (
         "task-group",
         Some(&[
             "ExceptionGroup: unhandled errors in a TaskGroup (2 sub-exceptions)\n\n  1 of 2:\n    Traceback (most recent call last):\n      xinfile.py:9  in declare()\n",
