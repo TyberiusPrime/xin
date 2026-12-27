@@ -184,6 +184,16 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-report", None),
     ("listing", None),
     (
+        "redeclared-long",
+        Some(&[
+            "run is declared twice, differently",
+            "    files: ...",
+            "input.bam > a.cram'}\n",
+            "           vs ...",
+            "input.bam > b.cram'}\n",
+        ]),
+    ),
+    (
         "deep-recursion",
         Some(&[
             "xinfile.py:12\n",
