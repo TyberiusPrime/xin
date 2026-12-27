@@ -1,6 +1,7 @@
 [workspace]
   resolver = "3"
   members = ["xin-cli", "xin-graph", "xin-py", "xin-remote", "xin-sandbox", "xin-store"]
+  exclude = ["vendor"]
 
   [workspace.package]
     version = "0.1.0"
@@ -25,6 +26,10 @@
     zip = { version = "9.9.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
 
     insta = { version = "1", features = ["filters"] }
+
+# Our copy, with a fix (vendor/README.md).
+[patch.crates-io]
+  tiny_http = { path = "vendor/tiny_http" }
 
 # tools/mutants.sh: built once per mutant, never debugged.
 [profile.mutants]
