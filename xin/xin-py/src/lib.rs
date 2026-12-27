@@ -1354,7 +1354,8 @@ fn py_tree(
     for e in fs::read_dir(&tree)? {
         let e = e?;
         let p = e.path();
-        if e.file_name() != "xin" || p.is_symlink() {
+        // A real directory is `xin`'s stubs, or not ours: Python's `__pycache__`.
+        if p.is_symlink() || !p.is_dir() {
             match fs::remove_file(&p) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
