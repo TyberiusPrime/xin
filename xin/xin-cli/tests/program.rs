@@ -182,6 +182,10 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-stubs", None),
     ("listing", None),
     (
+        "lone-surrogate",
+        Some(&["printed a\\udcffb", "ValueError: raised a\\udcffb"]),
+    ),
+    (
         "error-without-text",
         Some(&[
             "error: Traceback",
