@@ -1,13 +1,20 @@
 """`xin.project`: what each call puts into the graph, and what it refuses."""
+import re
+
 import xin
 from xin._core import STATE
+
+
+def said(e):
+    """An error's message without the program lines it quotes: `want` is in those."""
+    return re.sub(r"(?m)^( +\S+\.py:\d+) .*", r"\1", str(e))
 
 
 def fails(want, f, *args, **kwargs):
     try:
         got = f(*args, **kwargs)
     except (xin.XinError, TypeError) as e:
-        assert want in str(e), f"{want!r} is not in {e}"
+        assert want in said(e), f"{want!r} is not in {e}"
     else:
         raise AssertionError(f"no error, but {got!r}; expected {want!r}")
 

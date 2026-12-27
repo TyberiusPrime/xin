@@ -1,14 +1,21 @@
 """What a program's declarations add up to: warnings, overrides, and code used from a node."""
+import re
+
 import xin
 from xin import _core
 from xin._core import STATE, NodeDef, State
+
+
+def said(e):
+    """An error's message without the program lines it quotes: `want` is in those."""
+    return re.sub(r"(?m)^( +\S+\.py:\d+) .*", r"\1", str(e))
 
 
 def fails(want, f, *args, **kwargs):
     try:
         got = f(*args, **kwargs)
     except (xin.XinError, TypeError) as e:
-        assert want in str(e), f"{want!r} is not in {e}"
+        assert want in said(e), f"{want!r} is not in {e}"
     else:
         raise AssertionError(f"no error, but {got!r}; expected {want!r}")
 
@@ -108,7 +115,7 @@ class Later:
 
 
 fails("n: env is", State().add_set, "n", {"env": {"a": Later()}}, False, frames(1), exact=True)
-fails("n: args is Later(…), which wasn't awaited: write `await Later(…)`\n  declared:\n    xinfile.py:1   ", State().declare, "n", "build", {"args": Later()}, frames(1))
+fails("n: args is Later(…), which wasn't awaited: write `await Later(…)`\n  declared:\n    xinfile.py:1", State().declare, "n", "build", {"args": Later()}, frames(1))
 
 # Stores: the line that names one, among several.
 s = State()
@@ -120,7 +127,7 @@ s.nodes["m"] = NodeDef("m", "build", {"script": "x", "base": "oh_1"}, frames(1))
 s.add_set("n", {"store": "nope"}, False, frames(2), exact=True)
 s.add_set("n", {"cpus": 1}, False, frames(3), exact=True)
 s.add_set("m", {"store": "lab"}, False, frames(4), exact=True)
-fails("n: store='nope' is not declared: `xin.project.store('nope', path)` (declared: lab, old)\n  given:\n    xinfile.py:2 ", s.graph, ["n"])
+fails("n: store='nope' is not declared: `xin.project.store('nope', path)` (declared: lab, old)\n  given:\n    xinfile.py:2", s.graph, ["n"])
 eq(s.graph(["m"])["defaults"], {"meta": {"store": "lab"}})
 
 # `xin.under(export=…)` maps.

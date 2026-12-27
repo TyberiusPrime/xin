@@ -1,14 +1,21 @@
 """Nix values and flakes' package sets, as Nix code (no Nix needed: the nodes are only declared)."""
+import re
+
 import xin
 from xin._core import STATE
 from xin._nix import nix_value, parse_drv_name, render_nix
+
+
+def said(e):
+    """An error's message without the program lines it quotes: `want` is in those."""
+    return re.sub(r"(?m)^( +\S+\.py:\d+) .*", r"\1", str(e))
 
 
 def fails(want, f, *args, **kwargs):
     try:
         got = f(*args, **kwargs)
     except (xin.XinError, TypeError) as e:
-        assert want in str(e), f"{want!r} is not in {e}"
+        assert want in said(e), f"{want!r} is not in {e}"
     else:
         raise AssertionError(f"no error, but {got!r}; expected {want!r}")
 
@@ -102,14 +109,18 @@ assert fields(pkgs.source_node("flake-src")) == ("flake-src", None, "_: f.outPat
 assert fields(pkgs.expr("e", t"p: {1}")) == ("e", None, "p: 1", None)
 for bad in ["", ".a", "a.", "a..b", "^out", "a^", "a^out,", "a^o t", 3]:
     fails("an attribute (path) of the package set", pkgs.pkg, bad)
-fails("Nix code (a str or t-string), not int", pkgs.expr, "f", 3)
+fails("expr('f', …): Nix code (a str or t-string), not int", pkgs.expr, "f", 3)
+exported = len(STATE.exports)
+pkgs.expr("unexported", "_: 1")
+assert len(STATE.exports) == exported
 
 conf = pkgs.with_(config={"cudaSupport": True}, allow_unfree=True)
 assert repr(conf) == f"Packages({pkgs!r}, under='/nixpkgs', config={{'cudaSupport': True, 'allowUnfree': True}})"
 assert pkgs.with_(config={"a": 1}).with_(config={"b": 2}).config == {"a": 1, "b": 2}
 assert conf.with_(allow_unfree=False).config["allowUnfree"] is False
-over = pkgs.with_(under="u/v", overlays="a").with_(overlays=[t"b {2}", "c"])
-assert (over.under, over.overlays) == ("u/v", ("a", "b 2", "c"))
+over = pkgs.with_(under="u/v", overlays="aa").with_(overlays=[t"b {2}", "c"])
+assert (over.under, over.overlays) == ("u/v", ("aa", "b 2", "c"))
+assert pkgs.with_(under="u", overlays=t"a{1}").overlays == ("a1",)
 assert repr(over) == f"Packages({pkgs!r}, under='u/v', 3 overlay(s))"
 id, attr, expr, _ = fields(conf.pkg("a.b"))
 assert (id, attr) == ("nixpkgs/a.b", None)
@@ -117,7 +128,7 @@ assert 'config = xin_base.config // { "cudaSupport" = true; "allowUnfree" = true
 assert expr.endswith('in (xin_pkgs: xin_pkgs."a"."b") xin_pkgs'), expr
 assert "overlays = xin_base.overlays ++ [ ];" in expr, expr
 id, _, expr, _ = fields(over.pkg("p^*"))
-assert id == "u/v/p" and "let xin_ovs = [ (a) (b 2) (c) ]; in if xin_base ? appendOverlays" in expr, expr
+assert id == "u/v/p" and "let xin_ovs = [ (aa) (b 2) (c) ]; in if xin_base ? appendOverlays" in expr, expr
 assert expr.endswith('(xin_pkgs: map (o: (xin_pkgs."p").${o}) (xin_pkgs."p").outputs) xin_pkgs'), expr
 _, _, expr, _ = fields(over.pkg("q^out,dev"))
 assert expr.endswith('(xin_pkgs: [ (xin_pkgs."q")."out" (xin_pkgs."q")."dev" ]) xin_pkgs'), expr

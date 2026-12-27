@@ -4,6 +4,8 @@ import os
 import sys
 import textwrap
 
+import re
+
 import xin
 from xin import _core, _run
 
@@ -11,6 +13,11 @@ shown = xin.use("lib/shown.py")
 import shown
 
 node = xin.literal("text", "x", export=True)
+
+
+def said(e):
+    """An error's message without the program lines it quotes: `want` is in those."""
+    return re.sub(r"(?m)^( +\S+\.py:\d+) .*", r"\1", str(e))
 
 
 def report(f, *args):
@@ -125,7 +132,7 @@ for name, hint in [
 # A read that isn't awaited.
 def refused(want, f, *args):
     e = report(f, *args)
-    assert want in str(e), f"{want!r} is not in {e}"
+    assert want in said(e), f"{want!r} is not in {e}"
 
 
 refused("reads are awaited, in `async def main()`", xin.read, node)
