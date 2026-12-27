@@ -2186,6 +2186,7 @@ def render(
     parts: list[str] = []
     subst: list[str] = []
     shape: list[str] = []
+    env_of: dict[str, str] = {}  # variable → the expression it is of
     for item in t:
         if isinstance(item, str):
             parts.append(item)
@@ -2268,9 +2269,13 @@ def render(
         elif spec == "env":
             name = "p_" + _name(item.expression)
             val = v if isinstance(v, str) else repr(v) if item.conversion == "r" else str(v)
-            if name in env and env[name] != val:
-                raise XinError(f"{{{item.expression}:env}} has two values in one script")
+            base, i = name, 2
+            while name in env and env[name] != val:
+                if env_of.get(name) == item.expression:
+                    raise XinError(f"{{{item.expression}:env}} has two values in one script")
+                name, i = f"{base}_{i}", i + 1  # another expression of that name
             env[name] = val
+            env_of[name] = item.expression
             text = lg.env.format(n=name)
             shape.append(f"<env:{name}>")
         else:
