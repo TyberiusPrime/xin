@@ -858,6 +858,11 @@ def _module(nm: str, loc: str, code: Code, stack: _core.Stack) -> Code:
     old = STATE.modules.get(nm)
     if old is not None and old != loc:
         raise XinError(f"xin.use: the name {nm!r} is already used for {old}\n{where(stack, 'used')}")
+    if old is None and nm in sys.modules:
+        raise XinError(
+            f"xin.use: {nm!r} is the name of a module already (Python's or xin's), which `import {nm}` gives: "
+            f"pass name=\n{where(stack, 'used')}"
+        )
     STATE.modules[nm] = loc
     return code
 
