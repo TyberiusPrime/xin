@@ -90,7 +90,8 @@ Each `sample` runs until it waits for a read, and goes on as soon as its own ans
 sample whose demultiplexing is done starts its stats while the others' still run. The program
 takes about as long as its slowest chain, not the sum of them.
 
-`asyncio.create_task(sample(s))` works too, for a coroutine like `sample(s)`. A read itself
+`asyncio.create_task(sample(s))` works too, for a coroutine like `sample(s)`. Await the task before
+`main` returns: one still running then, or one that failed unseen, is an error. A read itself
 isn't a coroutine: pass reads to `gather` or await them, but don't give them to `create_task`.
 
 ## When a job fails
