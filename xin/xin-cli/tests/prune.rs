@@ -294,6 +294,25 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     );
     assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
 
+    // The same when the graph says so (the retention is HEAD's).
+    let json = dir.join("xin.json");
+    let plain = fs::read_to_string(&json).unwrap();
+    let kept = plain.replacen(
+        "\"nodes\"",
+        "\"retention\": {\"prune_pins\": false}, \"nodes\"",
+        1,
+    );
+    fs::write(&json, kept).unwrap();
+    assert!(xin(dir, &["build"]).status.success());
+    let out = text(&xin(
+        dir,
+        &["store", "gc", "--prune", "-y", "--before", &cut],
+    ));
+    assert!(out.contains("pins:      kept"), "{out}");
+    assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
+    fs::write(&json, plain).unwrap();
+    assert!(xin(dir, &["build"]).status.success());
+
     // Without: the pins that only the pruned snapshot used go too, also when it is gone already.
     let o = xin(dir, &["store", "gc", "--prune", "-y", "--before", &cut]);
     let out = text(&o);

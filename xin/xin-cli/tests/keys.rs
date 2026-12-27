@@ -168,6 +168,8 @@ fn keys_while_watching() {
     let mut t = Terminal::start(dir, &["watch"]);
     t.until("q: finish, then exit");
     assert!(!t.cooked());
+    // (The status line can say so before the first build starts.)
+    t.until("--- graph done");
     t.until("watching for changes");
 
     t.press("\n");
@@ -370,4 +372,31 @@ fn no_status_line_without_room() {
         assert_eq!(t.seen.contains("\x1b[1m--- "), term != "dumb", "{what}");
         assert_eq!(t.seen.contains(RELEASE), bar, "{what}");
     }
+}
+
+/// Lines too long for the terminal are wrapped to it, their continuation in the column.
+#[test]
+fn lines_are_wrapped_to_the_terminal() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let words = "word ".repeat(30);
+    project(dir, &[("bad", "r2", &format!("echo {words} >&2; exit 3"))]);
+    let mut t = Terminal::of(dir, &["--no-status", "build"], (24, 60), "dumb");
+    t.until("--- graph done");
+    assert_eq!(t.exit_code(), Some(1));
+    let block: Vec<&str> = t.seen.lines().filter(|l| l.contains("word word")).collect();
+    assert!(block.len() > 1, "{:?}", t.seen);
+    for l in &block {
+        let l = l.trim_end();
+        assert!(l.chars().count() <= 60, "{l:?}");
+        assert!(l.starts_with("          "), "{l:?}");
+    }
+    // As wide as fits.
+    assert!(
+        block.iter().any(|l| l.trim_end().chars().count() > 50),
+        "{block:?}"
+    );
 }

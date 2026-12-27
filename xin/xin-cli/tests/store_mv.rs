@@ -341,3 +341,55 @@ fn result_links_follow_a_result_to_its_new_store() {
         assert_eq!(leads_to(&clone, &out), store, "{out}");
     }
 }
+
+/// A store that moves again: a clone's link leads straight to it, and is pointed at the new
+/// place, and so are its result links. A clone whose link leads elsewhere stays as it is.
+#[test]
+fn a_clone_follows_a_store_that_moves_again() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let p = &t.join("p");
+    fs::create_dir(p).unwrap();
+    let ok = |dir: &std::path::Path, args: &[&str]| {
+        let o = xin(dir, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    graph(p, "one");
+    ok(p, &["build"]);
+    ok(p, &["store", "mv", "../big"]);
+    for c in ["clone", "other", "gone"] {
+        ok(p, &["snapshot", "clone", "HEAD", &format!("../{c}")]);
+    }
+    let link = |c: &str| t.join(c).join(".xin/store");
+    fs::remove_file(link("other")).unwrap();
+    fs_err::os::unix::fs::symlink("../../nowhere", link("other")).unwrap();
+    fs::remove_dir_all(t.join("gone")).unwrap();
+
+    let out = ok(p, &["store", "mv", "../bigger"]);
+    assert_eq!(
+        out.matches("the clone's store link leads to the new place")
+            .count(),
+        1,
+        "{out}"
+    );
+    assert!(!out.contains("still to do"), "{out}");
+    let new = fs::canonicalize(t.join("bigger")).unwrap();
+    for c in ["p", "clone"] {
+        assert_eq!(fs::canonicalize(link(c)).unwrap(), new, "{c}: {out}");
+        let f = t.join(c).join("results/j/f");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "of\none\n", "{c}: {out}");
+    }
+    assert_eq!(
+        fs::read_link(link("clone")).unwrap(),
+        std::path::Path::new("../../bigger")
+    );
+    assert_eq!(
+        fs::read_link(link("other")).unwrap(),
+        std::path::Path::new("../../nowhere")
+    );
+    ok(&t.join("clone"), &["build"]);
+}
