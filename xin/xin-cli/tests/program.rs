@@ -180,6 +180,13 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-reads", None),
     ("listing", None),
     (
+        "task-group",
+        Some(&[
+            "ExceptionGroup: unhandled errors in a TaskGroup (2 sub-exceptions)\n\n  1 of 2:\n    Traceback (most recent call last):\n      xinfile.py:9  in declare()\n",
+            "    ValueError: bad 0\n\n  2 of 2:\n    xin.project.store('lab'): give its path, or local=True for the project store\n      declared:\n",
+        ]),
+    ),
+    (
         "exception-note",
         Some(&[
             "ValueError: invalid literal for int() with base 10: 'NA'\nin samples.tsv:\nline 3\n",
