@@ -561,6 +561,22 @@ root = "mine"
         assert!(is_library(p) && is_library(".xin/store/o/ab/abcd") && !is_library("scripts"));
     }
 
+    /// The entry of an environment's own files has an absolute root: it is found again too.
+    #[test]
+    fn an_environments_own_entry_is_replaced() {
+        let old = "/nix/store/x-env/lib/python3.12/site-packages";
+        let new = "/nix/store/y-env/lib/python3.12/site-packages";
+        let entries = |p| with_libraries(vec![e("scripts", p, Some("3.12"))]);
+        let managed = ["scripts".to_owned(), old.to_owned()];
+        let (text, _) = pyproject("", &[], &entries(old)).unwrap();
+        let (again, before) = pyproject(&text, &managed, &entries(old)).unwrap();
+        assert_eq!(again, text);
+        assert_eq!(before[old], entries(old)[1]);
+        // Another environment: nothing of the old one stays.
+        let (text, _) = pyproject(&text, &managed, &entries(new)).unwrap();
+        assert_eq!(text, pyproject("", &[], &entries(new)).unwrap().0);
+    }
+
     #[test]
     fn a_new_pyproject() {
         let (text, _) = pyproject("", &[], &[e("a", "p", None)]).unwrap();
