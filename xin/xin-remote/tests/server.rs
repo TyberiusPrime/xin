@@ -230,3 +230,55 @@ fn requests_at_and_over_the_limits() {
     }
     server.stop();
 }
+
+/// Every connection of a burst is answered while all of them stay open: none waits for another
+/// client to leave.
+#[test]
+fn connections_that_arrive_together_are_all_answered() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+    const CLIENTS: usize = 64;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
+    let key = SecretKey::generate("lab-1").unwrap();
+    let server = Arc::new(Server::bind("127.0.0.1:0", store, key, 2).unwrap());
+    let addr = server.addr().unwrap();
+    let running = std::thread::spawn({
+        let s = server.clone();
+        move || s.run()
+    });
+
+    let together = std::sync::Barrier::new(CLIENTS);
+    // The connections, so that they stay open until all are judged. No panic in a thread.
+    let got: Vec<std::io::Result<(TcpStream, String)>> = std::thread::scope(|s| {
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|_| {
+                s.spawn(|| {
+                    together.wait();
+                    let mut c = TcpStream::connect(addr)?;
+                    c.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    c.write_all(b"GET /nothing HTTP/1.1\r\nHost: xin\r\n\r\n")?;
+                    let mut start = [0; 12];
+                    c.read_exact(&mut start)?;
+                    Ok((c, String::from_utf8_lossy(&start).into_owned()))
+                })
+            })
+            .collect();
+        clients.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+    let answered = got
+        .iter()
+        .filter(|r| r.as_ref().is_ok_and(|(_, a)| a == "HTTP/1.1 404"))
+        .count();
+    let other = got.iter().find_map(|r| match r {
+        Ok((_, a)) if a == "HTTP/1.1 404" => None,
+        Ok((_, a)) => Some(a.clone()),
+        Err(e) => Some(e.to_string()),
+    });
+    drop(got);
+    server.stop();
+    running.join().unwrap();
+    assert_eq!((answered, other), (CLIENTS, None));
+}
