@@ -970,16 +970,18 @@ impl Store {
         self.ensure_dir(&base)?;
         let hex = ih.digest.to_hex();
         loop {
-            let existing = self.failed_dirs()?;
-            if let Some((name, _)) = existing.iter().find(|(_, i)| i == ih) {
-                return Ok(name.clone());
-            }
-            // Also those that don't say whose they are: a name must be free to be taken.
+            // Also those that don't say whose they are: a name must be free to be taken. Listed
+            // before looking for our own: one that another process makes in between is then
+            // found, or in the way of the rename, but never taken for another recipe's.
             let mut others: BTreeSet<String> = fs::read_dir(&base)
                 .pass()?
                 .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
                 .collect::<io::Result<_>>()
                 .pass()?;
+            let existing = self.failed_dirs()?;
+            if let Some((name, _)) = existing.iter().find(|(_, i)| i == ih) {
+                return Ok(name.clone());
+            }
             if let Ok(shard) = fs::read_dir(self.root.join("d").join(&hex[..2])) {
                 for e in shard.flatten() {
                     let n = e.file_name().to_string_lossy().into_owned();
