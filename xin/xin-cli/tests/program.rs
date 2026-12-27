@@ -182,6 +182,15 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-stubs", None),
     ("listing", None),
     (
+        "error-without-text",
+        Some(&[
+            "error: Traceback",
+            "xinfile.py:10  in check()",
+            "sample = 's1'",
+            "Odd: <str() failed: AttributeError>",
+        ]),
+    ),
+    (
         "main-yields",
         Some(&[
             "error: main() has a `yield`",
