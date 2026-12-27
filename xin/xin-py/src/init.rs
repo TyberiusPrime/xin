@@ -491,4 +491,17 @@ python-version = "3.12"
         assert_eq!(gitignore("x"), format!("x\n{all}"));
         assert_eq!(gitignore("x\n"), format!("x\n{all}"));
     }
+
+    /// A file that is there but can't be read is an error, and stays as it is: it isn't missing.
+    #[test]
+    fn files_it_cannot_read_are_kept() {
+        for name in ["pyproject.toml", ".gitignore"] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join(name);
+            fs::write(&p, b"# caf\xe9\n").unwrap();
+            let e = init(d.path()).expect_err(name);
+            assert!(format!("{e}").contains(name), "{e}");
+            assert_eq!(fs::read(&p).unwrap(), b"# caf\xe9\n");
+        }
+    }
 }
