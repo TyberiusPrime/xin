@@ -147,6 +147,41 @@ fn a_lock_update_is_a_new_version() {
     );
 }
 
+/// D-108: also when it comes while the program runs, for another change: the graph is the same,
+/// the pin isn't.
+#[test]
+fn a_lock_update_while_the_program_runs_is_not_lost() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let up = dir.join("upstream.txt");
+    fs::write(&up, "first\n").unwrap();
+    // No clock in there: it counts.
+    let program = |n: u64| {
+        format!(
+            "import xin\nfor _ in range({n}):\n    pass\nxin.fetch(\"dl\", url=\"file://{}\")\n",
+            up.display()
+        )
+    };
+    fs::write(dir.join("xinfile.py"), program(0)).unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    let old = fs::read_to_string(dir.join("xin.lock")).unwrap();
+    assert!(old.contains("\"dl\""), "{old}");
+
+    fs::write(dir.join("xinfile.py"), program(200_000_000)).unwrap();
+    w.until("running xinfile.py", 10);
+    // Under way.
+    w.quiet(500);
+    fs::write(&up, "second\n").unwrap();
+    // Its only pin: as `xin lock update dl`, but at once.
+    fs::remove_file(dir.join("xin.lock")).unwrap();
+    w.until("new version", 20);
+    w.until_result(&dir.join("results/dl/upstream.txt"), "second\n", 30);
+}
+
 /// A busybox base environment in `dir/base`.
 fn base(dir: &std::path::Path) {
     let bin = dir.join("base/bin");
