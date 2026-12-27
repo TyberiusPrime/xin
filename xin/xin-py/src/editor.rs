@@ -651,4 +651,125 @@ root = "mine"
             "/nix/store/aaaa-env"
         );
     }
+
+    /// `lib/python3.X/site-packages` only: a name that isn't a version, or without
+    /// `site-packages`, doesn't count.
+    #[test]
+    fn only_a_python_version_has_site_packages() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        assert_eq!(site_packages(d).unwrap(), (None, None));
+        for other in [
+            "python3",
+            "python3.",
+            "python3.x",
+            "python3.1.4",
+            "pythonx.y",
+            "perl5.4",
+        ] {
+            fs::create_dir_all(d.join("lib").join(other).join("site-packages")).unwrap();
+        }
+        fs::create_dir_all(d.join("lib/python3.12")).unwrap();
+        assert_eq!(site_packages(d).unwrap(), (None, None));
+        fs::create_dir_all(d.join("lib/python3.14/site-packages")).unwrap();
+        assert_eq!(
+            site_packages(d).unwrap(),
+            (
+                Some("lib/python3.14/site-packages".into()),
+                Some("3.14".into())
+            )
+        );
+        fs::create_dir_all(d.join("lib/python3.12/site-packages")).unwrap();
+        assert_eq!(
+            site_packages(d).unwrap_err(),
+            "it has more than one site-packages (lib/python3.12/site-packages, lib/python3.14/site-packages): which one is meant?"
+        );
+    }
+
+    /// An environment that can't be found is named by its job, and its output unless `out`.
+    #[test]
+    fn names_the_output_it_cannot_find() {
+        let d = tempfile::tempdir().unwrap();
+        for (output, want) in [("out", "can't find env: "), ("dev", "can't find env:dev: ")] {
+            let e = Editor {
+                root: "scripts".into(),
+                job: "env".into(),
+                output: output.into(),
+            };
+            let err = entry(d.path(), &e, &d.path().join("no")).unwrap_err();
+            assert!(err.starts_with(want), "{err}");
+        }
+    }
+
+    struct Notes(Vec<String>);
+
+    impl Host for Notes {
+        fn ifd_asked(&mut self, _: &[&str]) {
+            unreachable!()
+        }
+        fn editor(&mut self, _: &[&str], _: &Path) -> Result<(), String> {
+            unreachable!()
+        }
+        fn note(&mut self, text: &str) {
+            self.0.push(text.into());
+        }
+        fn output(&mut self, _: &str, _: bool) {
+            unreachable!()
+        }
+        fn message(&mut self, _: Level, _: &str) {
+            unreachable!()
+        }
+    }
+
+    /// What changed is said once; a file that can't be read isn't taken for a missing one.
+    #[test]
+    fn says_what_changed_and_keeps_what_it_cannot_read() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        let mut n = Notes(Vec::new());
+        let entries = [e("a", ".xin/x", Some("3.14")), e("b", ".xin/y", None)];
+        let managed = ["a".to_owned(), "b".to_owned()];
+        apply(d, &[], &entries, &mut n).unwrap();
+        assert_eq!(
+            std::mem::take(&mut n.0),
+            [
+                "pyproject.toml: editors see .xin/x in a/",
+                "pyproject.toml: editors see .xin/y in b/"
+            ]
+        );
+        apply(d, &managed, &entries, &mut n).unwrap();
+        assert!(n.0.is_empty(), "{:?}", n.0);
+        apply(d, &managed, &entries[..1], &mut n).unwrap();
+        assert_eq!(
+            n.0,
+            ["pyproject.toml: b/ no longer has an environment of its own"]
+        );
+        let p = d.join("pyproject.toml");
+        fs::write(&p, b"# \xff\n").unwrap();
+        assert!(apply(d, &managed, &entries, &mut n).is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"# \xff\n");
+
+        // The list of managed roots: none if missing; anything but a file there is an error.
+        assert!(read_managed(d).unwrap().is_empty());
+        write_managed(d, &[]).unwrap();
+        write_managed(d, &managed).unwrap();
+        assert_eq!(read_managed(d).unwrap(), managed);
+        write_managed(d, &[]).unwrap();
+        assert!(!d.join(MANAGED).exists());
+        fs::create_dir_all(d.join(MANAGED).join("x")).unwrap();
+        assert!(read_managed(d).is_err());
+        assert!(write_managed(d, &[]).is_err());
+
+        // The view: its links go, all three of them.
+        remove_view(d).unwrap();
+        for suffix in ["", "-live", "-partial"] {
+            fs::create_dir_all(d.join(format!("{EDITOR_VIEW}{suffix}/x"))).unwrap();
+        }
+        remove_view(d).unwrap();
+        for suffix in ["", "-live", "-partial"] {
+            assert!(!d.join(format!("{EDITOR_VIEW}{suffix}")).exists());
+        }
+        fs::write(d.join(EDITOR_VIEW), "a file").unwrap();
+        assert!(remove_view(d).is_err());
+    }
 }

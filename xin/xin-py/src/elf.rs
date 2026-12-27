@@ -231,4 +231,21 @@ mod tests {
             "{e}"
         );
     }
+
+    /// Only 64-bit little-endian files are read further.
+    #[test]
+    fn other_elf_files_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x");
+        for (at, byte) in [(0, 0), (4, 1), (5, 2)] {
+            let mut h = [0u8; 64];
+            h[..6].copy_from_slice(b"\x7fELF\x02\x01");
+            fs::write(&p, h).unwrap();
+            assert!(read_object(&p).unwrap().interp.is_none());
+            h[at] = byte;
+            fs::write(&p, h).unwrap();
+            let e = read_object(&p).err().unwrap().to_string();
+            assert!(e.contains("not a 64-bit little-endian ELF file"), "{e}");
+        }
+    }
 }

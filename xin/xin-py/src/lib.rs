@@ -2024,4 +2024,43 @@ mod tests {
         assert!(p.parent.reported);
         assert_eq!(said.0, ["x false", "y true", "Warning w", "Error e"]);
     }
+
+    /// The end between two messages is the end; any other failure is one.
+    #[test]
+    fn the_end_of_the_messages() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("broken"))
+            }
+        }
+        let mut b = Vec::new();
+        send_bytes(&mut b, b"ab").unwrap();
+        let mut r = b.as_slice();
+        assert_eq!(recv_bytes(&mut r).unwrap().unwrap(), b"ab");
+        assert!(recv_bytes(&mut r).unwrap().is_none());
+        assert!(recv_bytes(&mut &b[..5]).is_err(), "cut short");
+        assert!(recv_bytes(&mut Broken).is_err());
+    }
+
+    /// SIGPIPE is held back only while the program runs, and the profiler isn't on by itself.
+    #[test]
+    fn sigpipe_is_blocked_for_the_run_only() {
+        fn blocked() -> bool {
+            // SAFETY: reads this thread's signal mask into a zeroed set.
+            unsafe {
+                let mut now: libc::sigset_t = std::mem::zeroed();
+                libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut now);
+                libc::sigismember(&now, libc::SIGPIPE) == 1
+            }
+        }
+        assert!(!blocked());
+        let held = NoSigpipe::new();
+        assert!(blocked());
+        // SAFETY: this thread's own signal, blocked: it stays pending until `held` takes it.
+        unsafe { libc::pthread_kill(libc::pthread_self(), libc::SIGPIPE) };
+        drop(held);
+        assert!(!blocked());
+        assert!(!Said::default().profile());
+    }
 }
