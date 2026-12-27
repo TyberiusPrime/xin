@@ -1,4 +1,7 @@
 """How the program's errors and warnings are shown (`xin._run`)."""
+import asyncio
+import os
+import sys
 import textwrap
 
 import xin
@@ -128,6 +131,84 @@ def refused(want, f, *args):
 refused("reads are awaited, in `async def main()`", xin.read, node)
 
 
+# Listing: sorted, and not the project, which the program doesn't see.
+names = os.listdir("/proc/self")
+assert len(names) > 5 and names == sorted(names)
+with os.scandir("/proc/self") as entries:
+    listed = [e.name for e in entries]
+assert listed == names, listed
+assert iter(it := os.scandir("/proc/self")) is it and next(it).name == names[0]
+for f, args, path in [
+    (os.listdir, (), "."),
+    (os.scandir, (), "."),
+    (os.listdir, (_core.PROJECT,), "."),
+    (os.listdir, (_core.PROJECT + "/lib/",), "lib"),
+    (open, ("lib/shown.py",), "lib/shown.py"),
+]:
+    e = report(f, *args)
+    assert isinstance(e, PermissionError) and f"{path!r}" in str(e), str(e)
+for path in [_core.PROJECT + "2", "/no"]:
+    assert isinstance(report(os.listdir, path), FileNotFoundError)
+assert sys.stdout.writable() and sys.stdout.write("two\nlines") == 9
+
+# Warnings, as they would be printed.
+def message_of(f, *args):
+    """The one message `f` sends."""
+    said, real = [], _run._message
+    _run._message = lambda level, text: said.append((level, text))
+    try:
+        f(*args)
+    finally:
+        _run._message = real
+    (message,) = said
+    return message
+
+
+def warned(*args):
+    level, text = message_of(_run._showwarning, *args)
+    assert level == "warning"
+    return text
+
+
+here = _core.PROJECT + "/lib/shown.py"
+same(warned(UserWarning("old"), UserWarning, here, 6), "UserWarning: old\n  at: lib/shown.py:6")
+same(warned("old", DeprecationWarning, "/usr/x.py", 6), "DeprecationWarning: old\n  at: /usr/x.py:6")
+same(warned("too fast", RuntimeWarning, "/usr/x.py", 6), "RuntimeWarning: too fast\n  at: /usr/x.py:6")
+same(warned("x was never awaited", UserWarning, "/x.py", 6), "UserWarning: x was never awaited\n  at: /x.py:6")
+origin = f'\nCoroutine created at (most recent call last)\n  File "/usr/x.py", line 3, in y\n  File "{here}", line 6, in z\n    code'
+same(
+    warned("coroutine 'f' was never awaited" + origin, RuntimeWarning, "/x.py", 1),
+    "coroutine 'f' was never awaited: write `await …`, or drop the call\n"
+    + "  made:\n    lib/shown.py:6   module = __import__(\"json\")",
+)
+
+
+async def wrong(text):
+    raise ValueError(text)
+
+
+async def two_lost():
+    tasks = [asyncio.create_task(wrong(t)) for t in ("one", "two", "three")]
+    await asyncio.wait(tasks)
+    tasks[1].exception()
+
+
+e = report(_run._run_async, two_lost())
+assert isinstance(e, ExceptionGroup) and [str(x) for x in e.exceptions] == ["one", "three"], e
+assert str(e).startswith("tasks that main() didn't await failed")
+
+
+async def fine():
+    gone = asyncio.create_task(wrong("gone"))
+    gone.cancel()
+    late = asyncio.create_task(asyncio.sleep(60))
+    late.cancel()
+    assert await asyncio.gather(asyncio.sleep(0, 1), asyncio.sleep(0, 2)) == [1, 2]
+
+
+_run._run_async(fine())
+
+
 async def main():
     r = xin.read(node)
     assert repr(r) == "xin.read(Node('text'))", repr(r)
@@ -136,3 +217,7 @@ async def main():
     refused("at is xin.read(Node('text')), a read that wasn't awaited", _core.unawaited, [r], "at")
     refused("expected a node or an output, not 3\n  asked:", xin.read, 3)
     assert await r == await xin.read(node.out("out")) == "x"
+    lost = xin.read_dir(node)
+    level, text = message_of(_run._unawaited_reads)
+    assert level == "warning" and text.startswith("xin.read_dir(Node('text')) was never awaited: its answer is lost"), text
+    assert await lost == ["text"]

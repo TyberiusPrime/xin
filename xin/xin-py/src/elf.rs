@@ -248,4 +248,81 @@ mod tests {
             assert!(e.contains("not a 64-bit little-endian ELF file"), "{e}");
         }
     }
+
+    /// A dynamic section read whole: up to its end, `RUNPATH` before `RPATH`, strings through
+    /// the segment that loads them.
+    #[test]
+    fn reads_the_dynamic_section() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x");
+        let strings = b"\0/lib/ld.so\0liba.so\0$ORIGIN/../lib::${ORIGIN}\0/old\0";
+        let at = |s: &str| {
+            strings
+                .windows(s.len())
+                .position(|w| w == s.as_bytes())
+                .unwrap() as u64
+        };
+        let (needed, new, old) = (at("liba.so"), at("$ORIGIN/"), at("/old"));
+        // The strings are at 0x400 in the file, 0x5400 in memory; the dynamic section at 0x300.
+        let (offset, vaddr) = (0x400u64, 0x5400u64);
+        let read = |tags: &[(u64, u64)]| {
+            let mut b = vec![0u8; 0x400];
+            b.extend_from_slice(strings);
+            b[..6].copy_from_slice(b"\x7fELF\x02\x01");
+            b[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+            b[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+            b[0x38..0x3a].copy_from_slice(&4u16.to_le_bytes());
+            let size = strings.len() as u64;
+            for (i, (kind, off, addr, len)) in [
+                (PT_LOAD, 0, 0x1000, 0x400),
+                (PT_LOAD, offset, vaddr, size),
+                (PT_INTERP, offset + 1, vaddr + 1, 11),
+                (PT_DYNAMIC, 0x300, 0x1300, 16 * tags.len() as u64),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let h = &mut b[64 + i * 56..64 + (i + 1) * 56];
+                h[..4].copy_from_slice(&kind.to_le_bytes());
+                h[8..16].copy_from_slice(&off.to_le_bytes());
+                h[16..24].copy_from_slice(&addr.to_le_bytes());
+                h[32..40].copy_from_slice(&len.to_le_bytes());
+            }
+            for (i, (tag, val)) in tags.iter().enumerate() {
+                b[0x300 + i * 16..][..8].copy_from_slice(&tag.to_le_bytes());
+                b[0x308 + i * 16..][..8].copy_from_slice(&val.to_le_bytes());
+            }
+            fs::write(&p, b).unwrap();
+            read_object(&p)
+        };
+        let o = read(&[
+            (DT_NEEDED, needed),
+            (DT_RPATH, old),
+            (DT_RUNPATH, new),
+            (DT_STRTAB, vaddr),
+            (DT_NULL, 0),
+            (DT_NEEDED, old),
+        ])
+        .unwrap();
+        assert_eq!(o.interp, Some("/lib/ld.so".into()));
+        assert_eq!(o.needed, ["liba.so"]);
+        let origin = d.path().display().to_string();
+        assert_eq!(
+            o.search,
+            [
+                PathBuf::from(format!("{origin}/../lib")),
+                PathBuf::from(&origin)
+            ]
+        );
+        let o = read(&[(DT_STRTAB, vaddr), (DT_RPATH, old)]).unwrap();
+        assert_eq!((o.needed.len(), o.search), (0, vec!["/old".into()]));
+        assert!(read(&[(DT_NEEDED, needed)]).unwrap().needed.is_empty());
+        for outside in [vaddr - 1, vaddr + strings.len() as u64] {
+            let e = read(&[(DT_STRTAB, outside)]).unwrap_err().to_string();
+            assert!(
+                e.ends_with("the string table is in no loaded segment"),
+                "{e}"
+            );
+        }
+    }
 }
