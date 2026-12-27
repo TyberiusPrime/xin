@@ -1093,7 +1093,7 @@ REDECLARED = 5
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack")
+    __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack", "tools")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
@@ -1103,6 +1103,7 @@ class NodeDef:
         # a `set(script=…)` replaces.
         self.builder: Builder | None = None
         self.derived: set[str] = set()
+        self.tools: set[str] = set()  # the inputs only `path=` made, which a `set(path=…)` replaces
         self.prefixed = False  # a relative id under a `under` prefix
         self.caller = False  # from a `xin.CALLER` builder: takes the base of `under(base=)` (D-65)
 
@@ -1443,6 +1444,8 @@ class State:
             return hit
         vals = dict(n.fields)
         prov: dict[str, tuple[bool, Stack]] = {k: (False, n.stack) for k in vals}  # first declaration
+        if n.builder is not None and len(vals.get("path", [])) == 1:
+            del prov["path"]  # only the interpreter: the program gave none
         ops = [op for op in self.sets if op.rx.fullmatch(n.id)]
         for op in ops:
             op.used = True
@@ -1463,11 +1466,20 @@ class State:
                         f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
                         f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
                     )
+        new_path = n.kind in BUILDS and vals.get("path") is not n.fields.get("path")
+        if new_path:  # `set(path=…)`: the declared tools go, unless the script names them
+            old = n.fields.get("inputs", {})
+            vals["inputs"] = {k: v for k, v in vals.get("inputs", {}).items() if k not in n.tools or v != old[k]}
         if n.kind in BUILDS and (
             isinstance(vals.get("script"), (Template, Plain, Node, Output, Code))
             or ("args" in vals and not isinstance(vals["args"], RenderedArgs))
         ):
             vals = rerender(n, vals, [op.stack for op in ops])
+        if new_path:
+            path = [vals["path"]] if isinstance(vals["path"], str) else vals["path"]
+            inputs = dict(vals.get("inputs", {}))
+            vals["path"], _ = _path_inputs(_with_interpreter(path, n.builder), inputs)
+            vals["inputs"] = inputs
         if ops:
             self.check(n, vals, ops)
         self.cache[n.id] = vals
@@ -2428,6 +2440,9 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
             out[k] = {str(name): _input(x, f"{who}inputs[{str(name)!r}]") for name, x in v.items()}
         elif k == "base":
             out[k] = _ref(v, f"{who}base")
+        elif k == "path" and isinstance(v, (Node, Output, Code, list, tuple)):
+            items = v if isinstance(v, (list, tuple)) else [v]  # one tool needs no list: `path=samtools`
+            out[k] = [x if isinstance(x, str) else Tool(_ref(x, f"{who}path[{i}]")) for i, x in enumerate(items)]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         elif k in ("argv", "outputs"):
             out[k] = [str(x) for x in v]
         elif k == "env":
@@ -2628,24 +2643,40 @@ def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
             )
 
 
-def _path_inputs(path: Sequence[object], inputs: dict[str, Any], id: str) -> list[str]:
-    """`path=` as the graph has it: names of inputs. A node that isn't one yet becomes one, named
-    after its job, or `<name>_2`, … where another input has that name."""
+class Tool(NamedTuple):
+    """An item of `path=` that is a job's output, not the name of an input."""
+
+    ref: str
+
+
+def _path_inputs(path: Sequence[str | Tool], inputs: dict[str, Any]) -> tuple[list[str], set[str]]:
+    """`path=` as the graph has it: names of inputs; and those it added to `inputs`. A tool that
+    isn't an input yet becomes one, named after its job, or `<name>_2`, … where another input
+    has that name."""
     names: list[str] = []
-    for i, p in enumerate(path):
+    added: set[str] = set()
+    for p in path:
         if isinstance(p, str):
             names.append(p)
             continue
-        r = _ref(p, f"{id}: path[{i}]")
-        name = next((k for k, v in inputs.items() if v == r), None)
+        name = next((k for k, v in inputs.items() if v == p.ref), None)
         if name is None:
-            base = name = _name(r.split("/")[-1].split(":")[0])
+            base = name = _name(p.ref.split("/")[-1].split(":")[0])
             n = 2
             while name in inputs:
                 name, n = f"{base}_{n}", n + 1
-            inputs[name] = r
+            inputs[name] = p.ref
+            added.add(name)
         names.append(name)
-    return names
+    return names, added
+
+
+def _with_interpreter(path: Sequence[str | Tool], builder: Builder | None) -> list[str | Tool]:
+    """The interpreter's own tools come first on `PATH`."""
+    if builder is None:
+        return list(path)
+    assert builder.program is not None
+    return [Tool(_ref(builder.program.of)), *path]
 
 
 def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None, kind: str = "build") -> Node:
@@ -2666,15 +2697,13 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         conv["secrets"] = sorted(secrets)
     else:
         conv.pop("secrets", None)
-    if isinstance(conv.get("path"), (str, Node, Output)):
-        conv["path"] = [conv["path"]]  # one tool needs no list: `path=samtools`
+    if isinstance(conv.get("path"), str):
+        conv["path"] = [conv["path"]]
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))
     env: dict[str, str] = dict(conv.get("env", {}))
     group = None
     if builder is not None:
-        # The interpreter's own tools come first on PATH.
-        assert builder.program is not None
-        conv["path"] = [builder.program.of, *conv.get("path", [])]
+        conv["path"] = _with_interpreter(conv.get("path", []), builder)
     rendered = _script(conv, builder, inputs, env, stack)
     # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.
     derived = (set(inputs) - set(conv.get("inputs", {}))) | (set(env) - set(conv.get("env", {})))
@@ -2692,8 +2721,9 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         parent = rel.rsplit("/", 1)[0] if "/" in rel else "t"
         h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]
         group = f"{parent}/t-{h}"
+    tools: set[str] = set()
     if "path" in conv:
-        conv["path"] = _path_inputs(conv["path"], inputs, id)
+        conv["path"], tools = _path_inputs(conv["path"], inputs)
         derived -= set(conv["path"])  # `path=` needs them whatever the script
     if inputs:
         conv["inputs"] = inputs
@@ -2705,7 +2735,7 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         del conv["list_env"]  # the default: not written, so the graph doesn't change
     node = STATE.declare(id, kind, conv, stack, group=group)
     nd = STATE.nodes[node.id]
-    nd.builder, nd.derived = builder, derived
+    nd.builder, nd.derived, nd.tools = builder, derived, tools
     return node
 
 
