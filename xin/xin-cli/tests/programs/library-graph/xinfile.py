@@ -235,3 +235,35 @@ node = _core.emit(STATE.nodes["job"], eff(job))
 eq((node["meta"]["resources"], node["meta"]["group"]), ({"cpus": 2, "memory": "1G"}, STATE.nodes["job"].group))
 eq(_core.emit(STATE.nodes["base"], eff(base)), {"kind": "literal", "drv": {"files": {"base": "b"}}})
 xin.export("default", job)
+
+
+# Nothing is exported unless it says so.
+def declared():
+    nix = xin.flake("quiet", "github:NixOS/nixpkgs/x")
+    quiet = [
+        xin.literal("q/literal", "x"),
+        xin.ingest("q/ingest", "."),
+        xin.reference("q/reference", "."),
+        xin.fetch("q/fetch", url="https://x.org/a"),
+        nix.pkg("hello", id="q/pkg"),
+        nix.expr("q/expr", "pkgs: pkgs.hello"),
+        nix.source_node(),
+        xin.build("q/build", script="x", base=base),
+        xin.netbuild("q/netbuild", script="x", base=base),
+        sh.build("q/b", script="x"),
+        sh.netbuild("q/n", script="x"),
+        a.builder("bin/python3", base=base).script("q/script", "x"),
+        sh.build_text("q/text", "x"),
+        xin.build_text("q/text2", "x", base=base),
+        sh.symlink_join("q/join", [a]),
+        xin.symlink_join("q/join2", [a], base=base),
+        sh.pick_file("q/pick", a / "x"),
+        xin.pick_file("q/pick2", a / "x", base=base),
+    ]
+    assert STATE.exports == {}, list(STATE.exports.values())
+    assert len({getattr(n, "of", n).id for n in quiet}) == len(quiet)
+
+
+eq(exported(declared), {})
+for name in ["q/text", "q/text2", "q/script", "q/join", "q/join2", "q/pick", "q/pick2"]:
+    eq(eff(xin.node(name))["base"], "base")

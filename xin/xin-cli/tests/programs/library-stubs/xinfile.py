@@ -44,6 +44,21 @@ def expected(f):
 def function(at, stub, f):
     if signature(stub) != expected(f):
         wrong.append(f"{at}: {signature(stub)} is not {expected(f)}")
+    ret = inspect.signature(f, annotation_format=Format.STRING).return_annotation
+    ret = {"Iterator[None]": "AbstractContextManager[None]", inspect.Signature.empty: ""}.get(ret, ret)
+    if (ast.unparse(stub.returns) if stub.returns else "") != (ast.unparse(ast.parse(ret)) if ret else ""):
+        wrong.append(f"{at}: returns {ast.unparse(stub.returns) if stub.returns else None}, not {ret}")
+    if isinstance(stub, ast.AsyncFunctionDef) != inspect.iscoroutinefunction(f):
+        wrong.append(f"{at}: async or not")
+    params = inspect.signature(f, annotation_format=Format.STRING).parameters
+    a = stub.args
+    defaults = dict(zip([p.arg for p in [*a.posonlyargs, *a.args]][::-1], a.defaults[::-1], strict=False))
+    defaults |= dict(zip([p.arg for p in a.kwonlyargs], a.kw_defaults, strict=True))
+    for p in params.values():
+        if p.default is not p.empty:
+            plain = p.default is None or isinstance(p.default, (bool, int, str))
+            if ast.literal_eval(defaults[p.name]) != (p.default if plain else ...):
+                wrong.append(f"{at}: the default of {p.name}")
     doc, want = ast.get_docstring(stub) or "", inspect.getdoc(f) or ""
     fields = [p for p in expected(f) if p not in inspect.signature(f).parameters]
     if not (doc.startswith(want.strip()) if fields else doc == want.strip()):
@@ -88,6 +103,10 @@ for mod, key in [(xin, "__init__"), (xin.project, "project"), (xin.types, "types
                 wrong.append(f"{at}: its docstring differs")
             methods = {f.name: f for f in s.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))}
             values = {a.target.id for a in s.body if isinstance(a, ast.AnnAssign)}
+            if issubclass(obj, Exception) != ("Exception" in [ast.unparse(b) for b in s.bases]):
+                wrong.append(f"{at}: its bases")
+            if missing := set(obj.__annotations__) - values:
+                wrong.append(f"{at}: without {missing}")
             for attr, val in obj.__dict__.items():
                 if attr.startswith("_") or inspect.ismemberdescriptor(val) and attr not in values:
                     continue  # a slot without a type isn't for users
@@ -105,3 +124,7 @@ for mod, key in [(xin, "__init__"), (xin.project, "project"), (xin.types, "types
             assert isinstance(s, ast.AnnAssign) and s.annotation.id == type(obj).__name__, at
 assert not wrong, "\n".join(["the stubs are wrong:", *wrong])
 assert max(map(len, stubs["__init__"].splitlines())) < 200
+assert "\n    ...\n" not in stubs["__init__"].replace(":\n    ...\n", "")
+assert all(not ln.endswith(" ") for text in stubs.values() for ln in text.splitlines())
+E = _stubs._quote
+assert E("one", "  ") == '  """one"""\n' and E("one\n\ntwo", "  ") == '  """one\n\n  two\n  """\n'

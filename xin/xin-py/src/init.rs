@@ -469,4 +469,26 @@ python-version = "3.12"
             "update the example's nixpkgs to {rev}"
         );
     }
+
+    /// Parents get no header of their own, the table itself does.
+    #[test]
+    fn only_the_table_itself_gets_a_header() {
+        let mut doc = DocumentMut::new();
+        table(&mut doc, &["a", "b", "c"]).unwrap();
+        assert_eq!(doc.to_string(), "[a.b.c]\n");
+        let mut doc: DocumentMut = "a = 1\n".parse().unwrap();
+        assert_eq!(
+            table(&mut doc, &["a", "b"]).err().unwrap(),
+            "a is not a table"
+        );
+    }
+
+    #[test]
+    fn gitignore_keeps_what_is_there() {
+        let all = gitignore("");
+        assert!(all.starts_with("# xin: generated"), "{all}");
+        assert_eq!(gitignore(&all), all);
+        assert_eq!(gitignore("x"), format!("x\n{all}"));
+        assert_eq!(gitignore("x\n"), format!("x\n{all}"));
+    }
 }
