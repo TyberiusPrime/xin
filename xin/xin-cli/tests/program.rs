@@ -2012,6 +2012,64 @@ py.script("tools/pyqc", t"print(open({data / 'a.txt'}).read())", name="pyqc", ex
     );
 }
 
+/// The helper a node in a Python script needs goes below what has to come first in one: its
+/// docstring and `from __future__` imports.
+#[test]
+fn a_python_scripts_first_statements_stay_first() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+data = xin.ingest("data")
+py = sh.builder(data, "a.txt", lang="python")
+py.script("future", t'''
+    #!/usr/bin/env python3
+    """Reads {data}."""
+
+    from __future__ import (
+        annotations,
+    )
+    print(open({data / "a.txt"}).read())
+    ''', export=True)
+py.script("plain", t"import sys\nprint({data})", export=True)
+py.script("not-python", t"%magic\nprint({data})", export=True)
+"##,
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let script =
+        |n: &str| fs::read_to_string(dir.join(format!("results/{n}/bin/.{n}-wrapped"))).unwrap();
+    let future = script("future");
+    let lines: Vec<&str> = future.lines().collect();
+    assert_eq!(lines[0], "#!/usr/bin/env python3");
+    assert!(lines[1].starts_with("\"\"\"Reads _xin_p("), "{future}");
+    assert_eq!(
+        lines[2..7],
+        [
+            "",
+            "from __future__ import (",
+            "    annotations,",
+            ")",
+            "import os as _xin_os"
+        ]
+    );
+    assert!(
+        lines.last().unwrap().starts_with("print(open(_xin_p("),
+        "{future}"
+    );
+    // Nothing that comes first, or nothing we can read: at the top.
+    for n in ["plain", "not-python"] {
+        let s = script(n);
+        assert!(s.starts_with("import os as _xin_os\n"), "{s}");
+    }
+}
+
 /// D-140: `symlink_join` links each node's files under its place, relative links, first wins.
 #[test]
 fn symlink_join_merges_trees() {
