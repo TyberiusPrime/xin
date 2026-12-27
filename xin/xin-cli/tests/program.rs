@@ -173,6 +173,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         "list-directory",
         Some(&["the program can't list data: a directory comes in as a node"]),
     ),
+    ("library-code", None),
     ("listing", None),
     (
         "list-too-big",
@@ -321,7 +322,7 @@ fn programs_and_their_messages() {
             None => {
                 let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
                 assert!(
-                    graph.contains("\"sources\": [\n    \"xinfile.py\""),
+                    graph.contains("\"sources\": [\n") && graph.contains("\n    \"xinfile.py\""),
                     "{case}: {graph}"
                 );
             }
