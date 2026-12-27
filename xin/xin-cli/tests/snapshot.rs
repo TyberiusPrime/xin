@@ -1713,3 +1713,30 @@ fn outputs_are_compared_file_by_file() {
         "{out}"
     );
 }
+
+/// `xin snapshot link` shows what the snapshot's build was asked for, not all the graph has.
+#[test]
+fn a_linked_snapshot_has_what_its_build_was_asked_for() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[("a", "r1", "cat $in_r > f"), ("b", "r2", "cat $in_r > f")],
+    );
+    assert!(xin(dir, &["build"]).status.success());
+    assert!(xin(dir, &["build", "a"]).status.success());
+    for (snap, to, jobs) in [("HEAD", "one", &["a"][..]), ("HEAD~1", "both", &["a", "b"])] {
+        let o = xin(dir, &["snapshot", "link", snap, to]);
+        assert!(o.status.success(), "{}", text(&o));
+        for j in ["a", "b"] {
+            assert_eq!(
+                dir.join(to).join(j).join("f").exists(),
+                jobs.contains(&j),
+                "{to} {j}"
+            );
+        }
+    }
+}

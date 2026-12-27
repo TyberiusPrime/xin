@@ -45,3 +45,57 @@ pub(crate) fn no_writes() -> bool {
     );
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind::PermissionDenied;
+
+    use fs_err as fs;
+
+    #[test]
+    fn a_fenced_thread_reads_and_does_not_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old");
+        fs::write(&old, "x").unwrap();
+        // Only that thread: the fence can't be taken down.
+        let fenced = std::thread::scope(|s| {
+            s.spawn(|| {
+                if !super::no_writes() {
+                    return false;
+                }
+                let denied = |r: std::io::Result<()>| r.unwrap_err().kind() == PermissionDenied;
+                assert!(denied(fs::write(tmp.path().join("new"), "")));
+                assert!(denied(fs::write(&old, "y")));
+                assert!(denied(fs::remove_file(&old)));
+                assert!(denied(fs::rename(&old, tmp.path().join("moved"))));
+                assert!(denied(fs::create_dir(tmp.path().join("dir"))));
+                assert_eq!(fs::read_to_string(&old).unwrap(), "x");
+                fs::write("/dev/null", "x").unwrap();
+                // So is what it starts.
+                let sh = std::process::Command::new("sh")
+                    .args(["-c", "echo y 2>/dev/null > \"$0\""])
+                    .arg(&old)
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(!sh.success());
+                true
+            })
+            .join()
+            .unwrap()
+        });
+        // Where the kernel has Landlock, it holds. (LANDLOCK_CREATE_RULESET_VERSION is 1.)
+        // SAFETY: with this flag, landlock_create_ruleset(2) only gives its version.
+        let version = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                std::ptr::null::<libc::c_void>(),
+                0usize,
+                1u32,
+            )
+        };
+        assert_eq!(fenced, version > 0, "Landlock version {version}");
+        assert_eq!(fs::read_to_string(&old).unwrap(), "x");
+        fs::write(tmp.path().join("new"), "").unwrap();
+    }
+}
