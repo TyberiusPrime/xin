@@ -417,8 +417,8 @@ def _report(e: BaseException) -> None:
 def _error_text(e: BaseException) -> str:
     from ._core import XinError
 
-    if isinstance(e, XinError) and "\n  " in str(e):  # already says where
-        return "\n".join([str(e), *_notes(e)])
+    if isinstance(e, XinError) and "\n  " in _text(e):  # already says where
+        return "\n".join([_text(e), *_notes(e)])
     if isinstance(e, LintError):
         return f"the program breaks a rule of the loader:\n{e}"
     return _traceback(e)
@@ -428,6 +428,14 @@ def _kind(e: BaseException) -> str:
     from ._core import XinError
 
     return "" if isinstance(e, XinError) else f"{type(e).__name__}: "
+
+
+def _text(e: BaseException) -> str:
+    """The exception's message: `str` of it may fail too, being the program's code."""
+    try:
+        return str(e)
+    except Exception as x:  # noqa: BLE001
+        return f"<str() failed: {type(x).__name__}>"
 
 
 def _notes(e: BaseException) -> list[str]:
@@ -447,7 +455,7 @@ def _traceback_short(e: BaseException) -> str:
             line = linecache.getline(fn, tb.tb_lineno).strip()
             lines.append(f"    {_core_show_path(fn)}:{tb.tb_lineno}   {line}")
         tb = tb.tb_next
-    return "\n".join(["Traceback (most recent call last):", *lines, f"{_kind(e)}{e}"] if lines else [f"{_kind(e)}{e}"])
+    return "\n".join(["Traceback (most recent call last):", *lines, f"{_kind(e)}{_text(e)}"] if lines else [f"{_kind(e)}{_text(e)}"])
 
 
 _CAUSE = "The above exception was the direct cause of the following exception:"
@@ -478,7 +486,7 @@ def _traceback(e: BaseException) -> str:
         frames = _frames(x)
         if frames:
             out += ["Traceback (most recent call last):", *frames]
-        out += [f"{_kind(x)}{x}", *_notes(x)]
+        out += [f"{_kind(x)}{_text(x)}", *_notes(x)]
         if isinstance(x, BaseExceptionGroup):  # a task group's: what went wrong is in it
             subs: tuple[BaseException, ...] = x.exceptions  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
             for k, sub in enumerate(subs[:_SUBS_MAX], 1):
