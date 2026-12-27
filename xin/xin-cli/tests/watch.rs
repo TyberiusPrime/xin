@@ -691,9 +691,14 @@ fn edited_sources_are_a_new_version() {
     assert_eq!(fs::read_to_string(&result).unwrap(), "11");
 
     let mut edit = |what: &str, says: &str, gives: &str, f: &dyn Fn()| {
+        // Its own writes wake it too, and that look would find this change.
+        w.quiet(1000);
         f();
         let line = w.until("new version", 10);
         assert!(line.contains(says), "{what}: {line}");
+        // Each run stands apart.
+        let before = w.seen.iter().rev().nth(1).unwrap();
+        assert_eq!(before, "", "{what}: {:?}", w.seen);
         w.until("watching for changes", 60);
         assert_eq!(fs::read_to_string(&result).unwrap(), gives, "{what}");
     };
