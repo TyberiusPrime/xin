@@ -769,8 +769,10 @@ fn a_broken_graph_is_waited_out() {
     fs::write(&json, "{").unwrap();
     let mut w = Watching::start(dir);
     w.until("nothing runs: watching for changes", 60);
-    let start = w.seen.join("\n");
-    assert!(start.contains("xin.json: "), "{start}");
+    // The error is on stderr: it may come after.
+    if !w.seen.iter().any(|l| l.contains("xin.json: ")) {
+        w.until("xin.json: ", 10);
+    }
     // Still broken: tried again, and said again.
     fs::write(&json, "{}").unwrap();
     w.until("xin.json changed: trying again", 10);
