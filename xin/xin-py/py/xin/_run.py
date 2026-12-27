@@ -13,7 +13,7 @@ import os
 import re
 import sys
 import textwrap
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from types import ModuleType
 from typing import Any
 
@@ -337,6 +337,47 @@ def _message(level: str, text: str) -> None:
     _xin.send(json.dumps({"t": "message", "level": level, "text": text}))
 
 
+def _run_async(main: Coroutine[Any, Any, object]) -> None:
+    """Run `main()`. Tasks it started must be done by then, and their errors seen: what they
+    didn't declare would be missing from the graph, without a word."""
+    import asyncio
+
+    from . import _core
+
+    tasks: list[asyncio.Task[Any]] = []
+
+    def start(loop: asyncio.AbstractEventLoop, coro: Any, **kw: Any) -> asyncio.Task[Any]:
+        tasks.append(asyncio.Task(coro, loop=loop, **kw))
+        return tasks[-1]
+
+    loop = asyncio.new_event_loop()
+    loop.set_task_factory(start)
+    try:
+        loop.run_until_complete(main)
+        # `_log_traceback`: nobody has asked for the task's exception.
+        lost = [t for t in tasks if t.done() and not t.cancelled() and t._log_traceback]  # type: ignore[attr-defined]  # pyright: ignore
+        errors = [e for t in lost if (e := t.exception()) is not None]
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise BaseExceptionGroup("tasks that main() didn't await failed", errors)
+        for t in tasks:
+            if not t.done() and not t.cancelling():
+                coro: Any = t.get_coro()
+                stack = tuple(_core.Frame(f, n) for f, n, _ in reversed(coro.cr_origin or ()) if _is_user(f))
+                raise _core.XinError(
+                    f"main() returned while a task it started, {coro.__qualname__}(), was still running: "
+                    f"await it (or use an asyncio.TaskGroup)\n{_core.where(stack, 'started')}"
+                )
+    finally:
+        for t in tasks:  # reported above, or main's own error is: asyncio needn't log them
+            if not t.done():
+                t._log_destroy_pending = False  # type: ignore[attr-defined]  # pyright: ignore
+            elif not t.cancelled():
+                t.exception()
+        loop.close()
+
+
 def _unawaited_reads() -> None:
     """Report the reads the program made but never awaited: their answers are lost."""
     from . import _core
@@ -584,13 +625,7 @@ def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
         spec.loader.exec_module(mod)
         fn = getattr(mod, "main", None)
         if inspect.iscoroutinefunction(fn):
-            import asyncio
-
-            loop = asyncio.new_event_loop()
-            try:
-                loop.run_until_complete(fn())
-            finally:
-                loop.close()
+            _run_async(fn())
             _unawaited_reads()
         elif callable(fn):
             fn()
