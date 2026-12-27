@@ -579,6 +579,21 @@ root = "mine"
         assert_eq!(text, pyproject("", &[], &entries(new)).unwrap().0);
     }
 
+    /// `pyright = {..}` is a table too, as `xin init` takes it.
+    #[test]
+    fn an_inline_pyright_table() {
+        let old = "[tool]\npyright = { pythonVersion = \"3.14\" }\n";
+        let entries = [e("a", "p", None)];
+        let (text, _) = pyproject(old, &[], &entries).unwrap();
+        let env = "executionEnvironments = [{ root = \"a\", extraPaths = [\"p\"] }]";
+        assert_eq!(
+            text,
+            format!("[tool]\npyright = {{ pythonVersion = \"3.14\" , {env} }}\n")
+        );
+        let (again, before) = pyproject(&text, &["a".into()], &entries).unwrap();
+        assert_eq!((again, &before["a"]), (text, &entries[0]));
+    }
+
     #[test]
     fn a_new_pyproject() {
         let (text, _) = pyproject("", &[], &[e("a", "p", None)]).unwrap();
