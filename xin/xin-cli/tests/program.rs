@@ -447,6 +447,32 @@ fn programs_and_their_messages() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Python writes `__pycache__` beside a module it imports: into `.xin/py`, for one imported
+/// through the links there. The next run replaces its links, and leaves that.
+#[test]
+fn a_pycache_beside_the_module_links() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/helper.py"), "X = 1\n").unwrap();
+    let program = "import xin\nxin.use(\"lib/helper.py\")\n";
+    fs::write(dir.join("xinfile.py"), program).unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let py = dir.join(".xin/py");
+    assert!(py.join("helper.py").is_symlink());
+    fs::create_dir(py.join("__pycache__")).unwrap();
+    fs::write(py.join("__pycache__/helper.cpython-314.pyc"), "x").unwrap();
+    fs::write(dir.join("xinfile.py"), "import xin\n").unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!py.join("helper.py").is_symlink());
+    assert!(py.join("__pycache__/helper.cpython-314.pyc").exists());
+}
+
 /// `expr` as a t-string: Python values become Nix values; a plain string is used as written.
 #[test]
 fn nix_expr_values() {
