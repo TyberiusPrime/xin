@@ -2026,7 +2026,8 @@ outputs of each.
   where `J` is the language's inline read of the file (python `json`, perl `JSON::PP`, both
   built in; R `jsonlite`, which the interpreter's environment must have). Other values are
   inserted as text (`{n}`, and `{name!r}` for a Python string literal). In shell, as before:
-  `$in_x`. Braces of the language itself are doubled (`{{`), as in every t-string; inside a
+  `$in_x`; `${in_x}` where a letter, digit or `_` follows (`{x}_sorted`), which would otherwise
+  name another, empty variable. Only there: the script is part of the job's identity. Braces of the language itself are doubled (`{{`), as in every t-string; inside a
   Python f-string, `f"{{{x}}}"` renders `f"{<expr>}"`.
   The job writes the code to `/tmp/xin-script.<ext>` and runs `<interpreter>
   /tmp/xin-script.<ext> <args>`, so error messages name a real file, and stdin stays free.
@@ -4747,6 +4748,11 @@ build.
 - **Answers point into the store:** a job's outputs as its status names them (store objects,
   Nix paths), not the view, which a later version rewrites. `.xin/views/xin-ifd/` is still
   written when a version is done (D-112).
+- **Tasks end before `main` does** (implemented: `_run_async` in `xin-py/py/xin/_run.py`). A task
+  still running when `main` returns, or one that failed without anyone asking for its error, is an
+  error: the nodes it didn't declare would be missing from the graph without a word. A cancelled
+  task is fine. So is an error the program looked at (`task.exception()`, `gather(…,
+  return_exceptions=True)`).
 - Long jobs behind reads are the user's choice: under `xin watch` a save restarts the program
   and its build (D-110), as before.
 - Not: sending each read the moment it is asked. The program's own time is short next to the
