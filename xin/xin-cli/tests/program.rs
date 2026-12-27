@@ -182,6 +182,20 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-stubs", None),
     ("listing", None),
     (
+        "main-yields",
+        Some(&[
+            "error: main() has a `yield`",
+            "defined:\n    xinfile.py:4   def main():",
+        ]),
+    ),
+    (
+        "main-yields-async",
+        Some(&[
+            "error: main() has a `yield`",
+            "defined:\n    xinfile.py:4   async def main():",
+        ]),
+    ),
+    (
         "task-left-running",
         Some(&[
             "main() returned while a task it started, sample(), was still running",
