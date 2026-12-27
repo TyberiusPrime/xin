@@ -368,7 +368,7 @@ def _report(e: BaseException) -> None:
     from ._core import XinError
 
     if isinstance(e, XinError) and "\n  " in str(e):  # already says where
-        _message("error", str(e))
+        _message("error", "\n".join([str(e), *_notes(e)]))
         return
     if isinstance(e, LintError):
         _message("error", f"the program breaks a rule of the loader:\n{e}")
@@ -384,6 +384,11 @@ def _kind(e: BaseException) -> str:
     from ._core import XinError
 
     return "" if isinstance(e, XinError) else f"{type(e).__name__}: "
+
+
+def _notes(e: BaseException) -> list[str]:
+    """What `e.add_note` added, as Python shows it: below the message."""
+    return [str(n) for n in getattr(e, "__notes__", [])]
 
 
 def _traceback_short(e: BaseException) -> str:
@@ -429,7 +434,7 @@ def _traceback(e: BaseException) -> str:
         frames = _frames(x)
         if frames:
             out += ["Traceback (most recent call last):", *frames]
-        out.append(f"{_kind(x)}{x}")
+        out += [f"{_kind(x)}{x}", *_notes(x)]
     return "\n".join(out)
 
 
