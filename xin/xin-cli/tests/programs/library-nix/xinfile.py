@@ -124,7 +124,7 @@ assert expr.endswith('(xin_pkgs: [ (xin_pkgs."q")."out" (xin_pkgs."q")."dev" ]) 
 
 src, two = xin.literal("src", "s"), xin.literal("two", "t")
 ins = pkgs.with_(inputs={"src": src})
-assert fields(ins.expr("i", "_: inputs.src", inputs={"src": xin.node("src"), "more": two}))[3] == {"src": "src", "more": "two"}
+assert fields(ins.expr("i", "_: inputs.src", inputs={"src": xin.node("src"), "more": two}))[3] == {"src": "src:out/src", "more": "two:out/two"}
 fails("'src' is already an input of these packages, another node", ins.expr, "j", "_: 1", inputs={"src": two})
 fails("'src' is already an input", ins.with_, inputs={"src": src.out("doc")})
 fails("a dict of names to nodes, not list", pkgs.with_, inputs=[src])

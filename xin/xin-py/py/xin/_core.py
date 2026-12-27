@@ -903,12 +903,18 @@ def file_name(job: str) -> str | None:
     return n.fields.get("name") if n is not None and n.kind in ("ingest", "reference", "fetch") else None
 
 
+def sole_file(job: str) -> str | None:
+    """The path of the file in its output that the node `job` stands for: of an ingest, reference
+    or fetch of a file, or a literal with one file (D-85); `None` for any other node."""
+    return file_name(job) or literal_file(Node(job))
+
+
 def _in_ref(v: object, at: str = "") -> str:
-    """`_ref` for an input: of an ingest, reference or fetch of a file, the file in its output
+    """`_ref` for an input: of a node that stands for a file (`sole_file`), the file in its output
     (`"<job>:out/<name>"`, D-181), so `$in_<name>` is `…/<name>`, alone in its directory."""
     r = _ref(v, at)
     job = r.removesuffix(":out")
-    if ":" not in job and (name := file_name(job)) is not None:
+    if ":" not in job and (name := sole_file(job)) is not None:
         return f"{job}:out/{name}"
     return r
 
@@ -2170,8 +2176,8 @@ def _one_file(v: object, expression: str) -> str | None:
     if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", path):
         raise XinError(
             f"{{{expression}}}: a literal with one file is that file in a script, but {path!r} can't go into a "
-            "script unquoted (letters, digits and ._+@%=,:-/ only); rename the file, or use the directory: "
-            f'"$in_<name>/{path}" with inputs=, or {{{expression}.path(…)}} for a plain name'
+            "script unquoted (letters, digits and ._+@%=,:-/ only); rename the file, or give it in inputs= "
+            "and write \"$in_<name>\", in quotes"
         )
     return path
 
@@ -2257,7 +2263,7 @@ def render(
         if by_label is not None or _is_ref(v) or spec == "labels":
             if item.conversion:
                 raise XinError(f"{{{item.expression}!{item.conversion}}}: a node can't be converted")
-            want = by_label if by_label is not None else _input(v)
+            want = by_label if by_label is not None else _input(v) if sub is None else _ref(v)
             name = _name(item.expression)
             if sub is not None and (left := _SLASH.match(item.expression)):
                 name = _name(left.group(1))  # `{data / name}`: the input is `data` (D-123)

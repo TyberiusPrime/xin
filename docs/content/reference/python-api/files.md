@@ -60,14 +60,12 @@ where a node's path is known.
 
 **Using it**: what a literal stands for depends on where it is used.
 
-- In a script, `args=` and reads, a literal with **one** file is that file:
-  `cp {pyproject} .` copies `pyproject.toml`, and `await xin.read_toml(pyproject)` reads
-  it.
-- A literal with **several** files is the directory there: `{spec}` is the directory, and
+- A literal with **one** file is that file: `cp {pyproject} .` copies `pyproject.toml`,
+  and `await xin.read_toml(pyproject)` reads it. The same in a list or dict of nodes, in
+  `args=` and `inputs=` (`"$in_cfg"`), and in a Nix expression (`"${inputs.cfg}"`).
+- A literal with **several** files is the directory: `{spec}` is the directory, and
   `{spec.path("src/env/__init__.py")}` a file in it.
-- In `inputs=` and Nix expressions it is **always the directory**, one file or several
-  (unlike an ingested file). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
-  script, `"${inputs.cfg}/cfg.toml"` in Nix.
+- `base=` and `path=` take a directory, so there it is always that; so is an export.
 
 ## `xin.build_text` {#build_text}
 

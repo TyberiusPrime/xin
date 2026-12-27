@@ -269,14 +269,12 @@ def literal(
 
     **Using it**: what a literal stands for depends on where it is used.
 
-    - In a script, `args=` and reads, a literal with **one** file is that file:
-      `cp {pyproject} .` copies `pyproject.toml`, and `await xin.read_toml(pyproject)` reads
-      it.
-    - A literal with **several** files is the directory there: `{spec}` is the directory, and
+    - A literal with **one** file is that file: `cp {pyproject} .` copies `pyproject.toml`,
+      and `await xin.read_toml(pyproject)` reads it. The same in a list or dict of nodes, in
+      `args=` and `inputs=` (`"$in_cfg"`), and in a Nix expression (`"${inputs.cfg}"`).
+    - A literal with **several** files is the directory: `{spec}` is the directory, and
       `{spec.path("src/env/__init__.py")}` a file in it.
-    - In `inputs=` and Nix expressions it is **always the directory**, one file or several
-      (unlike an ingested file). Add the file name yourself: `"$in_cfg/cfg.toml"` in a
-      script, `"${inputs.cfg}/cfg.toml"` in Nix.
+    - `base=` and `path=` take a directory, so there it is always that; so is an export.
     """
     stack = user_stack()
     if isinstance(text, Mapping):
@@ -848,8 +846,8 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
         nm = name or job.rsplit("/", 1)[-1].replace("-", "_").replace(".", "_")
         if kind is None:
             raise XinError(f"xin.use: nothing to import from {job}:{out}: it has nothing at {loc}\n{where(stack, 'used')}")
-        if (file := _core.file_name(job)) is not None and os.path.join(loc, file) in _code.SOURCES:
-            loc = os.path.join(loc, file)  # a fetched file (D-182)
+        if out == "out" and (file := _core.sole_file(job)) is not None and os.path.join(loc, file) in _code.SOURCES:
+            loc = os.path.join(loc, file)  # a fetched file (D-182), a literal's
         elif kind == "dir" and os.path.join(loc, "__init__.py") not in _code.SOURCES:
             if os.path.join(loc, f"{nm}.py") in _code.SOURCES:
                 loc = os.path.join(loc, f"{nm}.py")

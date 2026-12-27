@@ -24,7 +24,7 @@ from ._core import (
     _holds_xin,  # pyright: ignore[reportPrivateUsage]
     _is_ref,  # pyright: ignore[reportPrivateUsage]
     dedent,
-    file_name,
+    sole_file,
     no_here,
     unawaited,
     user_stack,
@@ -410,7 +410,8 @@ def pick_file(
             if isinstance(file, SubPath):
                 name = file.sub.removesuffix("/").rsplit("/", 1)[-1]
             elif isinstance(file, Node) or file.name == "out":
-                name = file_name(file.id)
+                name = sole_file(file.id)
+                name = name and name.rsplit("/", 1)[-1]
             if name is None:
                 name = id.rstrip("/").rsplit("/", 1)[-1]
         if not isinstance(name, str) or name in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._+@%=,:-]+", name):  # pyright: ignore[reportUnnecessaryIsInstance]

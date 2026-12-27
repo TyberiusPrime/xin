@@ -2669,8 +2669,13 @@ script is de-indented) and invisible to editors. As a node it is data like any o
   next to the text, so an editor's injection query can pick the language from the extension.
 - **In a script, a literal with one file is that file:** `{pyproject}` renders as
   `$in_pyproject/pyproject.toml` (as `.path("pyproject.toml")` would), so `cp {pyproject} .`
-  needs no name. Several files: the directory. In `inputs=` and Nix expressions it is always the
-  directory: the store object doesn't change, only what the script names. Reads (D-67) do the
+  needs no name. Several files: the directory. The same holds wherever it is an input:
+  in a list or dict, in `args=`, `inputs=` and Nix expressions, where the graph names it
+  `"<job>:out/<path>"`, as an ingested file (D-181; `sole_file` in `xin-py`; the tests
+  `a_one_file_literal_is_a_file_for_jobs` and `literal-is-its-file`). (At first `inputs=`, Nix and
+  lists had the directory.) `{pyproject}` alone keeps its text, which names the file in the
+  directory: it is the same file, and the recipes of the jobs that have one stay as they are. The store
+  object doesn't change. `base=` and `path=` take the directory. Reads (D-67) do the
   same: `await xin.read_toml(pyproject)` reads the file; `xin.ls` still lists the directory.
 - **Not:** promoting `script=t"…"` to a literal (the script is the recipe's command, and its
   shape drives D-53's groups), nor taking t-strings as inputs directly. (A long script is one
@@ -4592,7 +4597,7 @@ can't read it, and it differed from the same file in code from a node (`node / "
   (a whole store path). Recipes without them are as before: their hashes hold.
 - **Costs:** a job that gets an ingested or referenced file runs once more (its recipe has the
   name now).
-- **Not (yet):** a one-file literal in `inputs=` stays the directory (D-85).
+- A one-file literal is named the same way (D-85).
 
 **D-165. `xin check <targets>` checks the targets, not what they need** (refines D-93;
 implemented: `scope` in `xin-cli/src/check.rs`; the test
