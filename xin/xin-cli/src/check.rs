@@ -587,8 +587,16 @@ fn evidences<'a>(
         let ev = match (sc.ih(id), sc.claims(store, id)) {
             (None, _) => Err(format!("no recipe in that build (state {state})")),
             (_, Err(why)) => Err(why),
-            (Some(ih), Ok(claims)) => evidence(store, claims, &ih)?
-                .ok_or_else(|| format!("no result to compare with (state {state})")),
+            (Some(ih), Ok(claims)) => evidence(store, claims, &ih)?.ok_or_else(|| {
+                let held = sc.entries.get(id).map_or("", |e| str_of(e, "store"));
+                if held.is_empty() || sc.placed(id) == Some(held) {
+                    return format!("no result to compare with (state {state})");
+                }
+                format!(
+                    "its result is in store {held}, where the graph doesn't place it \
+                     (`xin store locations makeitso` puts it where it belongs)"
+                )
+            }),
         };
         out.insert(id.clone(), ev);
     }
