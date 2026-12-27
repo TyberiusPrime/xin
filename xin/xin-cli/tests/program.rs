@@ -179,6 +179,8 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-nix", None),
     ("library-reads", None),
     ("listing", None),
+    ("main-is-a-node", None),
+    ("main-partial", None),
     (
         "list-too-big",
         Some(&[
