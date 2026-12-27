@@ -871,7 +871,9 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
 def _use_here(source: Here, name: str | None, stack: _core.Stack) -> Code:
     """`xin.use(xin.here("helper.py"))` in code from a node (D-162): code in the same output,
     whose files came along with it."""
-    root = next(r for r, o in _core.USED_OUTPUTS.items() if o is source.at)
+    assert source.at is not None  # `use` asks only then
+    at = _core.job_output(source.at)
+    root = next(r for r, o in _core.USED_OUTPUTS.items() if _core.job_output(o) == at)
     loc = os.path.join(root, source.sub) if source.sub else root
     if loc not in _code.SOURCES and (loc not in _code.DIRS or os.path.join(loc, "__init__.py") not in _code.SOURCES):
         raise XinError(f"xin.use: {source!r}: no .py file or package there\n{where(stack, 'used')}")
