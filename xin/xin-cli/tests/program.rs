@@ -180,6 +180,8 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("library-reads", None),
     ("library-files", None),
     ("library-stubs", None),
+    ("library-core", None),
+    ("library-report", None),
     ("listing", None),
     (
         "deep-recursion",
