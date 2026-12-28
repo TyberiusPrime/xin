@@ -4083,6 +4083,8 @@ per job by its arguments.
 - **The program** writes the launcher line with `"$@"` (`exec $in_builder/bin/python3 $in_script
   "$@"`), so it is the same text for all jobs of one definition. `{x:env}` in an argument is
   its value, `{x:labels}` the labels' text: nothing is left for a shell to expand.
+  Labels are a dict's keys: of anything else, here or in a script, they are an error (in a
+  script they were a variable that is never set).
 - **A fork host** gets the arguments as a list and appends them to the body's path; only that
   path (`$in_script`, `/tmp/xin-script.py`) is still expanded by the base's shell.
 - Jobs with `args=` get a new IH once (the arguments moved from the script into argv).

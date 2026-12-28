@@ -2264,6 +2264,8 @@ def render(
             if item.conversion:
                 raise XinError(f"{{{item.expression}!{item.conversion}}}: a node can't be converted")
             want = by_label if by_label is not None else _input(v) if sub is None else _ref(v)
+            if spec == "labels" and not isinstance(want, dict):
+                raise XinError(f"`{{{item.expression}:labels}}`: the keys of a dict of nodes, which this isn't")
             name = _name(item.expression)
             if sub is not None and (left := _SLASH.match(item.expression)):
                 name = _name(left.group(1))  # `{data / name}`: the input is `data` (D-123)
@@ -2403,7 +2405,7 @@ def render_args(args: list[Arg], inputs: dict[str, Any], env: dict[str, str]) ->
                     shapes.append(p)
                     continue
                 v = p.value
-                if isinstance(v, (list, tuple, Mapping)) and _is_ref(v):
+                if isinstance(v, (list, tuple, Mapping)) and _is_ref(v) and p.format_spec != "labels":
                     raise XinError(
                         f"args[{n}]: {{{p.expression}}} is a list of nodes, which is several arguments, not part of "
                         f"one: give it as an item of its own (args=[{p.expression}, …])"
