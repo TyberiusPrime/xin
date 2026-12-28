@@ -2839,6 +2839,62 @@ fn gc_keeps_the_nix_paths_of_snapshots() {
     }
 }
 
+/// D-192: a copied Nix path is read again, not looked up; an archive is whole only with all of
+/// its copies, which the records alone don't say.
+#[test]
+fn a_nix_archive_is_checked_against_its_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let NixSnapshot {
+        s,
+        tool,
+        lib,
+        source,
+        ..
+    } = nix_snapshot(tmp.path());
+    for (p, oh) in [&tool, &lib, &source] {
+        let mut rec = s.nix_import(p).unwrap().unwrap();
+        // Caches the hash of the undamaged copy, as archiving does.
+        rec.nar_hash = s.object_nar_hash(oh).unwrap();
+        s.put_nix_import(&rec).unwrap();
+        assert_eq!(s.check_nix_copy(p).unwrap(), None);
+    }
+    let a = s.nix_archive(&tool.0).unwrap().unwrap();
+    let all = [&tool.0, &lib.0, &source.0].map(Clone::clone);
+    assert_eq!(s.nix_archive_closure(&a).unwrap(), all.into());
+    assert!(s.nix_archived(&tool.0).unwrap());
+    assert!(!s.nix_archived(&lib.0).unwrap(), "copied, not archived");
+
+    // Damaged: its size and records are as before, and so is the cached hash.
+    let file = s.object_path(&lib.1).join("data.tsv");
+    fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+    fs::write(&file, "bil").unwrap();
+    let want = s.nix_import(&lib.0).unwrap().unwrap().nar_hash;
+    match s.check_nix_copy(&lib.0).unwrap() {
+        Some(NixFault::Damaged { want: w, got }) => assert!(w == want && got != want),
+        f => panic!("{f:?}"),
+    }
+
+    // Gone, with its record left: the archive isn't whole any more.
+    fs::remove_file(s.manifest_path(&source.1)).unwrap();
+    assert_eq!(
+        s.check_nix_copy(&source.0).unwrap(),
+        Some(NixFault::Missing(source.1))
+    );
+    assert!(!s.nix_archived(&tool.0).unwrap());
+
+    let mut rec = s.nix_import(&source.0).unwrap().unwrap();
+    rec.mode = ImportMode::Rooted;
+    s.put_nix_import(&rec).unwrap();
+    assert_eq!(s.check_nix_copy(&source.0).unwrap(), Some(NixFault::Rooted));
+    fs::remove_file(s.nix_record_path(&source.0)).unwrap();
+    assert_eq!(
+        s.check_nix_copy(&source.0).unwrap(),
+        Some(NixFault::NotImported)
+    );
+    // Still part of the archive.
+    assert!(s.nix_archive_closure(&a).unwrap().contains(&source.0));
+}
+
 /// A record that can't be read says nothing of what it keeps, so a GC stops at it: the
 /// objects it names may be nowhere else.
 #[test]

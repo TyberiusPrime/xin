@@ -1037,8 +1037,9 @@ Format per entry:
   The archive also keeps Nix's build log, which `xin job log <nix node>` then reads from the
   store.
   - **Not yet:** putting a copy back into a Nix store (planned via a NAR and
-    `nix-store --import`), and restoring or checking an archive offline
-    (a planned `xin store nix verify-archive`). Copies aren't deduplicated across paths: two
+    `nix-store --import`), and restoring an archive or rebuilding from it
+    offline (planned: `xin store nix verify --eval`, `--rebuild`, D-192). `xin store nix verify`
+    checks that every copy is there and undamaged. Copies aren't deduplicated across paths: two
     nixpkgs revisions cost two copies of the source.
 - **Refs:** D-14, D-35, D-50, D-100, D-106; `xin-sandbox/src/nix/archive.rs`,
   `xin-store/src/nix.rs`, `xin-cli/tests/nix_archive.rs`.

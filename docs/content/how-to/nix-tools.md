@@ -173,6 +173,18 @@ For each tool this copies into the xin store:
   flake's source with all its inputs (nixpkgs included), so it can be built again later;
 - Nix's build log, which `xin job log <nix node>` then shows from the store.
 
-Run it again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
+Later, or after copying the store elsewhere, check that all of it is still there, undamaged:
+
+```console
+$ xin store nix verify             # every nix node of xin.lock
+$ xin store nix verify tools/base  # only the pins these jobs use
+```
+
+This reads every copy and compares it with the hash Nix recorded, without Nix or the network.
+`xin store nix archive` copies again what is missing. `verify` doesn't rebuild anything, so it
+can't tell whether what was archived is enough to: a flake that builds something while it is
+being evaluated (import from derivation) may need more.
+
+Run `archive` again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
 doesn't have any more, the network); using the copies doesn't. A
 [pruned clone](../publish/) warns when a tool is not archived.

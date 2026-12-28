@@ -64,7 +64,7 @@ pub use history_prune::{PruneMarker, PruneOptions, PruneReport};
 pub use ingest::Ingested;
 pub use keep::PinsUsed;
 pub use lock::{LockEntry, LockError, LockFile};
-pub use nix::{ImportMode, NixArchive, NixImport, NixPath};
+pub use nix::{ImportMode, NixArchive, NixFault, NixImport, NixPath};
 pub use place::{
     Content, Opts, place_atomically_first_wins, place_atomically_overwrite, sibling_tmp,
 };

@@ -10,7 +10,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 use xin_store::{
-    LockFile, Log, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value,
+    LockFile, Log, NixArchive, NixFault, NixImport, NixPath, Pass, Report, Store, Value, from_value,
 };
 
 use super::{
@@ -165,6 +165,79 @@ pub struct Archived {
     pub copied_bytes: u64,
 }
 
+/// The pinned paths of `node` without an archive, or whose archive has lost copies (or can't
+/// be read): what [`archive`] makes anew.
+pub fn unarchived<'a>(store: &Store, node: &'a Pinned) -> Vec<&'a NixPath> {
+    let done = |p: &NixPath| store.nix_archived(p).unwrap_or(false);
+    node.paths.iter().filter(|p| !done(p)).collect()
+}
+
+/// What [`verify`] found of one pinned path.
+#[derive(Clone, Debug)]
+pub struct Verified {
+    pub path: NixPath,
+    /// Nix paths its archive consists of.
+    pub paths: usize,
+    /// What is wrong, by path.
+    pub faults: Vec<(NixPath, NixFault)>,
+}
+
+/// Copies already read, and what was wrong with them: tools share most of their paths.
+#[derive(Default)]
+pub struct Checked {
+    faults: BTreeMap<NixPath, Option<NixFault>>,
+    /// The NAR size of the copies read.
+    pub bytes: u64,
+}
+
+impl Checked {
+    /// How many Nix paths were looked at.
+    pub fn paths(&self) -> usize {
+        self.faults.len()
+    }
+
+    fn check(&mut self, store: &Store, p: &NixPath) -> Result<Option<NixFault>> {
+        if let Some(f) = self.faults.get(p) {
+            return Ok(f.clone());
+        }
+        let fault = store.check_nix_copy(p).pass()?;
+        if matches!(fault, None | Some(NixFault::Damaged { .. }))
+            && let Some(rec) = store.nix_import(p).pass()?
+        {
+            self.bytes += rec.nar_size;
+        }
+        self.faults.insert(p.clone(), fault.clone());
+        Ok(fault)
+    }
+}
+
+/// Is everything the archive of the pinned path `p` consists of here, as Nix had it (D-192)?
+/// Reads every copy; needs neither Nix nor the network.
+pub fn verify(store: &Store, p: &NixPath, checked: &mut Checked) -> Result<Verified> {
+    let mut v = Verified {
+        path: p.clone(),
+        paths: 0,
+        faults: Vec::new(),
+    };
+    let Some(a) = store.nix_archive(p).pass()? else {
+        v.faults.push((p.clone(), NixFault::NotArchived));
+        return Ok(v);
+    };
+    let closure = store.nix_archive_closure(&a).pass()?;
+    v.paths = closure.len();
+    for q in closure {
+        if let Some(f) = checked.check(store, &q)? {
+            v.faults.push((q, f));
+        }
+    }
+    if let Some(log) = a.log
+        && store.read_log_bytes(&log).is_none()
+    {
+        v.faults.push((p.clone(), NixFault::NoLog(log)));
+    }
+    Ok(v)
+}
+
 /// Archive the pinned paths of `node` that aren't archived yet (D-106). Returns one entry
 /// per path archived now.
 pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
@@ -179,11 +252,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
             store.put_nix_archive(&a).pass()?;
         }
     }
-    let todo: Vec<&NixPath> = node
-        .paths
-        .iter()
-        .filter(|p| !matches!(store.nix_archive(p), Ok(Some(_))))
-        .collect();
+    let todo = unarchived(store, node);
     if todo.is_empty() {
         return Ok(Vec::new());
     }

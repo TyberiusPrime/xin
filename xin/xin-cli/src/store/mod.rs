@@ -1,6 +1,6 @@
 //! `xin store …`: create, list, remove and repair stores, collect garbage (`gc.rs`) and prune
 //! the history with it (`prune.rs`), make pruned clones (`pruned_clone.rs`), forget results (`forget.rs`),
-//! check where results are (`locations.rs`), archive Nix paths (`nix.rs`).
+//! check where results are (`locations.rs`), archive Nix paths and check the archives (`nix.rs`).
 
 mod forget;
 pub(crate) mod gc;

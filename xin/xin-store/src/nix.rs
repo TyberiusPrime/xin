@@ -265,6 +265,25 @@ impl From<NixArchiveRec> for NixArchive {
     }
 }
 
+/// What is wrong with a path of a Nix archive (D-192).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NixFault {
+    #[error("not archived")]
+    NotArchived,
+    #[error("not imported into this store")]
+    NotImported,
+    #[error("only rooted in this host's /nix/store, not copied")]
+    Rooted,
+    #[error("its copy {0} is not in the store")]
+    Missing(Oh),
+    #[error("damaged: its NAR hash is {got}, Nix recorded {want}")]
+    Damaged { want: String, got: String },
+    #[error("can't be read: {0}")]
+    Unreadable(String),
+    #[error("its build log {0} is not in the store")]
+    NoLog(Log),
+}
+
 /// Where the indirect Nix GC roots live (D-14).
 const NIX_ROOTS: &str = "roots/nix";
 
@@ -394,6 +413,47 @@ impl Store {
             })) => self.available(&oh),
             _ => false,
         }
+    }
+
+    /// Everything the archive of `p` consists of (D-106): `p` and what it was made from, with
+    /// all they reference. A path without an import record is in it, but leads nowhere.
+    pub fn nix_archive_closure(&self, a: &NixArchive) -> Result<BTreeSet<NixPath>> {
+        crate::walk::reach(a.paths.iter().chain([&a.path]).cloned(), |p| {
+            Ok(self.nix_import(p)?.map_or(vec![], |rec| rec.refs))
+        })
+    }
+
+    /// Is `p` archived, with a copy of every path of its archive here? Import records outlive
+    /// the objects a GC collects, so the archive record alone doesn't say so (D-192).
+    pub fn nix_archived(&self, p: &NixPath) -> Result<bool> {
+        let Some(a) = self.nix_archive(p)? else {
+            return Ok(false);
+        };
+        let closure = self.nix_archive_closure(&a)?;
+        Ok(closure.iter().all(|p| self.nix_copy(p).is_some()))
+    }
+
+    /// Read the copy of `p` again and compare it with the NAR hash Nix recorded (D-192).
+    /// `None`: it is as it was. Never answered from `cache/nar/`, which would say what the
+    /// copy was when it was made.
+    pub fn check_nix_copy(&self, p: &NixPath) -> Result<Option<NixFault>> {
+        let Some(rec) = self.nix_import(p)? else {
+            return Ok(Some(NixFault::NotImported));
+        };
+        let ImportMode::Copied(oh) = rec.mode else {
+            return Ok(Some(NixFault::Rooted));
+        };
+        if !self.available(&oh) {
+            return Ok(Some(NixFault::Missing(oh)));
+        }
+        Ok(match crate::nar::nar_hash(&self.mount_source(&oh)?) {
+            Ok(got) if got == rec.nar_hash => None,
+            Ok(got) => Some(NixFault::Damaged {
+                want: rec.nar_hash,
+                got,
+            }),
+            Err(e) => Some(NixFault::Unreadable(e.to_string())),
+        })
     }
 
     /// The host directory to bind-mount at `p` in the sandbox.

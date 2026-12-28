@@ -3456,8 +3456,7 @@ as nothing roots them. `xin store nix archive` captures both.
   sources back into a Nix store (`nix store add`: content-addressed, no trust needed), the
   FOD outputs likewise (they are content-addressed), and evaluates the flake as a `path:`
   ref, which writes the `.drv` files again (the archived ones are the check that it gives the
-  same). A `xin store nix verify-archive` that
-  does this in an empty Nix store without network comes next.
+  same). Doing this in an empty Nix store without network is `verify --eval` (D-192, not yet).
 - **Not deduplicated across objects:** each copied path is its own object (cross-object file
   dedup needs a local index, §6.3), so two nixpkgs revisions cost two copies of the source.
 
@@ -5584,3 +5583,28 @@ got no answer until another client disconnected: `xin`, 60 s later, took the ser
 - **The copy is the published crate plus the fix,** each its own commit, and goes when a release has
   the fix. It is no workspace member, so nothing lints, formats or mutates it; the test is ours, in
   `xin-remote`.
+
+**D-192. `xin store nix verify`: is an archive whole, and is it enough?** (refines D-106; level 1
+implemented: `verify` in `xin-sandbox/src/nix/archive.rs`, `Store::check_nix_copy`; the tests
+`verify_finds_what_an_archive_lost`, `a_nix_archive_is_checked_against_its_copies`). `archive -n`
+only said that an archive record exists. "Do I have everything to rebuild my tools?" is three
+questions, each dearer than the one before:
+1. **Present and undamaged** (`verify`): for each pin of `xin.lock` (or of the jobs given), every
+   path of its archive, closed over the import records, is a copy here whose NAR hash, computed
+   from the bytes, is the one Nix recorded; its build log is here. No Nix, no network. Each path is
+   read once, however many tools share it.
+   - Never answered from `cache/nar/`: that says what the copy was when it was made.
+   - Every fault is listed, exit status 1. A job named that has no `nix` pin is an error.
+   - It opens the store to read (D-189), so it works on one we can't write.
+2. **Enough to evaluate and to start a build** (`--eval`, not yet): the archived sources and FOD
+   outputs go into an empty temporary Nix store (`nix store add`), without network or substituters;
+   the pinned flake must evaluate to the archived `.drv`, and every FOD output it needs must be
+   valid there. This finds what import-from-derivation needs beyond the archive (§9, "Flake
+   issues"), without compiling anything.
+3. **It builds** (`--rebuild`, not yet): the same store, then `nix build`, comparing NAR hashes.
+   The intermediates aren't archived, so it starts at the bootstrap tools and can take many hours.
+   "Built, but differs" (the package isn't reproducible) is not "couldn't build".
+- **`archive` makes an incomplete archive anew.** Import and archive records outlive the objects a GC
+  collects, so a pin whose tool had been dead for a while counted as archived with nothing there. It
+  is archived only if every copy is here.
+- **Not yet:** replacing a damaged copy. The object is committed, so archiving again leaves it.

@@ -6,11 +6,13 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use common::{project, text, xin};
 use fs_err as fs;
-use xin_store::{ImportMode, NixPath, Store};
+use xin_sandbox::nix::{NixSpec, resolve};
+use xin_store::{ImportMode, LockFile, NixPath, Store};
 
 /// A tool built from a download (a fixed-output derivation, which the tool doesn't
 /// reference at run time), a plain source (`./note.txt`) and a non-flake input (`bb`).
@@ -226,6 +228,71 @@ fn archive_copies_what_a_nix_node_was_made_from() {
                 .unwrap()
                 .next()
                 .is_none()
+    );
+}
+
+/// D-192: `xin store nix verify` reads the copies; what is missing, archiving again brings
+/// back, though its records say it was archived. Resolves the node without `xin build`, so it
+/// needs Nix, but not the sandbox.
+#[test]
+fn verify_finds_what_an_archive_lost() {
+    let Some(bb) = nix_tests() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let flake = dir.join("flake");
+    fs::create_dir_all(&flake).unwrap();
+    fs::write(flake.join("flake.nix"), FLAKE.replace("@BB@", &bb)).unwrap();
+    fs::write(flake.join("note.txt"), "noted").unwrap();
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes"])
+        .args(["flake", "lock"])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
+    fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
+    let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
+    let mut spec = NixSpec::attr("./flake", None);
+    spec.dir = Some(dir.to_owned());
+    resolve(&store, &mut lock, &spec, Some("tool")).unwrap();
+    lock.save().unwrap();
+    let run = |ok: bool, args: &[&str]| {
+        let o = xin(dir, args);
+        assert_eq!(o.status.success(), ok, "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    let out = run(false, &["store", "nix", "verify"]);
+    assert!(out.contains("-tool: not archived"), "{out}");
+    run(true, &["store", "nix", "archive"]);
+    let out = run(true, &["store", "nix", "verify", "tool"]);
+    assert!(out.starts_with("ok      tool: /nix/store/"), "{out}");
+    let out = run(false, &["store", "nix", "verify", "tool", "other"]);
+    assert!(out.contains("other: uses no nix node"), "{out}");
+
+    let rec = store.nix_archive(&tool_path(&store, dir)).unwrap().unwrap();
+    let copy = |name: &str| {
+        let p = rec.paths.iter().find(|p| p.name() == name).unwrap();
+        store.nix_copy(p).unwrap()
+    };
+    let (note, download) = (copy("note.txt"), copy("download.txt"));
+    fs::remove_file(store.manifest_path(&note)).unwrap();
+    let out = run(false, &["store", "nix", "verify"]);
+    assert!(
+        out.contains("-note.txt: its copy oh_") && out.contains("copies what is missing"),
+        "{out}"
+    );
+    run(true, &["store", "nix", "archive"]);
+    run(true, &["store", "nix", "verify"]);
+
+    let file = store.object_path(&download);
+    fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&file, "DOWNLOADED\n").unwrap();
+    let out = run(false, &["store", "nix", "verify"]);
+    assert!(
+        out.contains("-download.txt: damaged: its NAR hash is sha256-")
+            && !out.contains("-note.txt"),
+        "{out}"
     );
 }
 

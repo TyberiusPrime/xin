@@ -52,6 +52,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
     - [`xin store locations makeitso`](#xin-store-locations-makeitso)
   - [`xin store nix`](#xin-store-nix)
     - [`xin store nix archive`](#xin-store-nix-archive)
+    - [`xin store nix verify`](#xin-store-nix-verify)
   - [`xin store attach`](#xin-store-attach)
   - [`xin store mv`](#xin-store-mv)
   - [`xin store upgrade`](#xin-store-upgrade)
@@ -1670,6 +1671,7 @@ Usage: xin store nix [OPTIONS] <COMMAND>
 
 Commands:
   archive  Copy the `nix` nodes' paths into the store, with what they were made from
+  verify   Check that the store still has all of what `archive` copied, undamaged
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1702,6 +1704,40 @@ Options:
   -n, --dry-run
           Only list what would be archived
 
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### xin store nix verify {#xin-store-nix-verify}
+
+```text
+Check that the store still has all of what `archive` copied, undamaged.
+
+For each path pinned in `xin.lock`, reads every copy in its archive (what it needs at run time and
+what it was made from) and compares it with the hash Nix recorded. Needs neither Nix nor the
+network. It doesn't build anything: it can't tell whether what was archived is enough to rebuild a
+tool. Exit status 1 if a path isn't archived, or if anything is missing or damaged.
+
+Usage: xin store nix verify [OPTIONS] [JOBS]...
+
+Arguments:
+  [JOBS]...
+          Only the `nix` nodes these jobs use (job ids, as in `xin.lock`)
+
+Options:
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
           current directory]
