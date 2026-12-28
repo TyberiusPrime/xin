@@ -302,3 +302,20 @@ fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();
     lines[lines.len().saturating_sub(15)..].join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_a_log_is_fifteen_lines() {
+        let log = |from: usize| {
+            (from..=20)
+                .map(|n| format!("line {n}\n"))
+                .collect::<String>()
+        };
+        assert_eq!(tail(&log(1)), log(6).trim_end());
+        assert_eq!(tail("a\n b\n\n"), "a\n b");
+        assert_eq!(tail(""), "");
+    }
+}

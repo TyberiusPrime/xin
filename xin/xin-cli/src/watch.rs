@@ -982,6 +982,57 @@ impl Inotify {
 mod tests {
     use super::*;
 
+    /// Pins that are gone or different count, new ones don't.
+    #[test]
+    fn a_lock_change_names_the_jobs_that_used_the_pin() {
+        let key = |s: &str| xin_store::Lock::new(Digest::of(s.as_bytes()));
+        let pins = |of: &[(&str, &str, &[&str])]| -> Pins {
+            of.iter()
+                .map(|(k, pin, jobs)| {
+                    let jobs = jobs.iter().map(|j| (*j).to_owned()).collect();
+                    (key(k), (xin_store::Value::str(*pin), jobs))
+                })
+                .collect()
+        };
+        let before = pins(&[("a", "1", &["x", "y"]), ("b", "1", &["y", "z"])]);
+        let changed = |now: &Pins| lock_changes(&before, now).into_iter().collect::<Vec<_>>();
+        assert!(changed(&before).is_empty());
+        let other = pins(&[
+            ("a", "1", &["x"]),
+            ("b", "2", &["y", "z"]),
+            ("c", "1", &["w"]),
+        ]);
+        assert_eq!(changed(&other), ["y", "z"]);
+        assert_eq!(changed(&pins(&[("b", "1", &[])])), ["x", "y"]);
+    }
+
+    /// Stopping a run signals its children, those that start later too, but none that ended:
+    /// its pid may be another process's by then.
+    #[test]
+    fn a_stopped_run_signals_its_children() {
+        let sleeper = || {
+            std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .unwrap()
+        };
+        let (mut running, mut ended, mut late) = (sleeper(), sleeper(), sleeper());
+        let s = Stopper::default();
+        s.started(running.id(), libc::SIGKILL);
+        s.started(ended.id(), libc::SIGKILL);
+        s.ended(ended.id());
+        assert!(!s.asked() && !s.flag().load(Ordering::SeqCst));
+        s.stop();
+        assert!(s.asked() && s.flag().load(Ordering::SeqCst));
+        running.wait().unwrap();
+        let spared = ended.try_wait().unwrap().is_none();
+        s.started(late.id(), libc::SIGKILL);
+        late.wait().unwrap();
+        ended.kill().unwrap();
+        ended.wait().unwrap();
+        assert!(spared);
+    }
+
     /// Links that lead to links: each one's directory is watched.
     #[test]
     fn each_link_on_the_way_is_watched() {

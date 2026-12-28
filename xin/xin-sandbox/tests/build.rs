@@ -1909,6 +1909,53 @@ fn traced_execution_records_what_was_used() {
     assert!(matches!(acc["calls"], Value::Int(n) if n > 3));
 }
 
+/// A look at a link itself (`AT_SYMLINK_NOFOLLOW`, `lstat`) isn't a look at what it leads to.
+#[test]
+fn a_trace_tells_a_link_from_its_target() {
+    if !scoped("a_trace_tells_a_link_from_its_target") {
+        return;
+    }
+    let e = env();
+    let make = |name: &str| {
+        let script = format!("mkdir out; cd out; echo {name} > f; ln -s f l");
+        let o = run_build(
+            &e.store,
+            &e.sup,
+            &sh(&e, &script, &[], &["out"]),
+            &Hints::default(),
+        )
+        .unwrap();
+        built(&o).0["out"]
+    };
+    let [link, target] = ["link", "target"].map(make);
+    let job = sh(
+        &e,
+        "test -L $in_link/out/l; test -e $in_link/out/f; \
+         test -e $in_target/out/l; test -e $in_target/out/f; echo > done",
+        &[("link", link), ("target", target)],
+        &["out"],
+    );
+    let hints = Hints {
+        trace: true,
+        ..Hints::default()
+    };
+    let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+    let record = fs::read(e.store.root().join(&o.record)).unwrap();
+    let rec = Value::decode_lenient(&record).unwrap();
+    let looked_up = |id: &Oh| {
+        ["accessed", "objects", &id.to_string(), "looked_up"]
+            .iter()
+            .fold(rec.clone(), |v, key| {
+                let Value::Object(mut m) = v else {
+                    panic!("{key} in {v:?}")
+                };
+                m.remove(*key).unwrap_or_else(|| panic!("no {key}"))
+            })
+    };
+    assert_eq!(looked_up(&link), Value::Int(2), "the link and the file");
+    assert_eq!(looked_up(&target), Value::Int(1), "the file, twice");
+}
+
 #[test]
 fn big_lists_and_scripts() {
     // D-71: a list too big for one environment variable is refused with a reason; with

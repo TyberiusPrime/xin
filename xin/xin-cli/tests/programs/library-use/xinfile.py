@@ -59,3 +59,18 @@ fails("the name 'two' is already used for", xin.use, one, name="two")
 fails("'a-b' is not a module name; pass name=", xin.use, one, name="a-b")
 fails("'lib/nope.py' doesn't exist", xin.use, "lib/nope.py")
 fails("is outside the project", xin.use, "/etc/x.py")
+
+# One file has nothing next to it.
+xin.use(xin.ingest("single", "lib/alone/single.py"), name="alone")
+import alone
+
+fails("the code is single, one file: nothing is next to it", alone.beside)
+
+# What a used package doesn't have is a plain ImportError, which code may expect.
+for missing in ["pkg_1_0.nope", "pkg_1_0.nope.deeper", "helper.nope", "nowhere"]:
+    try:
+        __import__(missing)
+    except ModuleNotFoundError as e:
+        assert missing.startswith(e.name or "?"), (missing, e)
+    else:
+        raise AssertionError(missing)

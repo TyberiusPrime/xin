@@ -175,3 +175,9 @@ for v in [Later(), [1, Later()], {"a": (Later(),)}, t"x {Later()}", {3, Later()}
 _core.unawaited([1, "a", b"b", 2.5, node, out, sub, {"a": None}], "at")
 for v in [xin.here("x"), [xin.here("x")], {"a": xin.here("x")}]:
     fails("at is xin.here('x'), a path next to the code: a job doesn't see it", _core.no_here, v, "at")
+fails("not a reference: 3 (int)", xin.with_base, 3)
+
+
+def main():
+    """Not `async`: called as it is."""
+    xin.literal("from-main", "m", export=True)

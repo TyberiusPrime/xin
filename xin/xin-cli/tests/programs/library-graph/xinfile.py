@@ -97,6 +97,15 @@ eq(args(a, a / "x", one, token), ([{"input": "a"}, {"input": "a", "path": "x"}, 
 eq(args([a, b], {"k": a}), ([{"input": "in"}, {"input": "in_2"}], {"in": ["in/a", "in/b"], "in_2": {"k": "in/a"}}))
 eq(args([a, two])[1], {"args": ["in/a", "two"]})
 eq(args(t"--in={a}:{b / 'x'},{'v':env}"), ([["--in=", {"input": "a"}, ":", {"input": "b", "path": "x"}, ",v"]], {"a": "in/a", "b": "in/b"}))
+once = iter("xy")
+fails("{next(once):env} has two values in one script", render, t"{next(once):env} {next(once):env}")
+eq(render(t"{str(1):env} {str(1):env}")[2], {"p_str_1": "1"})
+
+# A script up to 1024 bytes is in the job; a longer one is a literal, one per text.
+short, long = "#" * 1023 + "\n", "#" * 1024 + "\n"
+eq(STATE.nodes[sh.build("s/short", script=short).id].fields["script"], short)
+eq([STATE.nodes[sh.build(i, script=long).id].fields["inputs"] for i in ["s/long", "s/again"]][0], STATE.nodes["s/again"].fields["inputs"])
+assert "#" not in STATE.nodes["s/long"].fields["script"]
 fails("{[a, b]} is a list of nodes, which is several arguments", args, t"{[a, b]}")
 fails("{xs} is several paths, which are several arguments", args, t"{xs}")
 for bad, kind in [("x", "a string"), (t"x", "a t-string"), (3, "int")]:

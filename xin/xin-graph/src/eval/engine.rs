@@ -1687,3 +1687,32 @@ impl<'a, 'f> Engine<'a, 'f> {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_cpus_are_the_budgets() {
+        let budget = Budget {
+            cpus: vec![2, 3, 7],
+            memory_bytes: 0,
+        };
+        let got = [Cpus::Count(2), Cpus::All, Cpus::Exclusive].map(|c| cpu_count(c, &budget));
+        assert_eq!(got, [2, 3, 3]);
+    }
+
+    /// The published first numbers of splitmix64 from 0: a seed that found a bug finds it again.
+    #[test]
+    fn the_simulators_numbers_stay_the_same() {
+        let mut sim = Sim::new(0, vec![]);
+        assert_eq!(
+            [sim.next(), sim.next(), sim.next()],
+            [
+                0xe220_a839_7b1d_cdaf,
+                0x6e78_9e6a_a1b9_65f4,
+                0x06c4_5d18_8009_454f
+            ]
+        );
+    }
+}
