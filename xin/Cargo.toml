@@ -27,10 +27,6 @@
 
     insta = { version = "1", features = ["filters"] }
 
-# Our copy, with a fix (vendor/README.md).
-[patch.crates-io]
-  tiny_http = { path = "vendor/tiny_http" }
-
 # tools/mutants.sh: built once per mutant, never debugged.
 [profile.mutants]
   inherits = "test"

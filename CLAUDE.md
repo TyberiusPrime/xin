@@ -9,7 +9,7 @@ Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
 `xin-graph` (the JSON graph format and its evaluation, D-36), `xin-remote` (the xin server
 and its client, D-48), `xin-py` (the graph program `xinfile.py`: embedded Python 3.14 and the
 `xin` package, D-59, D-74), `xin-cli` (the `xin` binary).
-`xin/vendor/` has copies of dependencies with fixes that aren't released (its README; D-191).
+`xin/vendor/` is for copies of dependencies with fixes that aren't released, none at present (its README; D-191).
 Building `xin-py` needs `PYO3_PYTHON` pointing at a Python 3.14 (the dev shell sets it).
 Overviews: `docs/content/reference/store-layout.md`, `docs/content/reference/graph-format.md`.
 User docs: `docs/content/` (a Hugo site, `hugo` in `docs/`), organised by Diátaxis: tutorials,
