@@ -95,6 +95,17 @@ pub enum Follow {
     UnlessFlag(usize),
 }
 
+impl Follow {
+    /// Whether a call with `args` follows a final symlink.
+    fn follows(self, args: &[u64; 6]) -> bool {
+        match self {
+            Follow::Yes => true,
+            Follow::No => false,
+            Follow::UnlessFlag(i) => args[i] & libc::AT_SYMLINK_NOFOLLOW as u64 == 0,
+        }
+    }
+}
+
 const fn call(
     nr: libc::c_long,
     opens: bool,
@@ -389,11 +400,7 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> Result<Seen> {
             } else {
                 (libc::AT_FDCWD, args[0])
             };
-            let follow = match c.nofollow {
-                Follow::Yes => true,
-                Follow::No => false,
-                Follow::UnlessFlag(i) => args[i] & libc::AT_SYMLINK_NOFOLLOW as u64 == 0,
-            };
+            let follow = c.nofollow.follows(&args);
             if let Some(path) = read_path(pid, addr)
                 // The pid still names the caller (it can't have been reused).
                 && listener.id_valid(id)
@@ -737,6 +744,27 @@ mod tests {
         ] {
             assert_eq!(verdict(nr, [0; 6]), allow);
         }
+    }
+
+    /// By the call, or by its flags, whatever else is in them.
+    #[test]
+    fn which_calls_follow_a_link() {
+        let follows = |nr: libc::c_long, i: usize, flags: libc::c_int| {
+            let mut args = [0; 6];
+            args[i] = flags as u64;
+            let c = CALLS.iter().find(|c| c.nr == nr).unwrap();
+            c.nofollow.follows(&args)
+        };
+        let (no, other) = (libc::AT_SYMLINK_NOFOLLOW, libc::AT_NO_AUTOMOUNT);
+        for (nr, i) in [
+            (libc::SYS_newfstatat, 3),
+            (libc::SYS_statx, 2),
+            (libc::SYS_faccessat2, 3),
+        ] {
+            let got = [0, other, no, no | other].map(|flags| follows(nr, i, flags));
+            assert_eq!(got, [true, true, false, false], "{nr}");
+        }
+        assert!(follows(libc::SYS_stat, 3, no) && !follows(libc::SYS_lstat, 3, 0));
     }
 
     /// A path is read from the job's memory up to its end, over pages, and not into one that
