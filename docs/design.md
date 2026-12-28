@@ -3559,6 +3559,8 @@ nothing, the jobs it was meant for stayed as they were until something else chan
 - Not a lock on the lock file (`flock`): the writers are short read-merge-rename steps, and a
   lost race between two of them loses at most a pin made in the same instant, which the next
   build makes again; holding a lock across a long build would block `xin lock update`.
+- **Also after a run of the program**: while it runs, the watcher takes the events itself and looks
+  only at the program's files and sources (D-110), so a lock changed meanwhile woke nothing.
 
 **D-109. `xin watch` remembers the program's files as they were read** (implemented:
 `xin_py::MadeFrom`, `Program` in `xin-cli/src/watch.rs`; refines D-53, D-74, D-107). After running the graph program, the watcher fingerprinted the files it had read, to

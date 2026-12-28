@@ -253,12 +253,15 @@ impl<'a> FileWatch<'a> {
         v
     }
 
-    fn look(&mut self) -> Option<Version> {
+    /// Read `xin.lock`: whose pins changed since the last time. False if it doesn't load (said
+    /// once).
+    fn look_at_lock(&mut self) -> bool {
         match read_pins(&self.root) {
             Ok(now) => {
                 self.lock_jobs.extend(lock_changes(&self.pins, &now));
                 self.pins = now;
                 self.lock_error = None;
+                true
             }
             Err(e) => {
                 if self.lock_error.as_ref() != Some(&e) {
@@ -267,8 +270,14 @@ impl<'a> FileWatch<'a> {
                     self.status.broken(Some("xin.lock doesn't load".into()));
                     self.lock_error = Some(e);
                 }
-                return None;
+                false
             }
+        }
+    }
+
+    fn look(&mut self) -> Option<Version> {
+        if !self.look_at_lock() {
+            return None;
         }
         let ran = self.rerun();
         if ran == Rerun::Stopped {
@@ -276,6 +285,10 @@ impl<'a> FileWatch<'a> {
         }
         let failed = ran == Rerun::Failed;
         let ran = ran != Rerun::No;
+        // While the program ran, only its files and sources were looked at (D-110).
+        if ran && !self.look_at_lock() {
+            return None;
+        }
         let text = fs::read_to_string(&self.file).unwrap_or_default();
         let parsed = xin_graph::parse(&text)
             .map_err(|e| e.to_string())
