@@ -31,6 +31,10 @@
 [patch.crates-io]
   tiny_http = { path = "vendor/tiny_http" }
 
+# Tests hash whole Nix closures: 30x slower unoptimized.
+[profile.dev.package.sha2]
+opt-level = 3
+
 # tools/mutants.sh: built once per mutant, never debugged.
 [profile.mutants]
   inherits = "test"

@@ -202,6 +202,41 @@ is reported: the archive doesn't have what that takes.
 An archive made by an older xin may lack what this check needs; run `xin store nix archive` once
 more to add it.
 
+## Put archived tools back into Nix
+
+When Nix has deleted a tool, or on another machine, copy it back from the project's store, without
+network:
+
+```console
+$ xin store nix restore -n          # what it would copy
+$ xin store nix restore             # every nix node of xin.lock, with what it needs at run time
+$ xin store nix restore tools/base
+```
+
+Jobs don't need this: they use the copies in the project's store. It is for using a tool outside
+of xin, and for links in `results/` that lead to a Nix path.
+
+Nix checks what it is given. Sources, downloads and derivations are named by their content, and
+what came from a binary cache has its signature. A tool that was built on your machine, such as a
+Python environment with the packages you chose, has neither, and is listed as `INCOMPLETE`. Then
+either build it again:
+
+```console
+$ xin store nix restore --all tools/py   # also its derivations, sources and downloads
+$ nix-store --realise /nix/store/…-python3-env.drv   # as the message says
+```
+
+or, if you trust this store and Nix trusts you (`trusted-users` in its configuration), take the
+copy as it is:
+
+```console
+$ xin store nix restore --no-check-sigs tools/py
+```
+
+`--to` restores into another Nix store: `--to /mnt/nix` (a directory), `--to ssh://host`.
+
+## After updating a pin
+
 Run `archive` again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
 doesn't have any more, the network); using the copies doesn't. A
 [pruned clone](../publish/) warns when a tool is not archived.

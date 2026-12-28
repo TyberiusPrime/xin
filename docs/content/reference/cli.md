@@ -53,6 +53,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin store nix`](#xin-store-nix)
     - [`xin store nix archive`](#xin-store-nix-archive)
     - [`xin store nix verify`](#xin-store-nix-verify)
+    - [`xin store nix restore`](#xin-store-nix-restore)
   - [`xin store attach`](#xin-store-attach)
   - [`xin store mv`](#xin-store-mv)
   - [`xin store upgrade`](#xin-store-upgrade)
@@ -1672,6 +1673,7 @@ Usage: xin store nix [OPTIONS] <COMMAND>
 Commands:
   archive  Copy the `nix` nodes' paths into the store, with what they were made from
   verify   Check that the store still has all of what `archive` copied, undamaged
+  restore  Put archived tools back into a Nix store
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1760,6 +1762,58 @@ Options:
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### xin store nix restore {#xin-store-nix-restore}
+
+```text
+Put archived tools back into a Nix store.
+
+For each path pinned in `xin.lock`, copies it and what it needs at run time from this store into
+this machine's Nix store, without network, and keeps Nix from deleting it. What is there already is
+left alone.
+
+Nix checks every copy: sources, downloads and derivations by their content, what a binary cache
+built by the cache's signature. What was built here has neither (a Python environment put together
+for the project, say). It is left out and listed; either build it again with Nix (`--all` restores
+what it was made from), or have Nix take the copy (`--no-check-sigs`). Exit status 1 if anything was
+left out.
+
+Usage: xin store nix restore [OPTIONS] [JOBS]...
+
+Arguments:
+  [JOBS]...
+          Only the `nix` nodes these jobs use (job ids, as in `xin.lock`)
+
+Options:
+      --all
+          Also restore what the tools were made from: derivations, sources and downloads
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --to <NIX_STORE>
+          Another Nix store, as `nix --store` takes it: a directory, `ssh://host`, …
+
+      --no-check-sigs
+          Take copies nobody signed as they are. Nix allows it only to its trusted users
+          (`trusted-users`); do it only for a xin store you trust
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -n, --dry-run
+          Only say what would be restored
 
   -h, --help
           Print help (see a summary with '-h')

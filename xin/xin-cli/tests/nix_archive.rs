@@ -424,16 +424,9 @@ fn verify_eval_needs_nothing_but_the_archive() {
     assert_eq!(store.nix_archive(tool).unwrap().unwrap(), good);
 }
 
-/// D-193, the real thing: nixpkgs has when it was made in its version, and its source is only
-/// a `github:` reference in the lock.
-#[test]
-#[ignore = "needs network, copies nixpkgs three times (~1 min, 1.5 GB)"]
-fn verify_eval_of_nixpkgs() {
-    if nix_tests().is_none() {
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
+/// A project in `dir` with archived tools from the real nixpkgs: `hello`, signed by
+/// cache.nixos.org, and `version`, which is put together here.
+fn nixpkgs_archived(dir: &std::path::Path) -> Store {
     let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
     fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
     let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
@@ -446,11 +439,195 @@ fn verify_eval_of_nixpkgs() {
         resolve(&store, &mut lock, &spec, Some(job)).unwrap();
     }
     lock.save().unwrap();
-    for args in [&["archive"][..], &["verify", "--eval"]] {
-        let o = xin(dir, &[&["store", "nix"], args].concat());
-        assert!(o.status.success(), "{args:?}: {}", text(&o));
-        println!("{}", text(&o));
+    let o = xin(dir, &["store", "nix", "archive"]);
+    assert!(o.status.success(), "{}", text(&o));
+    store
+}
+
+/// D-193, the real thing: nixpkgs has when it was made in its version, and its source is only
+/// a `github:` reference in the lock.
+#[test]
+#[ignore = "needs network, copies nixpkgs three times (~1 min, 1.5 GB)"]
+fn verify_eval_of_nixpkgs() {
+    if nix_tests().is_none() {
+        return;
     }
+    let tmp = tempfile::tempdir().unwrap();
+    nixpkgs_archived(tmp.path());
+    let o = xin(tmp.path(), &["store", "nix", "verify", "--eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+/// D-194, the real thing: signatures, which cover a path's reference to itself, and every way
+/// nixpkgs names a path by its content.
+#[test]
+#[ignore = "needs network, copies nixpkgs three times (~1.5 min, 2.5 GB)"]
+fn restore_nixpkgs() {
+    if nix_tests().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let store = nixpkgs_archived(dir);
+    let to = dir.join("nix");
+    let to = to.to_str().unwrap();
+    let args = ["store", "nix", "restore", "--all", "--to", to, "hello"];
+    let o = xin(dir, &args);
+    assert!(o.status.success(), "{}", text(&o));
+    println!("{}", text(&o));
+    same_as_on_host(&store, "hello", dir, to);
+    // Nobody signed this one.
+    let o = xin(dir, &["store", "nix", "restore", "--to", to, "version"]);
+    assert!(
+        !o.status.success() && text(&o).contains("-version: built, and not signed"),
+        "{}",
+        text(&o)
+    );
+    xin_store::store::force_remove(std::path::Path::new(to)).unwrap();
+}
+
+/// Every path of the archive of the node `job` uses is in the Nix store `to` as in the host's.
+fn same_as_on_host(store: &Store, job: &str, dir: &std::path::Path, to: &str) {
+    let lock = LockFile::load(&dir.join("xin.lock")).unwrap();
+    let nodes = xin_sandbox::nix::archive::pinned_nodes(&lock, dir, &[job.to_owned()]).unwrap();
+    let a = store.nix_archive(&nodes[0].paths[0]).unwrap().unwrap();
+    let paths: Vec<NixPath> = store.nix_archive_closure(&a).unwrap().into_iter().collect();
+    let infos = |args: &[&str]| {
+        let o = Command::new("nix")
+            .args(["--extra-experimental-features", "nix-command"])
+            .args(["path-info", "--json"])
+            .args(args)
+            .args(paths.iter().map(NixPath::as_str))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        let Value::Object(m) = Value::decode_lenient(&o.stdout).unwrap() else {
+            panic!()
+        };
+        m
+    };
+    let (here, there) = (infos(&[]), infos(&["--store", to]));
+    assert_eq!(here.len(), paths.len());
+    for (p, i) in &here {
+        for k in ["narHash", "narSize", "references", "ca"] {
+            let (Value::Object(i), Value::Object(t)) = (i, &there[p]) else {
+                panic!("{p}: {:?}", there[p])
+            };
+            // Old entries of cache.nixos.org don't say that a download is named by its content;
+            // we do, and Nix has checked it.
+            if k == "ca" && i.get(k) == Some(&Value::Null) && p.contains(".tar.") {
+                continue;
+            }
+            assert_eq!(i.get(k), t.get(k), "{p}: {k}");
+        }
+    }
+}
+
+/// D-194: copies go back into a Nix store, which checks them; what nobody signed only if asked.
+#[test]
+fn restore_puts_an_archive_back_into_nix() {
+    let Some(bb) = nix_tests() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let flake = dir.join("flake");
+    fs::create_dir_all(&flake).unwrap();
+    // The tool refers to itself.
+    let text_ = FLAKE
+        .replace("@BB@", &bb)
+        .replace("mkdir -p $out\n", "mkdir -p $out; echo $out > $out/self\n");
+    assert!(text_.contains("/self"));
+    fs::write(flake.join("flake.nix"), text_).unwrap();
+    fs::write(flake.join("note.txt"), "noted").unwrap();
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes"])
+        .args(["flake", "lock"])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
+    fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
+    let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
+    let spec = NixSpec::attr(&format!("path:{}", flake.display()), None);
+    resolve(&store, &mut lock, &spec, Some("tool")).unwrap();
+    // Only this test's: it is deleted below.
+    let expr = ExprSpec {
+        expr: format!(r#"_: builtins.toFile "written" "{}""#, dir.display()),
+        inputs: BTreeMap::new(),
+    };
+    let r = resolve_expr(&store, &mut lock, &expr, Some("written")).unwrap();
+    let written = &r.paths[0];
+    lock.save().unwrap();
+    let run = |ok: bool, args: &[&str]| {
+        let o = xin(dir, &[&["store", "nix"], args].concat());
+        assert_eq!(o.status.success(), ok, "{args:?}: {}", common::text(&o));
+        common::text(&o)
+    };
+    run(true, &["archive"]);
+
+    // Into an empty store. All but the tool is named by its content.
+    let to = dir.join("nix");
+    let to = to.to_str().unwrap();
+    let out = run(false, &["restore", "-n", "--to", to, "tool"]);
+    assert!(out.contains("would restore 0 Nix path(s)"), "{out}");
+    let out = run(false, &["restore", "--all", "--to", to]);
+    assert!(
+        out.contains("-tool: built, and not signed by a key")
+            && out.contains("--realise /nix/store/")
+            && out.contains("ok          written: "),
+        "{out}"
+    );
+    // What is there is enough to build the tool again, as it says, without network.
+    let again = dir.join("again");
+    let again = again.to_str().unwrap();
+    run(false, &["restore", "--all", "--to", again, "tool"]);
+    let a = store.nix_archive(&tool_path(&store, dir)).unwrap().unwrap();
+    let o = Command::new("nix-store")
+        .args(["--store", again, "--option", "substituters", ""])
+        .args(["--realise", a.drv.as_ref().unwrap().as_str()])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", common::text(&o));
+    let out = run(true, &["restore", "--all", "--to", again, "tool"]);
+    assert!(out.contains("\nrestored 0 Nix path(s)"), "{out}");
+    same_as_on_host(&store, "tool", dir, again);
+    xin_store::store::force_remove(std::path::Path::new(again)).unwrap();
+
+    let all = ["restore", "--all", "--no-check-sigs", "--to", to];
+    let out = run(true, &all);
+    assert!(out.contains("\nrestored 1 Nix path(s)"), "{out}");
+    same_as_on_host(&store, "tool", dir, to);
+    let out = run(true, &all);
+    assert!(out.contains("\nrestored 0 Nix path(s)"), "{out}");
+    xin_store::store::force_remove(std::path::Path::new(to)).unwrap();
+
+    // Into this machine's, which had collected it, with a root.
+    let root = store.root().join("roots/nix").join(written.basename());
+    assert!(fs::symlink_metadata(&root).is_err(), "archived");
+    let o = Command::new("nix-store")
+        .args(["--delete", written.as_str()])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", common::text(&o));
+    assert!(!written.as_path().exists());
+    let out = run(true, &["restore", "written"]);
+    assert!(out.contains("\nrestored 1 Nix path(s)"), "{out}");
+    assert_eq!(
+        fs::read_to_string(written.as_path()).unwrap(),
+        dir.to_str().unwrap()
+    );
+    assert_eq!(fs::read_link(&root).unwrap(), written.as_path());
+
+    // A damaged copy isn't given to Nix, whatever is asked, nor what refers to it.
+    let note = a.paths.iter().find(|p| p.name() == "note.txt").unwrap();
+    let file = store.object_path(&store.nix_copy(note).unwrap());
+    fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&file, "NOTED").unwrap();
+    let out = run(false, &all);
+    assert!(out.contains("-note.txt: damaged"), "{out}");
+    let drv = std::path::Path::new(to).join("nix/store");
+    assert!(!drv.join(a.drv.unwrap().basename()).exists());
+    xin_store::store::force_remove(std::path::Path::new(to)).unwrap();
 }
 
 /// The tool's pinned path, from the lock file.

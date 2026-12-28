@@ -195,7 +195,7 @@ impl Offline {
 }
 
 /// Percent-encode for a URL's path or a value in its query.
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {

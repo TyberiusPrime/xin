@@ -7,7 +7,9 @@
 //! `xin_store::nix`.
 
 pub mod archive;
+mod content;
 pub mod offline;
+pub mod restore;
 pub(crate) mod run;
 
 use std::collections::BTreeMap;

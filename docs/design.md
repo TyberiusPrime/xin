@@ -818,9 +818,10 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
   its closure alive). If the xin store moves, that root dangles, so `xin store attach` has
   to re-register it.
   `xin store nix archive` turns rooted imports into copied ones (D-106).
-- **Placing back into Nix:** a NAR is reconstructed from the copied tree (`nar_hash` verifies it) and imported
-  with `nix-store --import` or `nix copy --from file://…`. The import only succeeds without
-  trusted-user rights if the narinfo signatures (`sigs`) were kept, which is why they are stored.
+- **Placing back into Nix** (`xin store nix restore`, D-194): a NAR is reconstructed from the copied
+  tree (`nar_hash` verifies it) and imported with `nix copy --from file://…`. Without trusted-user
+  rights that takes the narinfo signatures (`sigs`), which is why they are stored, or a path named by
+  its content.
 - A Nix import always brings in its whole Nix closure (`nix_refs`): one record per path, so
   environments that share most of their closure (two Python environments on the same nixpkgs)
   share those records, and copies, roots and pushes work per path.
@@ -3448,7 +3449,7 @@ as nothing roots them. `xin store nix archive` captures both.
 - **Pruned clones warn** about `nix` nodes whose paths are only rooted, not copied: the clone
   then depends on the host's `/nix/store`, and `xin store nix archive` before cloning makes it
   self-contained.
-- **Restoring offline (tested with Nix 2.35, not yet a command).** A locked `github:` flake
+- **Evaluating offline (tested with Nix 2.35; `xin store nix restore` puts the paths back, D-194).** A locked `github:` flake
   ref is not evaluated without network even if its source is in the store, `narHash` or not
   (see "Flake issues" in §9). The
   same source as `path:/nix/store/…-source?narHash=…` evaluates offline to the same `.drv`;
@@ -5633,3 +5634,29 @@ implemented: `xin-sandbox/src/nix/offline.rs`, `verify_eval` in `archive.rs`; th
 - Found with it, and fixed: `archive` gave Nix a relative path for an expression's inputs
   (`.xin/store/…`), failed for a `builtins.toFile` node, and never came to add a build log to an older
   archive. An archived path as an expression's input is now read from its copy.
+
+**D-194. `xin store nix restore`: copies go back into a Nix store** (refines D-14, D-106; implemented:
+`xin-sandbox/src/nix/restore.rs`, `content.rs`; the tests `restore_puts_an_archive_back_into_nix`,
+`restore_nixpkgs` (ignored: network)). For each pin of `xin.lock`: its runtime closure; with
+`--all` its whole archive. Into the host's Nix store, or `--to` another.
+- **Nix does the checking.** The copies are written as a binary cache in a temporary directory
+  (at most about 512 MB, or one path, at a time), and `nix copy` takes them, references first. We
+  compute the NAR hash while writing: a damaged copy isn't offered. Rejected: `nix-store --import`,
+  whose format carries no signatures; `nix store add`, which can't give a build's output its path.
+- **Named by content:** Nix takes such a path from anyone, if the narinfo says how (`CA`). Import
+  records don't have it, but it follows from the copy: the name computed from the content as a
+  source, a text or a flat fixed output (SHA-256, SHA-512) must be the path's own. So archives made
+  before this can be restored, and the derivations needn't be evaluated again.
+- **A reference to itself** isn't in our records (D-14), but a signature covers it. It is found as
+  Nix finds it, by the path's hash part in its NAR.
+- **Unsigned builds** (most environments: `withPackages`, `buildEnv`) are left out by default, with
+  whatever refers to them, listed, and the exit status is 1. Two ways on: `--all`, then
+  `nix-store --realise` of the derivation; or `--no-check-sigs`, which Nix grants to its trusted
+  users only. It isn't the default even for them: whoever wrote the xin store would decide what is
+  at that path for everybody on the machine.
+- A signature counts by its key's *name* among `trusted-public-keys`; whether it is right, Nix finds
+  out, and then the command fails.
+- **Roots:** in the host's store a restored tool gets its `roots/nix` link back, which `xin store gc`
+  releases like any other. The rest of `--all` has none: Nix may collect it once it is unused.
+- Jobs don't need any of this; they mount the copies.
+- **Cost:** `hello` from nixpkgs with `--all`, 934 paths, 1.2 GiB: 9 s.
