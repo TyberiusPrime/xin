@@ -54,7 +54,7 @@ eq(render(t"{xs} {xs[:1]}")[1], {"xs_1": "in/a", "xs_2": "in/b", "xs_3": "two:ou
 eq(render(t"{xs}", "python")[0], "[" + ", ".join(_core.LANGS["python"].sub.format(e=_core.LANGS["python"].one.format(n=f"xs_{i}"), s=s) if s else _core.LANGS["python"].one.format(n=f"xs_{i}") for i, s in [(1, "n"), (2, ""), (3, "x")]) + "]")
 assert render(t"{xs}", "R")[0].startswith("c(") and render(t"{xs}", "perl")[0].startswith("(")
 py = _core.LANGS["python"]
-eq(render(t"{a} {[a, b]} {({'k': a})} {a:labels} {base.id:env}", "python")[0], " ".join([py.one.format(n="a"), py.many.format(n="a_b"), py.labelled.format(n="k_a"), py.labels.format(n="a"), py.env.format(n="p_base_id")]))
+eq(render(t"{a} {[a, b]} {({'k': a})} {({'k': a}):labels} {base.id:env}", "python")[0], " ".join([py.one.format(n="a"), py.many.format(n="a_b"), py.labelled.format(n="k_a"), py.labels.format(n="k_a"), py.env.format(n="p_base_id")]))
 labelled = {"s": a / "Log/", "t": b, "u": b.out("o") / "x"}
 eq(render(t"{labelled} {labelled:labels}")[:2], ("$in_labelled $in_labelled_labels", {"labelled": {"s": "in/a:out/Log", "t": "in/b", "u": "in/b:o/x"}}))
 eq(render(t"{'x y':env} {3:env} {('q',)!r:env} {1.5:.2f} {'v'!r} {'ü'!a} {'t':>3}"), ("\"$p_x_y\" \"$p_3\" \"$p_q\" 1.50 'v' '\\xfc'   t", {}, {"p_x_y": "x y", "p_3": "3", "p_q": "('q',)"}, ["<env:p_x_y>", " ", "<env:p_3>", " ", "<env:p_q>", " ", "<text>", " ", "<text>", " ", "<text>", " ", "<text>"]))
@@ -97,6 +97,14 @@ eq(args(a, a / "x", one, token), ([{"input": "a"}, {"input": "a", "path": "x"}, 
 eq(args([a, b], {"k": a}), ([{"input": "in"}, {"input": "in_2"}], {"in": ["in/a", "in/b"], "in_2": {"k": "in/a"}}))
 eq(args([a, two])[1], {"args": ["in/a", "two"]})
 eq(args(t"--in={a}:{b / 'x'},{'v':env}"), ([["--in=", {"input": "a"}, ":", {"input": "b", "path": "x"}, ",v"]], {"a": "in/a", "b": "in/b"}))
+named = {"t": a, "n": b}
+eq(args(t"{named:labels}", t"-l{named:labels}")[0], ["t n", "-lt n"])
+fails("args[0]: {named} is a list of nodes, which is several arguments", args, t"-l{named}")
+# Labels are a dict's keys: nothing else has any.
+both = [a, b]
+for t in [t"{a:labels}", t"{both:labels}"]:
+    fails(":labels}`: the keys of a dict of nodes, which this isn't", render, t)
+    fails(":labels}`: the keys of a dict of nodes, which this isn't", args, t)
 once = iter("xy")
 fails("{next(once):env} has two values in one script", render, t"{next(once):env} {next(once):env}")
 eq(render(t"{str(1):env} {str(1):env}")[2], {"p_str_1": "1"})
