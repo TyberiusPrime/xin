@@ -215,6 +215,11 @@ pub struct NixArchive {
     /// What evaluation read: the flake's source (`""`) and its inputs' by input path
     /// (`nixpkgs`, `a/b`).
     pub sources: BTreeMap<String, NixPath>,
+    /// What Nix knows of the flake's source (`""`) and its overridden inputs' beyond their
+    /// content: `lastModified`, `rev`, `revCount`, `dir`. A flake can read them (nixpkgs has
+    /// them in its version), so evaluating it from the sources needs them (D-193). Empty for a
+    /// plain expression, and in records made before.
+    pub source_info: BTreeMap<String, BTreeMap<String, Value>>,
     /// Everything archived for `path`: derivations, plain sources, FOD outputs, sources.
     pub paths: Vec<NixPath>,
     /// When (unix ms).
@@ -232,6 +237,8 @@ struct NixArchiveRec {
     store_path: NixPath,
     drv: Option<NixPath>,
     sources: BTreeMap<String, NixPath>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    source_info: BTreeMap<String, BTreeMap<String, Value>>,
     paths: Vec<NixPath>,
     at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +252,7 @@ impl From<NixArchive> for NixArchiveRec {
             store_path: a.path,
             drv: a.drv,
             sources: a.sources,
+            source_info: a.source_info,
             paths: a.paths,
             at_ms: a.at_ms,
             log: a.log,
@@ -258,6 +266,7 @@ impl From<NixArchiveRec> for NixArchive {
             path: r.store_path,
             drv: r.drv,
             sources: r.sources,
+            source_info: r.source_info,
             paths: r.paths,
             at_ms: r.at_ms,
             log: r.log,
@@ -282,6 +291,14 @@ pub enum NixFault {
     Unreadable(String),
     #[error("its build log {0} is not in the store")]
     NoLog(Log),
+    #[error("archived without what evaluating its sources again needs")]
+    NoSourceInfo,
+    #[error("evaluating the archived sources fails:\n{0}")]
+    NotEvaluated(String),
+    #[error("the archived sources evaluate to {}", got.iter().map(NixPath::as_str).collect::<Vec<_>>().join(" "))]
+    OtherDerivation { got: Vec<NixPath> },
+    #[error("a rebuild needs it, and it is not in the archive")]
+    NotInArchive,
 }
 
 /// Where the indirect Nix GC roots live (D-14).
@@ -574,6 +591,7 @@ mod tests {
                 path: NixPath::new(&path).unwrap(),
                 drv: None,
                 sources: Default::default(),
+                source_info: Default::default(),
                 paths: vec![],
                 at_ms: 0,
                 log,

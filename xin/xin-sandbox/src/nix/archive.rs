@@ -14,7 +14,8 @@ use xin_store::{
 };
 
 use super::{
-    ExprInput, ExprSpec, NixCommand, NixError, NixSpec, Select, parse_paths, parse_pin, run,
+    ExprInput, ExprSpec, NixCommand, NixError, NixSpec, Select, input_attrs, offline::Offline,
+    parse_paths, parse_pin, run,
 };
 
 type Result<T, E = Report<NixError>> = std::result::Result<T, E>;
@@ -53,6 +54,68 @@ impl PinnedNode {
         }
     }
 
+    /// What evaluating the flake from its archived sources must be told of them (D-193).
+    fn source_info(&self) -> Result<BTreeMap<String, BTreeMap<String, Value>>> {
+        let PinnedNode::Flake {
+            spec,
+            locked,
+            overrides,
+        } = self
+        else {
+            return Ok(BTreeMap::new());
+        };
+        let flake = [("", locked)].into_iter();
+        flake
+            .chain(overrides.iter().map(|(at, url)| (at.as_str(), url)))
+            .map(|(at, url)| Ok((at.to_owned(), run::source_info(spec.dir.as_deref(), url)?)))
+            .collect()
+    }
+
+    /// The derivations (or plain paths) the node evaluates to in `off`, from the sources of its
+    /// archive `a`, which this puts there (D-193).
+    fn evaluate(&self, store: &Store, off: &Offline, a: &NixArchive) -> Result<Vec<NixPath>> {
+        let inputs = match self {
+            PinnedNode::Flake { spec, .. } => &spec.inputs,
+            PinnedNode::Expr(spec) => &spec.inputs,
+        };
+        for (at, p) in &a.sources {
+            // An expression's inputs are put there as it takes them, below.
+            if at
+                .strip_prefix("inputs.")
+                .is_none_or(|n| !inputs.contains_key(n))
+            {
+                off.add_source(store, p)?;
+            }
+        }
+        let attrs = input_attrs(store, inputs, &|p| off.add(&p, "source"))?;
+        let nix = || off.nix();
+        let (spec, overrides) = match self {
+            PinnedNode::Flake {
+                spec, overrides, ..
+            } => (spec, overrides),
+            PinnedNode::Expr(spec) => {
+                return evaluated(|args| Ok(spec.command_with(&nix, &attrs, args).into()));
+            }
+        };
+        let at = |at: &str| {
+            let none = BTreeMap::new();
+            let info = a.source_info.get(at).unwrap_or(&none);
+            match a.sources.get(at) {
+                Some(p) => off.flake_ref(store, p, info),
+                None => Err(Report::new(NixError::Input {
+                    name: at.to_owned(),
+                    why: "its source is not in the archive".to_owned(),
+                })),
+            }
+        };
+        let flake = at("")?;
+        let overrides = overrides
+            .keys()
+            .map(|k| Ok((k.clone(), at(k)?)))
+            .collect::<Result<_>>()?;
+        evaluated(|args| spec.command_with(&nix, off.dir(), &flake, &overrides, &attrs, args))
+    }
+
     /// Evaluate and build the node, as pinned; the output paths.
     fn build(&self, store: &Store) -> Result<Vec<NixPath>> {
         match self {
@@ -63,6 +126,17 @@ impl PinnedNode {
             } => spec.build(store, locked, overrides),
             PinnedNode::Expr(spec) => spec.build(store),
         }
+    }
+}
+
+/// The derivations a node evaluates to, or the path itself if no derivation makes it
+/// (`builtins.toFile`, a source). `command`: a Nix command over the node, from its arguments.
+fn evaluated(command: impl Fn(&[&str]) -> Result<NixCommand>) -> Result<Vec<NixPath>> {
+    match run::paths(&mut command(&["path-info", "--derivation"])?.cmd) {
+        Err(e) if matches!(e.current_context(), NixError::Failed { stderr, .. } if stderr.contains("does not have a known deriver")) => {
+            run::paths(&mut command(&["path-info"])?.cmd)
+        }
+        r => r,
     }
 }
 
@@ -211,9 +285,30 @@ impl Checked {
     }
 }
 
-/// Is everything the archive of the pinned path `p` consists of here, as Nix had it (D-192)?
-/// Reads every copy; needs neither Nix nor the network.
-pub fn verify(store: &Store, p: &NixPath, checked: &mut Checked) -> Result<Verified> {
+/// Is everything the archives of `node` consist of here, as Nix had it (D-192)? One entry per
+/// pinned path. Reads every copy; needs neither Nix nor the network. With `offline`: do the
+/// archives also have all that evaluating the node and starting its build takes (D-193)? That
+/// needs Nix; a node with something missing or damaged isn't evaluated.
+pub fn verify(
+    store: &Store,
+    node: &Pinned,
+    checked: &mut Checked,
+    offline: Option<&Offline>,
+) -> Result<Vec<Verified>> {
+    let mut out = Vec::new();
+    for p in &node.paths {
+        out.push(verify_copies(store, p, checked)?);
+    }
+    if let Some(off) = offline
+        && out.iter().all(|v| v.faults.is_empty())
+    {
+        verify_eval(store, node, off, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// The copies of the archive of `p`, and its log.
+fn verify_copies(store: &Store, p: &NixPath, checked: &mut Checked) -> Result<Verified> {
     let mut v = Verified {
         path: p.clone(),
         paths: 0,
@@ -238,17 +333,107 @@ pub fn verify(store: &Store, p: &NixPath, checked: &mut Checked) -> Result<Verif
     Ok(v)
 }
 
+/// Evaluate `node` in `off` from its archived sources. It must give the archived derivations;
+/// their names are hashes of all they are made of, so then the whole build graph is the same.
+/// Whatever that graph starts from (plain sources, downloads) must be in the archive.
+fn verify_eval(store: &Store, node: &Pinned, off: &Offline, out: &mut [Verified]) -> Result<()> {
+    // All paths of a node were made from the same sources.
+    let mut got: Option<Result<Vec<NixPath>, String>> = None;
+    for v in out {
+        let Some(a) = store.nix_archive(&v.path).pass()? else {
+            continue;
+        };
+        if a.source_info.is_empty() && matches!(node.node, PinnedNode::Flake { .. }) {
+            v.faults.push((v.path.clone(), NixFault::NoSourceInfo));
+            continue;
+        }
+        let got = match &mut got {
+            Some(g) => g,
+            none => {
+                let r = match node.node.evaluate(store, off, &a) {
+                    Ok(paths) => Ok(paths),
+                    Err(e) => match e.current_context() {
+                        NixError::Failed { stderr, .. } => Err(why_not_evaluated(stderr)),
+                        NixError::Input { .. } => Err(e.to_string()),
+                        _ => return Err(e),
+                    },
+                };
+                none.insert(r)
+            }
+        };
+        let want = a.drv.as_ref().unwrap_or(&a.path);
+        match got {
+            Err(why) => {
+                let fault = NixFault::NotEvaluated(why.clone());
+                v.faults.push((v.path.clone(), fault));
+            }
+            Ok(got) if !got.contains(want) => {
+                let fault = NixFault::OtherDerivation { got: got.clone() };
+                v.faults.push((want.clone(), fault));
+            }
+            Ok(_) => {
+                let has = store.nix_archive_closure(&a).pass()?;
+                if let Some(drv) = &a.drv {
+                    v.faults.extend(
+                        needed(off, drv)?
+                            .into_iter()
+                            .filter(|p| !has.contains(p))
+                            .map(|p| (p, NixFault::NotInArchive)),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What building `drv`, evaluated in `off`, takes: the derivations and plain sources of its
+/// build graph, and what its fixed-output derivations download.
+fn needed(off: &Offline, drv: &NixPath) -> Result<BTreeSet<NixPath>> {
+    let mut cmd = off.nix_store();
+    cmd.args(["--query", "--requisites", drv.as_str()]);
+    let mut all: BTreeSet<NixPath> = run::paths(&mut cmd)?.into_iter().collect();
+    let drvs: Vec<NixPath> = all.iter().filter(|p| p.is_drv()).cloned().collect();
+    let fods = fixed_output(&|| off.nix(), &drvs)?;
+    if !fods.is_empty() {
+        let mut cmd = off.nix_store();
+        cmd.args(["--query", "--outputs"])
+            .args(fods.iter().map(NixPath::as_str));
+        all.extend(run::paths(&mut cmd)?);
+    }
+    Ok(all)
+}
+
+/// The error at the end of Nix's trace, and what it means here.
+fn why_not_evaluated(stderr: &str) -> String {
+    let at = stderr.rfind("error: ").unwrap_or(0);
+    let mut why = stderr[at..].trim().to_owned();
+    if why.contains("allow-import-from-derivation") {
+        why.push_str(
+            "\nIt builds something while it is being evaluated (import from derivation), \
+             and the archive doesn't have what that takes",
+        );
+    }
+    why
+}
+
 /// Archive the pinned paths of `node` that aren't archived yet (D-106). Returns one entry
 /// per path archived now.
 pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
-    // Archives made before their build logs were kept get them now.
+    // Archives made before their build logs, or what evaluating again needs, were kept get
+    // them now.
     for p in &node.paths {
-        if let Ok(Some(mut a)) = store.nix_archive(p)
-            && a.log.is_none()
-            && a.drv.is_some()
-            && let Some(log) = keep_log(store, p)?
-        {
-            a.log = Some(log);
+        let Ok(Some(mut a)) = store.nix_archive(p) else {
+            continue;
+        };
+        let old = a.clone();
+        if a.log.is_none() && a.drv.is_some() {
+            a.log = keep_log(store, p)?;
+        }
+        if a.source_info.is_empty() {
+            a.source_info = node.node.source_info()?;
+        }
+        if a != old {
             store.put_nix_archive(&a).pass()?;
         }
     }
@@ -263,8 +448,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
         check_pin(&node.describe(), &node.paths, &got)?;
     }
     // 1. The derivations (re-created if Nix collected them or never had them).
-    let mut eval = node.node.command(store, &["path-info", "--derivation"])?;
-    let drvs: Vec<NixPath> = run::paths(&mut eval.cmd)?
+    let drvs: Vec<NixPath> = evaluated(|args| node.node.command(store, args))?
         .into_iter()
         .filter(NixPath::is_drv)
         .collect();
@@ -297,7 +481,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     let all_drvs: Vec<NixPath> = graph.iter().filter(|p| p.is_drv()).cloned().collect();
 
     // 3. The fixed-output derivations, and their outputs (Nix downloads what it hasn't got).
-    let fods = fixed_output(&all_drvs)?;
+    let fods = fixed_output(&run::nix_cmd, &all_drvs)?;
     let mut fod_out: BTreeMap<NixPath, NixPath> = BTreeMap::new();
     if !fods.is_empty() {
         let mut cmd = Command::new("nix-store");
@@ -356,6 +540,8 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
             sources.insert(format!("inputs.{name}"), p.clone());
         }
     }
+
+    let source_info = node.node.source_info()?;
 
     // Copy all of it, closed over Nix references, references first.
     let made_from: BTreeSet<NixPath> = graph
@@ -427,6 +613,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
                 path: p.clone(),
                 drv: drv.clone(),
                 sources: sources.clone(),
+                source_info: source_info.clone(),
                 paths: paths.into_iter().collect(),
                 at_ms,
                 log,
@@ -482,11 +669,11 @@ fn copy_closure(store: &Store, infos: &BTreeMap<NixPath, NixImport>) -> Result<(
 
 /// The derivations among `drvs` with a fixed output hash (`nix derivation show`; both the
 /// older format, keyed by path, and the newer, under `derivations` and keyed by basename).
-fn fixed_output(drvs: &[NixPath]) -> Result<BTreeSet<NixPath>> {
+fn fixed_output(nix: run::Nix, drvs: &[NixPath]) -> Result<BTreeSet<NixPath>> {
     let mut out = BTreeSet::new();
     // In chunks: a big build graph has thousands of derivations.
     for chunk in drvs.chunks(500) {
-        let mut cmd = run::nix_cmd();
+        let mut cmd = nix();
         cmd.args(["derivation", "show"])
             .args(chunk.iter().map(NixPath::as_str));
         let v = run::json(&mut cmd)?;
@@ -603,6 +790,16 @@ mod tests {
         assert_eq!(names(&["b"]), set(&["github:o/r#tool", &cut]));
         assert_eq!(names(&["c"]), set(&["{ system, ... }: 1"]));
         assert_eq!(names(&[]).len(), 4);
+    }
+
+    #[test]
+    fn the_last_error_says_why() {
+        let trace = "error:\n  … while calling\n\n       error: attribute 'x' missing\n";
+        assert_eq!(why_not_evaluated(trace), "error: attribute 'x' missing");
+        assert_eq!(why_not_evaluated("killed\n"), "killed");
+        let ifd = "error: cannot build 'a.drv^out' during evaluation because the option \
+                   'allow-import-from-derivation' is disabled";
+        assert!(why_not_evaluated(ifd).contains("(import from derivation)"));
     }
 
     #[test]

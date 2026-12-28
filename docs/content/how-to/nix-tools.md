@@ -181,9 +181,26 @@ $ xin store nix verify tools/base  # only the pins these jobs use
 ```
 
 This reads every copy and compares it with the hash Nix recorded, without Nix or the network.
-`xin store nix archive` copies again what is missing. `verify` doesn't rebuild anything, so it
-can't tell whether what was archived is enough to: a flake that builds something while it is
-being evaluated (import from derivation) may need more.
+`xin store nix archive` copies again what is missing.
+
+To check that the archive is also *enough* to build the tools again:
+
+```console
+$ xin store nix verify --eval
+```
+
+This puts the archived sources into an empty, temporary Nix store and evaluates each tool there,
+without network and without seeing the rest of this machine. The result must be exactly the
+derivation that was archived, and every source and download its build starts from must be in the
+archive. It needs Nix, and room for the sources in the temporary directory (nixpkgs: about
+500 MB; set `TMPDIR` to put it elsewhere).
+
+It doesn't build anything, so it can't tell whether the build would succeed, or give the same
+bytes. A tool whose flake builds something while it is being evaluated (import from derivation)
+is reported: the archive doesn't have what that takes.
+
+An archive made by an older xin may lack what this check needs; run `xin store nix archive` once
+more to add it.
 
 Run `archive` again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
 doesn't have any more, the network); using the copies doesn't. A

@@ -2764,6 +2764,7 @@ fn nix_snapshot(dir: &Path) -> NixSnapshot {
         path: tool.0.clone(),
         drv: None,
         sources: Default::default(),
+        source_info: Default::default(),
         paths: vec![source.0.clone()],
         at_ms: 0,
         log: None,

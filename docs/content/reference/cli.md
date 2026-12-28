@@ -1728,8 +1728,12 @@ Check that the store still has all of what `archive` copied, undamaged.
 
 For each path pinned in `xin.lock`, reads every copy in its archive (what it needs at run time and
 what it was made from) and compares it with the hash Nix recorded. Needs neither Nix nor the
-network. It doesn't build anything: it can't tell whether what was archived is enough to rebuild a
-tool. Exit status 1 if a path isn't archived, or if anything is missing or damaged.
+network, and doesn't build anything. Exit status 1 if a path isn't archived, or if anything is
+missing or damaged.
+
+With `--eval` it also checks that the archive has what a rebuild starts from: it evaluates each tool
+from the archived sources alone, in an empty Nix store without network. That must give the archived
+derivation, and every source and download its build needs must be in the archive.
 
 Usage: xin store nix verify [OPTIONS] [JOBS]...
 
@@ -1738,6 +1742,12 @@ Arguments:
           Only the `nix` nodes these jobs use (job ids, as in `xin.lock`)
 
 Options:
+      --eval
+          Also evaluate the archived sources, cut off from this machine and the network.
+          
+          Needs Nix, and room for the sources (nixpkgs: about 500 MB) in the temporary directory
+          (`TMPDIR`).
+
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
           current directory]

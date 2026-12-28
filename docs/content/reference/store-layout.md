@@ -209,10 +209,13 @@ whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<h
   ```json
   {"v":1,"store_path":"/nix/store/…-hello-2.12.2","drv":"/nix/store/…-hello-2.12.2.drv",
    "sources":{"":"/nix/store/…-source","nixpkgs":"/nix/store/…-source"},
+   "source_info":{"":{"lastModified":1797338559,"rev":"14d4af17…"}},
    "paths":["/nix/store/…-hello-2.12.2.drv","/nix/store/…-hello-2.12.2.tar.gz",…],"at_ms":…}
   ```
   `paths`: its derivations, plain sources, FOD outputs and evaluation sources, all imported as
-  `copied`. GC and pruned clones keep them with the path; jobs don't mount them.
+  `copied`. GC and pruned clones keep them with the path; jobs don't mount them. `source_info`:
+  what Nix knows of the flake's source (`""`) and its overridden inputs' beyond their content,
+  which evaluating them again needs; left out for a plain expression, and by older versions.
 - **`roots/nix/<nix-basename>`**: symlinks registered as indirect Nix GC roots, one per
   *requested* path. Nix keeps the rest of the closure alive.
 - What a `nix` node resolved to is pinned in the project's `xin.lock`, not in the store.

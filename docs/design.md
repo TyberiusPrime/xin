@@ -3456,7 +3456,7 @@ as nothing roots them. `xin store nix archive` captures both.
   sources back into a Nix store (`nix store add`: content-addressed, no trust needed), the
   FOD outputs likewise (they are content-addressed), and evaluates the flake as a `path:`
   ref, which writes the `.drv` files again (the archived ones are the check that it gives the
-  same). Doing this in an empty Nix store without network is `verify --eval` (D-192, not yet).
+  same). Doing this in an empty Nix store without network is `verify --eval` (D-193).
 - **Not deduplicated across objects:** each copied path is its own object (cross-object file
   dedup needs a local index, §6.3), so two nixpkgs revisions cost two copies of the source.
 
@@ -5596,11 +5596,7 @@ questions, each dearer than the one before:
    - Never answered from `cache/nar/`: that says what the copy was when it was made.
    - Every fault is listed, exit status 1. A job named that has no `nix` pin is an error.
    - It opens the store to read (D-189), so it works on one we can't write.
-2. **Enough to evaluate and to start a build** (`--eval`, not yet): the archived sources and FOD
-   outputs go into an empty temporary Nix store (`nix store add`), without network or substituters;
-   the pinned flake must evaluate to the archived `.drv`, and every FOD output it needs must be
-   valid there. This finds what import-from-derivation needs beyond the archive (§9, "Flake
-   issues"), without compiling anything.
+2. **Enough to evaluate and to start a build** (`--eval`): D-193.
 3. **It builds** (`--rebuild`, not yet): the same store, then `nix build`, comparing NAR hashes.
    The intermediates aren't archived, so it starts at the bootstrap tools and can take many hours.
    "Built, but differs" (the package isn't reproducible) is not "couldn't build".
@@ -5608,3 +5604,32 @@ questions, each dearer than the one before:
   collects, so a pin whose tool had been dead for a while counted as archived with nothing there. It
   is archived only if every copy is here.
 - **Not yet:** replacing a damaged copy. The object is committed, so archiving again leaves it.
+
+**D-193. `xin store nix verify --eval`: a tool evaluates from its archive alone** (level 2 of D-192;
+implemented: `xin-sandbox/src/nix/offline.rs`, `verify_eval` in `archive.rs`; the tests
+`verify_eval_needs_nothing_but_the_archive`, `verify_eval_of_nixpkgs` (ignored: network)).
+- **Cut off for real:** the archived sources go into an empty Nix store in a temporary directory
+  (`nix store add`: content-addressed, so each must get its path again). Nix runs on it in a bwrap
+  without network that has only Nix's own closure and that directory. `--offline` alone isn't
+  enough: a `path:` input a lock names, the host's `/nix/store` or its fetcher cache would stand in
+  for what the archive lacks. The host's Nix configuration isn't seen either; its experimental
+  features are passed on.
+- **What it shows:** the pinned node must evaluate to the archived `.drv`. A `.drv`'s name is a hash
+  of all that goes into it, so the build graph is then the archived one. Every derivation and plain
+  source in it, and every FOD's output, must be in the archive. The FODs' outputs aren't put into the
+  temporary store: that they are what Nix had is level 1, which runs first; a node with faults there
+  isn't evaluated.
+- **The flake is a `path:` reference** to its source (§9, "Flake issues"), and must be told what the
+  source doesn't say: `lastModified`, `rev`, `revCount`, `dir`. nixpkgs has the first two in
+  `lib.version`; without them it is `19700101.dirty`, and whatever uses that is another derivation.
+  The lock's `github:` URL has no `lastModified`, so archives keep these as `source_info`, for the
+  flake and each overridden input (locked inputs have theirs in `flake.lock`). An archive without it
+  is a fault that `xin store nix archive` mends.
+- **Import from derivation is refused** (`allow-import-from-derivation = false`) and reported: what
+  is built during evaluation isn't in the build graph, so its inputs aren't archived. Archiving them
+  is open.
+- **Cost:** `hello` from nixpkgs: 8 s, 500 MB in `TMPDIR`. One store serves all nodes, so a nixpkgs
+  they share is put there once.
+- Found with it, and fixed: `archive` gave Nix a relative path for an expression's inputs
+  (`.xin/store/…`), failed for a `builtins.toFile` node, and never came to add a build log to an older
+  archive. An archived path as an expression's input is now read from its copy.

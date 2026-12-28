@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 use xin_sandbox::nix::archive as na;
+use xin_sandbox::nix::offline::Offline;
 use xin_store::{LockFile, NixFault, Pass};
 
 use crate::context::{Ctx, LOCK};
@@ -32,12 +33,22 @@ pub(crate) enum StoreNixCmd {
     ///
     /// For each path pinned in `xin.lock`, reads every copy in its archive (what it needs at
     /// run time and what it was made from) and compares it with the hash Nix recorded. Needs
-    /// neither Nix nor the network. It doesn't build anything: it can't tell whether what was
-    /// archived is enough to rebuild a tool. Exit status 1 if a path isn't archived, or if
+    /// neither Nix nor the network, and doesn't build anything. Exit status 1 if a path isn't archived, or if
     /// anything is missing or damaged.
+    ///
+    /// With `--eval` it also checks that the archive has what a rebuild starts from: it
+    /// evaluates each tool from the archived sources alone, in an empty Nix store without
+    /// network. That must give the archived derivation, and every source and download its build
+    /// needs must be in the archive.
     Verify {
         /// Only the `nix` nodes these jobs use (job ids, as in `xin.lock`).
         jobs: Vec<String>,
+        /// Also evaluate the archived sources, cut off from this machine and the network.
+        ///
+        /// Needs Nix, and room for the sources (nixpkgs: about 500 MB) in the temporary
+        /// directory (`TMPDIR`).
+        #[arg(long)]
+        eval: bool,
     },
 }
 
@@ -50,7 +61,7 @@ fn label(n: &na::Pinned) -> String {
     }
 }
 
-/// `xin store nix archive|verify` (D-106, D-192).
+/// `xin store nix archive|verify` (D-106, D-192, D-193).
 pub(super) fn run(cx: &Ctx, cmd: StoreNixCmd) -> Res<ExitCode> {
     let root = cx
         .root()
@@ -58,9 +69,9 @@ pub(super) fn run(cx: &Ctx, cmd: StoreNixCmd) -> Res<ExitCode> {
     let lock = LockFile::load(&root.join(LOCK)).pass()?;
     let (jobs, dry_run) = match cmd {
         StoreNixCmd::Archive { jobs, dry_run } => (jobs, dry_run),
-        StoreNixCmd::Verify { jobs } => {
+        StoreNixCmd::Verify { jobs, eval } => {
             let nodes = na::pinned_nodes(&lock, &root, &jobs).pass()?;
-            return verify(cx, &nodes, &jobs);
+            return verify(cx, &nodes, &jobs, eval);
         }
     };
     let nodes = na::pinned_nodes(&lock, &root, &jobs).pass()?;
@@ -80,9 +91,7 @@ pub(super) fn run(cx: &Ctx, cmd: StoreNixCmd) -> Res<ExitCode> {
     for n in &nodes {
         let todo = na::unarchived(&store, n);
         already += n.paths.len() - todo.len();
-        if todo.is_empty() {
-            continue;
-        }
+        // Archived ones too, when not a dry run: older archives get what they lack.
         if dry_run {
             for p in todo {
                 println!("would archive {}: {p}", label(n));
@@ -130,8 +139,8 @@ pub(super) fn run(cx: &Ctx, cmd: StoreNixCmd) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `xin store nix verify` (D-192).
-fn verify(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String]) -> Res<ExitCode> {
+/// `xin store nix verify` (D-192, D-193).
+fn verify(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String], eval: bool) -> Res<ExitCode> {
     // "All is well" about a job that has no pin would mislead.
     if let Some(j) = jobs
         .iter()
@@ -145,30 +154,35 @@ fn verify(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String]) -> Res<ExitCode> {
     }
     let store = cx.open_to_read()?;
     let mut checked = na::Checked::default();
+    let offline = eval.then(Offline::new).transpose().pass()?;
     let (mut bad, mut again, mut damaged) = (0, false, false);
     for n in nodes {
-        for p in &n.paths {
-            let v = match na::verify(&store, p, &mut checked) {
-                Ok(v) => v,
-                Err(e) => {
-                    bad += 1;
-                    println!("FAULTY  {}: {p}\n  {e}", label(n));
-                    continue;
-                }
-            };
+        let found = match na::verify(&store, n, &mut checked, offline.as_ref()) {
+            Ok(found) => found,
+            Err(e) => {
+                bad += 1;
+                println!("FAULTY  {}\n  {e}", label(n));
+                continue;
+            }
+        };
+        for v in found {
             if v.faults.is_empty() {
-                println!("ok      {}: {p} ({} Nix path(s))", label(n), v.paths);
+                println!("ok      {}: {} ({} Nix path(s))", label(n), v.path, v.paths);
                 continue;
             }
             bad += 1;
-            println!("FAULTY  {}: {p}", label(n));
+            println!("FAULTY  {}: {}", label(n), v.path);
             for (q, f) in &v.faults {
                 match f {
                     NixFault::Damaged { .. } | NixFault::Unreadable(_) => damaged = true,
-                    NixFault::NoLog(_) => {}
-                    _ => again = true,
+                    NixFault::NotArchived
+                    | NixFault::NotImported
+                    | NixFault::Rooted
+                    | NixFault::Missing(_)
+                    | NixFault::NoSourceInfo => again = true,
+                    _ => {}
                 }
-                println!("  {q}: {f}");
+                println!("  {q}: {}", f.to_string().replace('\n', "\n    "));
             }
         }
     }

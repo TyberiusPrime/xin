@@ -6,13 +6,14 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use common::{project, text, xin};
 use fs_err as fs;
-use xin_sandbox::nix::{NixSpec, resolve};
-use xin_store::{ImportMode, LockFile, NixPath, Store};
+use xin_sandbox::nix::{ExprInput, ExprSpec, NixSpec, resolve, resolve_expr};
+use xin_store::{ImportMode, LockFile, NixPath, Store, Value};
 
 /// A tool built from a download (a fixed-output derivation, which the tool doesn't
 /// reference at run time), a plain source (`./note.txt`) and a non-flake input (`bb`).
@@ -294,6 +295,162 @@ fn verify_finds_what_an_archive_lost() {
             && !out.contains("-note.txt"),
         "{out}"
     );
+}
+
+/// D-193: `--eval` evaluates every kind of node from its archive alone, and says what the
+/// archive lacks. As above, without the sandbox's cgroups.
+#[test]
+fn verify_eval_needs_nothing_but_the_archive() {
+    let Some(bb) = nix_tests() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let flake = dir.join("flake");
+    fs::create_dir_all(flake.join("sub")).unwrap();
+    // The tool knows when its flake was changed; `ifd` reads what a build made.
+    let text = FLAKE
+        .replace("@BB@", &bb)
+        .replace(
+            "packages.${system}.default =",
+            r#"packages.${system} = {
+      ifd = sh "ifd" "echo ${builtins.readFile (sh "gen" "echo hi > $out" {})} > $out" {};
+      default ="#,
+        )
+        .replace("'' {};", "'' { changed = toString self.lastModified; }; };");
+    assert!(text.contains("ifd =") && text.contains("changed ="));
+    fs::write(flake.join("flake.nix"), &text).unwrap();
+    fs::write(flake.join("note.txt"), "noted").unwrap();
+    fs::write(flake.join("sub/flake.nix"), &text).unwrap();
+    fs::write(flake.join("sub/note.txt"), "below").unwrap();
+    // Another busybox, for overriding the flake's.
+    let other = dir.join("other");
+    fs::create_dir_all(other.join("bin")).unwrap();
+    fs::write(other.join("flake.nix"), "{ outputs = _: { }; }").unwrap();
+    fs::copy(format!("{bb}/bin/busybox"), other.join("bin/busybox")).unwrap();
+    for a in ["sh", "cat", "mkdir", "echo"] {
+        fs_err::os::unix::fs::symlink("busybox", other.join("bin").join(a)).unwrap();
+    }
+    for f in [&flake, &flake.join("sub")] {
+        let st = Command::new("nix")
+            .args(["--extra-experimental-features", "nix-command flakes"])
+            .args(["flake", "lock"])
+            .current_dir(f)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
+    fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
+    let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
+    let url = format!("path:{}", flake.display());
+    let overrides = [("bb".to_owned(), format!("path:{}", other.display()))];
+    let ways = [
+        ("attr", NixSpec::attr(&url, None)),
+        ("below", NixSpec::attr(&format!("{url}?dir=sub"), None)),
+        ("expr", NixSpec::expr(&url, "p: p.default")),
+        ("ifd", NixSpec::attr(&url, Some("ifd"))),
+    ];
+    let mut paths = BTreeMap::new();
+    for (job, mut spec) in ways {
+        let r = resolve(&store, &mut lock, &spec, Some(job)).unwrap();
+        paths.insert(job.to_owned(), r.paths[0].clone());
+        if job != "ifd" && job != "below" {
+            spec.overrides = overrides.clone().into();
+            let job = format!("{job}-overridden");
+            let r = resolve(&store, &mut lock, &spec, Some(&job)).unwrap();
+            paths.insert(job, r.paths[0].clone());
+        }
+    }
+    assert_ne!(paths["attr"], paths["attr-overridden"]);
+    let expr = |expr: &str| ExprSpec {
+        expr: expr.to_owned(),
+        inputs: [("t".to_owned(), ExprInput::Nix(paths["attr"].clone()))].into(),
+    };
+    let built = r#"{ t, system }: derivation { name = "e"; inherit system; builder = "/bin/sh"; args = [ "-c" "read x < ${t}/note; echo $x > $out" ]; }"#;
+    let written = r#"{ t, system }: builtins.toFile "x" (builtins.readFile "${t}/note")"#;
+    for (job, e) in [("built", built), ("written", written)] {
+        resolve_expr(&store, &mut lock, &expr(e), Some(job)).unwrap();
+    }
+    lock.save().unwrap();
+
+    let run = |ok: bool, args: &[&str]| {
+        let o = xin(dir, args);
+        assert_eq!(o.status.success(), ok, "{args:?}: {}", common::text(&o));
+        common::text(&o)
+    };
+    run(true, &["store", "nix", "archive"]);
+    // Nothing of the project may help.
+    fs::rename(&flake, dir.join("gone")).unwrap();
+    fs::rename(&other, dir.join("gone-too")).unwrap();
+    run(true, &["store", "nix", "verify"]);
+    let verify = ["store", "nix", "verify", "--eval"];
+    let out = run(false, &verify);
+    assert_eq!(out.matches("ok      ").count(), 7, "{out}");
+    assert!(
+        out.contains("FAULTY  ifd: ") && out.contains("(import from derivation)"),
+        "{out}"
+    );
+
+    // A download that isn't in the record any more, a flake told the wrong time.
+    let tool = &paths["attr"];
+    let good = store.nix_archive(tool).unwrap().unwrap();
+    let attr = ["store", "nix", "verify", "--eval", "attr"];
+    let mut a = good.clone();
+    a.paths.retain(|p| p.name() != "download.txt");
+    store.put_nix_archive(&a).unwrap();
+    let out = run(false, &attr);
+    assert!(
+        out.contains("-download.txt: a rebuild needs it, and it is not in the archive"),
+        "{out}"
+    );
+    let mut a = good.clone();
+    let info = a.source_info.get_mut("").unwrap();
+    info.insert("lastModified".to_owned(), Value::Int(7));
+    store.put_nix_archive(&a).unwrap();
+    let out = run(false, &attr);
+    assert!(
+        out.contains("-tool.drv: the archived sources evaluate to /nix/store/"),
+        "{out}"
+    );
+
+    // An archive made before what evaluating needs was kept: archiving again adds it.
+    let mut a = good.clone();
+    a.source_info.clear();
+    store.put_nix_archive(&a).unwrap();
+    let out = run(false, &attr);
+    assert!(out.contains("copies what is missing"), "{out}");
+    fs::rename(dir.join("gone"), &flake).unwrap();
+    run(true, &["store", "nix", "archive", "attr"]);
+    run(true, &attr);
+    assert_eq!(store.nix_archive(tool).unwrap().unwrap(), good);
+}
+
+/// D-193, the real thing: nixpkgs has when it was made in its version, and its source is only
+/// a `github:` reference in the lock.
+#[test]
+#[ignore = "needs network, copies nixpkgs three times (~1 min, 1.5 GB)"]
+fn verify_eval_of_nixpkgs() {
+    if nix_tests().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
+    fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
+    let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
+    let nixpkgs = "github:NixOS/nixpkgs/14d4af170a8e85bc9734b08c8776bbd734f5db70";
+    let version = r#"p: p.writeText "version" p.lib.version"#;
+    for (job, spec) in [
+        ("hello", NixSpec::attr(nixpkgs, Some("hello"))),
+        ("version", NixSpec::expr(nixpkgs, version)),
+    ] {
+        resolve(&store, &mut lock, &spec, Some(job)).unwrap();
+    }
+    lock.save().unwrap();
+    for args in [&["archive"][..], &["verify", "--eval"]] {
+        let o = xin(dir, &[&["store", "nix"], args].concat());
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        println!("{}", text(&o));
+    }
 }
 
 /// The tool's pinned path, from the lock file.
