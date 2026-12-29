@@ -4495,9 +4495,12 @@ identified by its output (D-83), its result needs no run:
   `xin job log` and `job show` show it as a run's status; `xin check` counts only `ok` runs as
   agreeing, so an adopted result is never evidence that the netbuild reproduces, and a check
   still runs it against the pin (D-93). History pruning keeps it as it keeps successful runs.
-- **Which lock entry:** the netbuild pin the job's latest snapshot entry lists (D-100), else
-  the one netbuild pin whose `used_by` names it (several: an error, build first), else a failed
-  unpinned run's recipe hash (its entry's IH, D-83). A netbuild the graph pins (`drv.oh`) gets
+- **Which lock entry:** the recipe the job's latest build ran without a pin (its entry's IH is the
+  recipe hash, D-83), else the netbuild pin that entry lists (D-100), else the one netbuild pin whose
+  `used_by` names it (several: an error, build first). The unpinned recipe comes first because the
+  pins of earlier recipes stay in the lock and name the job too (and `xin watch` lists those of all
+  its versions): the data would replace an earlier recipe's pin, and the new one stay unpinned.
+  A netbuild the graph pins (`drv.oh`) gets
   the result but no lock entry: the message gives the `oh=` to write, since the program can't be
   rewritten (D-23).
 - **Only netbuilds, for now.** A URL fetch could be adopted the same way: its pin is the
