@@ -101,6 +101,7 @@ this "build without the bytes". It means:
 | declared output names | the precious/disposable GC class |
 | sandbox profile (D-29: uid/gid, umask, env defaults, ambient path allowlist) | fork-host eligibility |
 | a user-bumpable `salt` (to force a rebuild) | |
+| the CPU it names, if any (D-193) | |
 
 If a resource setting *does* change the result (e.g. a multithreaded reduction with
 non-associative floats), the user has to promote it to an explicit, hashed parameter. That makes
@@ -4381,6 +4382,9 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
   store that GC emptied fills again. Implemented (D-146).
 - ~~Q-24~~ Placed results are rooted before they are glued, and a root is refreshed under a lock
   glueing takes too (D-152).
+- **Q-25. A machine that can't show the CPU a job names** (D-193): its job fails. A virtual machine
+  could run it: KVM where only `cpuid_fault` is missing, emulation where features are (slow; QEMU
+  has everything up to v3). It would need the store in the guest and the job's limits applied there.
 
 **D-153. A `FAILED` block names the run by its ih** (implemented: `Progress::failed` in
 `xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`, `show_run` in
@@ -5621,3 +5625,27 @@ Three libraries choose, each on its own: numpy, glibc's libm and OpenBLAS.
   all its runs saw that one (the result was made on such a machine), it runs on this CPU as it is.
 - **A difference is a conflict,** as any (D-93). `xin job diff --conflict` says which CPU gave
   which result.
+
+**D-193. A job may name its CPU: `cpu="haswell"`** (refines D-2, D-91, D-192). A check finds a result
+that depends on the CPU; the job then needs a way out (D-93). Variables for each library miss the
+next library, and rounding only makes a difference rarer: two values one bit apart can lie on both
+sides of any rounding step (`log2`, D-192: 102 of a million differ, 46 with the last bit dropped).
+- **In the recipe** (`cpu`, in the graph `drv.cpu`), so it is part of the IH: the result is the one that
+  CPU gives. Without it the recipe has no such field, and existing hashes stay.
+- **The complete CPUs of D-192** (`nehalem`, `haswell`, `zen3`), not levels: with a level, the vendor,
+  model and caches would be the machine's, and choose code. What a name answers is frozen by a
+  test: another table is another name.
+- **Always shown,** in builds, checks, fork hosts and `xin job enter`, also on a machine with that very
+  CPU: a real one has more features, and other caches.
+- **A machine that can't show it can't run the job:** it fails before it starts, and says what is
+  missing. Its result from a remote or another store can be used on any machine. (Q-25)
+- **Not the default,** nor a project setting, for now. It would change every recipe, and need
+  `cpuid_fault` wherever a project is built. A builder can carry it for its jobs, as any option.
+- **Fork hosts:** the host is shown the CPU, and its children with it. The CPU is part of the host's
+  identity, so jobs with different ones don't share a host.
+- **`xin check --vary-cpu` leaves such a job its CPU:** another would be another recipe. It is checked
+  as without the option.
+- **`cpus=` stays a hint** (D-2), though it can change results the same way: OpenBLAS splits a matrix
+  product by the number of threads. `--vary-cores` finds that, and a fixed thread count in the job's
+  environment fixes it. The names are close, so a number given to `cpu=` is an error that names `cpus=`.
+- **What it doesn't fix:** instructions whose results the vendors define (D-192).
