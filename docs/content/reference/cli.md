@@ -1737,6 +1737,11 @@ With `--eval` it also checks that the archive has what a rebuild starts from: it
 from the archived sources alone, in an empty Nix store without network. That must give the archived
 derivation, and every source and download its build needs must be in the archive.
 
+With `--rebuild` it then builds each tool there, without network, starting from nothing but the
+archived sources and downloads, and compares the results with the archived copies. For a tool from
+nixpkgs that includes the compiler and everything else its build uses: expect hours and tens of GB.
+A result that differs is listed but is no failure: many builds don't give the same bytes twice.
+
 Usage: xin store nix verify [OPTIONS] [JOBS]...
 
 Arguments:
@@ -1759,6 +1764,12 @@ Options:
           
           [default: auto]
           [possible values: auto, always, never]
+
+      --rebuild
+          Also build the tools again from the archive (includes `--eval`).
+          
+          Starts building once all tools are checked and evaluated. Needs room for all it builds in
+          the temporary directory (`TMPDIR`), which is removed at the end.
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

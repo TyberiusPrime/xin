@@ -5598,9 +5598,7 @@ questions, each dearer than the one before:
    - Every fault is listed, exit status 1. A job named that has no `nix` pin is an error.
    - It opens the store to read (D-189), so it works on one we can't write.
 2. **Enough to evaluate and to start a build** (`--eval`): D-193.
-3. **It builds** (`--rebuild`, not yet): the same store, then `nix build`, comparing NAR hashes.
-   The intermediates aren't archived, so it starts at the bootstrap tools and can take many hours.
-   "Built, but differs" (the package isn't reproducible) is not "couldn't build".
+3. **It builds** (`--rebuild`): D-195.
 - **`archive` makes an incomplete archive anew.** Import and archive records outlive the objects a GC
   collects, so a pin whose tool had been dead for a while counted as archived with nothing there. It
   is archived only if every copy is here.
@@ -5660,3 +5658,29 @@ implemented: `xin-sandbox/src/nix/offline.rs`, `verify_eval` in `archive.rs`; th
   releases like any other. The rest of `--all` has none: Nix may collect it once it is unused.
 - Jobs don't need any of this; they mount the copies.
 - **Cost:** `hello` from nixpkgs with `--all`, 934 paths, 1.2 GiB: 9 s.
+
+**D-195. `xin store nix verify --rebuild`: a tool builds from its archive alone** (level 3 of D-192;
+implemented: `xin-sandbox/src/nix/rebuild.rs`; the tests `verify_rebuild_builds_from_the_archive`,
+`verify_rebuild_of_nixpkgs` (ignored: network)).
+- **After `--eval`, in the same empty Nix store**, which then has the derivations and plain sources. The
+  downloads the build needs are put in from their copies, and `nix-store --realise` does the rest, in
+  the bwrap without network of D-193: a download the archive lacked couldn't be made up for.
+- **All tools are checked and evaluated before the first is built**: what is missing shows at once, not
+  after hours. They share the store, so what they have in common is built once.
+- **From scratch.** The archived runtime closure isn't used for building. It would save time and
+  hide what is asked: can this be made again? Downloads are used as they are, and what fetched them
+  (curl, …) isn't built.
+- **Compared:** each path of the pinned path's runtime closure that was built, by NAR hash, with the
+  import record. So it shows where a difference comes from: of a tool that is the same itself, only a
+  library may differ. A difference isn't a fault and doesn't change the exit status. The question is
+  whether the archive is enough, and much of nixpkgs doesn't build to the same bytes twice.
+- **Nix's build sandbox inside ours** (`sandbox-fallback = false`: never without): mounting a `/proc` there
+  takes one that nothing is mounted over. For root bwrap covers parts of a new one, so root gets the
+  host's `/proc`, with all capabilities; other users a new one with their own process IDs.
+- The host's `max-jobs` and `cores` hold; the rest of its Nix configuration, remote builders included,
+  doesn't. `/dev/kvm` is there if the host has it.
+- **Ctrl-C** ends the build and removes the temporary store, for `--eval` too. Nothing is kept for a
+  next run. Keeping the store, to go on after a failure, is open.
+- **Tried on nixpkgs:** `minimal-bootstrap.tinycc-mes.compiler`, a C compiler from 6 downloads and
+  a few hundred bytes of machine code: 163 builds, 10 minutes, identical. Not tried: a tool that needs
+  the whole stdenv (`hello`: 442 builds, gcc among them).

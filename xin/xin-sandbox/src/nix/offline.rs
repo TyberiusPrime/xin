@@ -73,13 +73,25 @@ impl Offline {
         for d in ["home", "tmp"] {
             fs::create_dir(at.join(d)).map_err(failed(what))?;
         }
-        let mut sandbox: Vec<OsString> = ["--unshare-net", "--unshare-pid", "--die-with-parent"]
+        let mut sandbox: Vec<OsString> = ["--unshare-net", "--die-with-parent"]
             .map(OsString::from)
             .into();
+        // Nix's own build sandbox, inside this one, needs a /proc with nothing mounted over it.
+        // For root bwrap does that to a new one, so root gets the host's, and its rights.
+        // SAFETY: geteuid(2) has no preconditions.
+        let proc = if unsafe { libc::geteuid() } == 0 {
+            &["--cap-add", "ALL", "--bind", "/proc", "/proc"][..]
+        } else {
+            &["--unshare-pid", "--proc", "/proc"]
+        };
+        sandbox.extend(proc.iter().map(OsString::from));
         for p in &closure {
             sandbox.extend(["--ro-bind", p.as_str(), p.as_str()].map(OsString::from));
         }
-        sandbox.extend(["--proc", "/proc", "--dev", "/dev", "--bind"].map(OsString::from));
+        sandbox.extend(
+            ["--dev", "/dev", "--dev-bind-try", "/dev/kvm", "/dev/kvm"].map(OsString::from),
+        );
+        sandbox.push("--bind".into());
         sandbox.extend([at.clone().into(), at.clone().into()]);
         sandbox.extend(["--chdir".into(), at.clone().into(), "--clearenv".into()]);
         for (k, v) in [
@@ -125,6 +137,32 @@ impl Offline {
         self.command("nix-store")
     }
 
+    /// Build `drv` inside, in Nix's build sandbox, from what the store has. The host's limits on
+    /// jobs and cores hold.
+    pub(super) fn realise(&self, drv: &NixPath) -> Command {
+        let mut c = self.nix_store();
+        for (k, v) in [
+            ("substituters", ""),
+            ("build-users-group", ""),
+            ("sandbox", "true"),
+            ("sandbox-fallback", "false"),
+        ] {
+            c.args(["--option", k, v]);
+        }
+        for k in ["max-jobs", "cores"] {
+            let Ok(v) = run::run(run::nix_cmd().args(["config", "show", k])) else {
+                continue;
+            };
+            let v = String::from_utf8_lossy(&v).trim().to_owned();
+            // No jobs: all builds go to other machines, which can't be reached from here.
+            if (k, v.as_str()) != ("max-jobs", "0") {
+                c.args(["--option", k, &v]);
+            }
+        }
+        c.args(["--realise", drv.as_str()]);
+        c
+    }
+
     /// Put the tree at `from` into the store as a source (named by its content and `name`);
     /// where it is on disk.
     pub(super) fn add(&self, from: &Path, name: &str) -> Result<PathBuf> {
@@ -146,13 +184,18 @@ impl Offline {
         })
     }
 
-    fn on_disk(&self, p: &NixPath) -> PathBuf {
+    pub(super) fn on_disk(&self, p: &NixPath) -> PathBuf {
         self.dir().join("nix/store").join(p.basename())
+    }
+
+    /// Is `p` in the store? It may itself be a link, to where only the store's builds see.
+    pub(super) fn has(&self, p: &NixPath) -> bool {
+        fs::symlink_metadata(self.on_disk(p)).is_ok()
     }
 
     /// Put the copy of the source `p` into the store, where it must get the same path.
     pub(super) fn add_source(&self, store: &Store, p: &NixPath) -> Result<()> {
-        if self.on_disk(p).exists() {
+        if self.has(p) {
             return Ok(());
         }
         let got = self.add_as(&store.nix_mount_source(p).pass()?, p.name())?;

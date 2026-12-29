@@ -177,6 +177,33 @@ pub fn restore(store: &Store, nodes: &[Pinned], opts: &Options) -> Result<Restor
     Ok(out)
 }
 
+/// Put the copies of `paths`, which refer to nothing (downloads), into the Nix store at `to`,
+/// whoever made them: for a store of our own.
+pub(super) fn put_downloads(store: &Store, paths: &[NixPath], to: &Path) -> Result<()> {
+    let opts = Options {
+        to: Some(to.to_string_lossy().into_owned()),
+        no_check_sigs: true,
+        ..Options::default()
+    };
+    let mut cache = Cache::new()?;
+    for p in paths {
+        let missing = |why: Hindrance| NixError::Input {
+            name: p.to_string(),
+            why: why.to_string(),
+        };
+        let Some(rec) = store.nix_import(p).pass()? else {
+            return Err(Report::new(missing(Hindrance::NotHere)));
+        };
+        if !cache.add(&rec, &store.nix_mount_source(p).pass()?, None, None)? {
+            return Err(Report::new(missing(Hindrance::Damaged)));
+        }
+        if cache.is_full() {
+            cache.flush(&opts)?;
+        }
+    }
+    cache.flush(&opts)
+}
+
 fn io_failed(what: &str) -> impl Fn(io::Error) -> Report<NixError> + '_ {
     move |source| {
         Report::new(NixError::Spawn {

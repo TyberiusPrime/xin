@@ -1036,12 +1036,10 @@ Format per entry:
   server's store is self-contained.
   The archive also keeps Nix's build log, which `xin job log <nix node>` then reads from the
   store.
-    `xin store nix restore` puts copies back into a Nix store (D-194).
-  - **Not yet:** checking that a rebuild from the archive works and gives the same bytes
-    (planned: `xin store nix verify --rebuild`, D-192). `xin store nix verify` checks
-    that every copy is there and undamaged, with `--eval` also that a rebuild has all it starts
-    from (D-193). Copies aren't deduplicated across paths: two
-    nixpkgs revisions cost two copies of the source.
+  `xin store nix restore` puts copies back into a Nix store (D-194). `xin store nix verify`
+  checks that every copy is there and undamaged, with `--eval` also that a rebuild has all it
+  starts from (D-193), with `--rebuild` that it builds (D-195). Copies aren't
+  deduplicated across paths: two nixpkgs revisions cost two copies of the source.
 - **Refs:** D-14, D-35, D-50, D-100, D-106; `xin-sandbox/src/nix/archive.rs`,
   `xin-store/src/nix.rs`, `xin-cli/tests/nix_archive.rs`.
 

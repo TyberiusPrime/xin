@@ -6,12 +6,14 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use xin_sandbox::nix::archive as na;
 use xin_sandbox::nix::offline::Offline;
+use xin_sandbox::nix::rebuild::{Rebuilds, Rebuilt, Watch};
 use xin_sandbox::nix::restore::{Hindrance, Options};
-use xin_store::{LockFile, NixFault, Pass};
+use xin_store::{LockFile, NixFault, Pass, Store};
 
 use crate::context::{Ctx, LOCK};
 use crate::error::Context;
 use crate::format::human;
+use crate::interrupt;
 use crate::{Res, err};
 
 #[derive(Subcommand)]
@@ -41,6 +43,12 @@ pub(crate) enum StoreNixCmd {
     /// evaluates each tool from the archived sources alone, in an empty Nix store without
     /// network. That must give the archived derivation, and every source and download its build
     /// needs must be in the archive.
+    ///
+    /// With `--rebuild` it then builds each tool there, without network, starting from nothing
+    /// but the archived sources and downloads, and compares the results with the archived copies.
+    /// For a tool from nixpkgs that includes the compiler and everything else its build uses:
+    /// expect hours and tens of GB. A result that differs is listed but is no failure: many
+    /// builds don't give the same bytes twice.
     Verify {
         /// Only the `nix` nodes these jobs use (job ids, as in `xin.lock`).
         jobs: Vec<String>,
@@ -50,6 +58,12 @@ pub(crate) enum StoreNixCmd {
         /// directory (`TMPDIR`).
         #[arg(long)]
         eval: bool,
+        /// Also build the tools again from the archive (includes `--eval`).
+        ///
+        /// Starts building once all tools are checked and evaluated. Needs room for all it builds
+        /// in the temporary directory (`TMPDIR`), which is removed at the end.
+        #[arg(long)]
+        rebuild: bool,
     },
     /// Put archived tools back into a Nix store.
     ///
@@ -90,7 +104,7 @@ fn label(n: &na::Pinned) -> String {
     }
 }
 
-/// `xin store nix archive|verify|restore` (D-106, D-192, D-193, D-194).
+/// `xin store nix archive|verify|restore` (D-106, D-192 to D-195).
 pub(super) fn run(cx: &Ctx, cmd: StoreNixCmd) -> Res<ExitCode> {
     let root = cx
         .root()
@@ -98,9 +112,13 @@ pub(super) fn run(cx: &Ctx, cmd: StoreNixCmd) -> Res<ExitCode> {
     let lock = LockFile::load(&root.join(LOCK)).pass()?;
     let (jobs, dry_run) = match cmd {
         StoreNixCmd::Archive { jobs, dry_run } => (jobs, dry_run),
-        StoreNixCmd::Verify { jobs, eval } => {
+        StoreNixCmd::Verify {
+            jobs,
+            eval,
+            rebuild,
+        } => {
             let nodes = na::pinned_nodes(&lock, &root, &jobs).pass()?;
-            return verify(cx, &nodes, &jobs, eval);
+            return verify(cx, &nodes, &jobs, eval, rebuild);
         }
         StoreNixCmd::Restore {
             jobs,
@@ -258,17 +276,32 @@ fn restore(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String], opts: &Options) -> R
     })
 }
 
-/// `xin store nix verify` (D-192, D-193).
-fn verify(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String], eval: bool) -> Res<ExitCode> {
+/// `xin store nix verify` (D-192, D-193, D-195).
+fn verify(
+    cx: &Ctx,
+    nodes: &[na::Pinned],
+    jobs: &[String],
+    eval: bool,
+    rebuild: bool,
+) -> Res<ExitCode> {
     if !any_pinned(nodes, jobs)? {
         return Ok(ExitCode::SUCCESS);
     }
     let store = cx.open_to_read()?;
     let mut checked = na::Checked::default();
-    let offline = eval.then(Offline::new).transpose().pass()?;
+    // Ctrl-C must not leave the temporary Nix store behind.
+    if eval || rebuild {
+        interrupt::install();
+    }
+    let offline = (eval || rebuild).then(Offline::new).transpose().pass()?;
     let (mut bad, mut again, mut damaged) = (0, false, false);
+    let mut to_build = Vec::new();
     for n in nodes {
-        let found = match na::verify(&store, n, &mut checked, offline.as_ref()) {
+        let found = na::verify(&store, n, &mut checked, offline.as_ref());
+        if interrupt::interrupted() {
+            return Err(err!("interrupted"));
+        }
+        let found = match found {
             Ok(found) => found,
             Err(e) => {
                 bad += 1;
@@ -278,7 +311,11 @@ fn verify(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String], eval: bool) -> Res<Ex
         };
         for v in found {
             if v.faults.is_empty() {
-                println!("ok      {}: {} ({} Nix path(s))", label(n), v.path, v.paths);
+                if rebuild {
+                    to_build.push((n, v));
+                } else {
+                    println!("{}", fine(n, &v));
+                }
                 continue;
             }
             bad += 1;
@@ -293,9 +330,12 @@ fn verify(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String], eval: bool) -> Res<Ex
                     | NixFault::NoSourceInfo => again = true,
                     _ => {}
                 }
-                println!("  {q}: {}", f.to_string().replace('\n', "\n    "));
+                println!("  {q}: {}", indented(&f.to_string()));
             }
         }
+    }
+    if let Some(off) = &offline {
+        bad += rebuild_all(&store, &to_build, off)?;
     }
     println!(
         "read {} Nix path(s), {}",
@@ -313,4 +353,54 @@ fn verify(cx: &Ctx, nodes: &[na::Pinned], jobs: &[String], eval: bool) -> Res<Ex
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn fine(n: &na::Pinned, v: &na::Verified) -> String {
+    format!("ok      {}: {} ({} Nix path(s))", label(n), v.path, v.paths)
+}
+
+/// The lines after the first, below an entry.
+fn indented(text: &str) -> String {
+    text.replace('\n', "\n    ")
+}
+
+/// Build what was found in order again (D-195); how many don't build.
+fn rebuild_all(
+    store: &Store,
+    to_build: &[(&na::Pinned, na::Verified)],
+    off: &Offline,
+) -> Res<usize> {
+    let mut bad = 0;
+    let mut rebuilds = Rebuilds::default();
+    let watch = Watch {
+        building: &|i, of, drv| eprintln!("building {i} of {of}: {}", drv.name()),
+        interrupt: &interrupt::INTERRUPTED,
+    };
+    for (n, v) in to_build {
+        let got = rebuilds.rebuild(store, &v.path, off, &watch);
+        if interrupt::interrupted() {
+            return Err(err!("interrupted"));
+        }
+        match got.pass()? {
+            Rebuilt::Nothing => println!("{}, nothing to build", fine(n, v)),
+            Rebuilt::Built { differs } if differs.is_empty() => {
+                println!("{}, rebuilt: identical", fine(n, v));
+            }
+            Rebuilt::Built { differs } => {
+                println!("{}, rebuilt: not identical", fine(n, v));
+                for p in differs {
+                    println!("  {p}: builds, but not to the same bytes");
+                }
+            }
+            Rebuilt::Failed(why) => {
+                bad += 1;
+                println!("FAULTY  {}: {}", label(n), v.path);
+                println!(
+                    "  building it from the archive fails:\n    {}",
+                    indented(&why)
+                );
+            }
+        }
+    }
+    Ok(bad)
 }

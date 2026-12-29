@@ -9,6 +9,7 @@
 pub mod archive;
 mod content;
 pub mod offline;
+pub mod rebuild;
 pub mod restore;
 pub(crate) mod run;
 

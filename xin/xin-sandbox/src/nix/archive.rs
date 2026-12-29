@@ -669,7 +669,7 @@ fn copy_closure(store: &Store, infos: &BTreeMap<NixPath, NixImport>) -> Result<(
 
 /// The derivations among `drvs` with a fixed output hash (`nix derivation show`; both the
 /// older format, keyed by path, and the newer, under `derivations` and keyed by basename).
-fn fixed_output(nix: run::Nix, drvs: &[NixPath]) -> Result<BTreeSet<NixPath>> {
+pub(super) fn fixed_output(nix: run::Nix, drvs: &[NixPath]) -> Result<BTreeSet<NixPath>> {
     let mut out = BTreeSet::new();
     // In chunks: a big build graph has thousands of derivations.
     for chunk in drvs.chunks(500) {

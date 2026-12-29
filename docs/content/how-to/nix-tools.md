@@ -195,8 +195,24 @@ derivation that was archived, and every source and download its build starts fro
 archive. It needs Nix, and room for the sources in the temporary directory (nixpkgs: about
 500 MB; set `TMPDIR` to put it elsewhere).
 
-It doesn't build anything, so it can't tell whether the build would succeed, or give the same
-bytes. A tool whose flake builds something while it is being evaluated (import from derivation)
+It doesn't build anything, so it can't tell whether the build would succeed. To find out, build
+the tools:
+
+```console
+$ TMPDIR=/scratch xin store nix verify --rebuild tools/base
+```
+
+After the checks above, this builds the tool in the temporary Nix store, without network, from the
+archived sources and downloads alone. Nothing built before is used, so for a tool from nixpkgs it
+starts with building a compiler: expect hours, and tens of GB in `TMPDIR`. The store is removed at the
+end, also when you stop it with Ctrl-C, and the next run starts from the beginning.
+
+`rebuilt: identical` means that the tool and all it needs at run time came out as archived, to the
+byte. With `not identical`, the paths that differ are listed. That is no failure: many builds
+include a date, or the order in which things happened to finish. If the tool isn't in the list
+itself, only something it uses differs.
+
+A tool whose flake builds something while it is being evaluated (import from derivation)
 is reported: the archive doesn't have what that takes.
 
 An archive made by an older xin may lack what this check needs; run `xin store nix archive` once

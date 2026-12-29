@@ -7,8 +7,9 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use common::{project, text, xin};
 use fs_err as fs;
@@ -424,24 +425,137 @@ fn verify_eval_needs_nothing_but_the_archive() {
     assert_eq!(store.nix_archive(tool).unwrap().unwrap(), good);
 }
 
-/// A project in `dir` with archived tools from the real nixpkgs: `hello`, signed by
-/// cache.nixos.org, and `version`, which is put together here.
-fn nixpkgs_archived(dir: &std::path::Path) -> Store {
+/// D-195: the tool builds from the archive alone, and what comes out otherwise is said.
+#[test]
+fn verify_rebuild_builds_from_the_archive() {
+    let Some(bb) = nix_tests() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let flake = dir.join("flake");
+    fs::create_dir_all(&flake).unwrap();
+    // `chance` is never the same; `on-it` needs it at run time, and is.
+    let text_ = FLAKE.replace("@BB@", &bb).replace(
+        "packages.${system}.default =",
+        r#"packages.${system} = {
+      inherit download;
+      nap = sh "nap" "sleep 5; echo > $out" {};
+      on-it = sh "on-it" "echo ${chance} > $out" {};
+      default ="#,
+    );
+    let text_ = text_.replace("'' {};", "'' {}; };").replace(
+        "  in {",
+        r#"    chance = sh "chance" "cat /proc/sys/kernel/random/uuid > $out" {};
+  in {"#,
+    );
+    fs::write(flake.join("flake.nix"), &text_).unwrap();
+    fs::write(flake.join("note.txt"), "noted").unwrap();
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes"])
+        .args(["flake", "lock"])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
+    fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
+    let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
+    let url = format!("path:{}", flake.display());
+    for (job, attr) in [
+        ("tool", None),
+        ("on-it", Some("on-it")),
+        ("download", Some("download")),
+        ("nap", Some("nap")),
+    ] {
+        resolve(&store, &mut lock, &NixSpec::attr(&url, attr), Some(job)).unwrap();
+    }
+    lock.save().unwrap();
+    let o = xin(dir, &["store", "nix", "archive"]);
+    assert!(o.status.success(), "{}", text(&o));
+    fs::remove_dir_all(&flake).unwrap();
+
+    let temp = dir.join("temp");
+    fs::create_dir(&temp).unwrap();
+    let o = Command::new(common::XIN)
+        .args(["store", "nix", "verify", "--rebuild"])
+        .args(["tool", "on-it", "download"])
+        .current_dir(dir)
+        .env("TMPDIR", &temp)
+        .output()
+        .unwrap();
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let line = |job: &str| {
+        let start = format!("ok      {job}: ");
+        out.lines().find(|l| l.starts_with(&start)).expect(&out)
+    };
+    assert!(line("tool").ends_with(", rebuilt: identical"), "{out}");
+    assert!(line("on-it").ends_with(", rebuilt: not identical"), "{out}");
+    assert!(
+        out.contains("-chance: builds, but not to the same bytes"),
+        "{out}"
+    );
+    assert!(line("download").ends_with(", nothing to build"), "{out}");
+    // The download was taken from the archive; the tool, `chance` and `on-it` were built.
+    assert_eq!(out.matches("building ").count(), 3, "{out}");
+    assert!(!out.contains(": download.txt.drv"), "{out}");
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "left behind");
+
+    // Stopped while it builds, it leaves nothing behind either.
+    let mut child = Command::new(common::XIN)
+        .args(["store", "nix", "verify", "--rebuild", "nap"])
+        .current_dir(dir)
+        .env("TMPDIR", &temp)
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let first = lines.next().unwrap().unwrap();
+    assert_eq!(first, "building 1 of 1: nap.drv");
+    // SAFETY: our child, not waited for yet.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let rest: Vec<String> = lines.map(|l| l.unwrap()).collect();
+    assert!(!child.wait().unwrap().success());
+    assert!(rest.iter().any(|l| l.contains("interrupted")), "{rest:?}");
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "left behind");
+}
+
+/// A project in `dir` with these archived attributes of the real nixpkgs, and `version`, which is
+/// put together here.
+fn nixpkgs_archived(dir: &std::path::Path, attrs: &[&str]) -> Store {
     let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
     fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
     let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
     let nixpkgs = "github:NixOS/nixpkgs/14d4af170a8e85bc9734b08c8776bbd734f5db70";
     let version = r#"p: p.writeText "version" p.lib.version"#;
-    for (job, spec) in [
-        ("hello", NixSpec::attr(nixpkgs, Some("hello"))),
-        ("version", NixSpec::expr(nixpkgs, version)),
-    ] {
+    let specs = attrs.iter().map(|a| (*a, NixSpec::attr(nixpkgs, Some(a))));
+    for (job, spec) in specs.chain([("version", NixSpec::expr(nixpkgs, version))]) {
         resolve(&store, &mut lock, &spec, Some(job)).unwrap();
     }
     lock.save().unwrap();
     let o = xin(dir, &["store", "nix", "archive"]);
     assert!(o.status.success(), "{}", text(&o));
     store
+}
+
+/// D-195, the real thing: from a few hundred bytes of machine code to a C compiler. (`hello` takes
+/// building gcc.)
+#[test]
+#[ignore = "needs network, builds a C compiler from nothing (~10 min: `cargo test`, nextest stops it)"]
+fn verify_rebuild_of_nixpkgs() {
+    if nix_tests().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let tcc = "minimal-bootstrap.tinycc-mes.compiler";
+    nixpkgs_archived(tmp.path(), &[tcc]);
+    let o = xin(tmp.path(), &["store", "nix", "verify", "--rebuild", tcc]);
+    let out = text(&o);
+    println!("{out}");
+    assert!(
+        o.status.success() && out.contains(", rebuilt: identical"),
+        "{out}"
+    );
 }
 
 /// D-193, the real thing: nixpkgs has when it was made in its version, and its source is only
@@ -453,7 +567,7 @@ fn verify_eval_of_nixpkgs() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    nixpkgs_archived(tmp.path());
+    nixpkgs_archived(tmp.path(), &["hello"]);
     let o = xin(tmp.path(), &["store", "nix", "verify", "--eval"]);
     assert!(o.status.success(), "{}", text(&o));
 }
@@ -468,7 +582,7 @@ fn restore_nixpkgs() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let store = nixpkgs_archived(dir);
+    let store = nixpkgs_archived(dir, &["hello"]);
     let to = dir.join("nix");
     let to = to.to_str().unwrap();
     let args = ["store", "nix", "restore", "--all", "--to", to, "hello"];
