@@ -5,7 +5,7 @@
 //! With a graph program (D-74), the program is run again when a file it was made from or a
 //! source it depended on changed (D-192), and the graph file is what it wrote.
 //! `xin.lock` is a source too (D-108): the jobs whose pins are gone or different are
-//! evaluated anew (and the program is run again: its reads may use them).
+//! evaluated anew (and the program is run again if what it read needs one of them, D-193).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -75,8 +75,9 @@ impl Program {
             .or_else(|| self.relied.as_ref()?.changed())
     }
 
-    /// Those of the `changed` sources (job ids of `graph`) that the last run depended on: what
-    /// it read, or what a job it read needs (D-192). All of them if that isn't known.
+    /// Those of the `changed` jobs (whose source or pin changed; ids of `graph`) that the last
+    /// run depended on: what it read, or what a job it read needs (D-192, D-193). All of them
+    /// if that isn't known.
     fn depends_on(&self, graph: &Graph, mut changed: Vec<String>) -> Vec<String> {
         let Some(relied) = &self.relied else {
             return changed;
@@ -516,17 +517,22 @@ impl FileWatch<'_> {
             }
             _ => Vec::new(),
         };
+        let changed_pins: Vec<String> = self.lock_jobs.iter().cloned().collect();
+        let changed_pins = match &graph {
+            Some(g) => p.depends_on(g, changed_pins),
+            None => changed_pins,
+        };
         let what = match (
             p.changed(),
             changed_sources.is_empty(),
-            self.lock_jobs.is_empty(),
+            changed_pins.is_empty(),
         ) {
             (Some(f), ..) => format!(
                 "{} changed",
                 f.strip_prefix(&self.root).unwrap_or(f).display()
             ),
             (None, false, _) => format!("the sources of {} changed", changed_sources.join(", ")),
-            (None, true, false) => format!("xin.lock changed for {}", names(&self.lock_jobs)),
+            (None, true, false) => format!("xin.lock changed for {}", changed_pins.join(", ")),
             (None, true, true) => return Rerun::No,
         };
         let program = p.path.file_name().map_or_else(

@@ -43,8 +43,9 @@ would no longer match what was read.
 
 Under `xin watch`, the program runs again when it or one of its modules changes, or a source it
 depended on: a file it read, or one that a job it read needs. A file that only other jobs use (the
-text of a manuscript, say) starts those jobs at once, without running the program. After a run that
-failed, any source runs it again.
+text of a manuscript, say) starts those jobs at once, without running the program. The same
+goes for pins changed in `xin.lock` (by `xin lock update`, say). After a run that failed, any
+of these changes runs it again.
 
 Keep the builds for reads short: the program waits for them. Under `xin watch`, a save of any of
 these files while the program runs stops it (the jobs building for its

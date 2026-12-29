@@ -3554,7 +3554,7 @@ nothing, the jobs it was meant for stayed as they were until something else chan
   evaluator's own saves, an IFD round's pins), so xin doesn't wake itself. A new version's
   snapshot records the lock as it found it (`config_before`, D-53). With a graph program, such a
   change runs the program again first (`--- 16:07:04 xin.lock changed for dl: running
-  xinfile.py`): its IFD rounds may use those pins. A `xin.lock` that doesn't load is reported
+  xinfile.py`): its IFD rounds may use those pins (since D-193: only if they do). A `xin.lock` that doesn't load is reported
   once, like a graph file that doesn't parse, and nothing new starts until it does.
 - Not a lock on the lock file (`flock`): the writers are short read-merge-rename steps, and a
   lost race between two of them loses at most a pin made in the same instant, which the next
@@ -5603,3 +5603,12 @@ all it learns of them it asks xin for, so xin knows.
 - **When in doubt, it runs:** after a failed run, or when a job it read isn't in the graph, any source
   counts, as before.
 - **Not yet:** a job it read that comes out the same after the change still runs the program.
+
+**D-193. A changed pin runs the program only if it read through it** (refines D-108, D-192;
+implemented: `FileWatch::rerun` in `xin-cli/src/watch.rs`; the test
+`only_pins_the_program_read_through_run_it_again`). Any pin that went or changed ran `xinfile.py`:
+its reads may use it. The program never sees `xin.lock`; a pin reaches it only through a job it reads.
+- **The jobs that use the pin** (`used_by`, which every use adds to, also of a pin that several jobs
+  share) are filtered as changed sources are: if what the program read needs one of them, it runs.
+  Else they are evaluated anew from the same graph.
+- After a failed run, any changed pin runs it (D-192).

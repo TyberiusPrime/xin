@@ -446,6 +446,63 @@ async def main():
     w.until("xinfile.py failed", 30);
 }
 
+/// D-193: a changed pin runs the program only if a job it read uses it, also one that several
+/// jobs share. The others' jobs are evaluated anew from the same graph.
+#[test]
+fn only_pins_the_program_read_through_run_it_again() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (tool, sheet) = (dir.join("tool.txt"), dir.join("sheet.txt"));
+    fs::write(&tool, "t0").unwrap();
+    fs::write(&sheet, "s0").unwrap();
+    // `copy` and `sheet` share a pin; the program reads `sheet`.
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r#"import xin
+
+async def main():
+    xin.fetch("tool", url="file://{}", export=True)
+    xin.fetch("copy", url="file://{sheet}", export=True)
+    sheet = xin.fetch("sheet", url="file://{sheet}")
+    text = await xin.read_text(sheet, "sheet.txt")
+    xin.literal("seen", text, filename="seen", export=True)
+"#,
+            tool.display(),
+            sheet = sheet.display()
+        ),
+    )
+    .unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+
+    // The watcher is still to see the pins this version made.
+    w.quiet(1500);
+    let from = w.seen.len();
+    fs::write(&tool, "t1").unwrap();
+    assert!(xin(dir, &["lock", "update", "tool"]).status.success());
+    let line = w.until("new version", 10);
+    assert!(line.contains("xin.lock changed for tool"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/tool/tool.txt"), "t1", 10);
+    let lines = &w.seen[from..];
+    assert!(
+        !lines.iter().any(|l| l.contains("running")),
+        "{}",
+        lines.join("\n")
+    );
+
+    fs::write(&sheet, "s1").unwrap();
+    assert!(xin(dir, &["lock", "update", "copy"]).status.success());
+    let line = w.until("running xinfile.py", 10);
+    assert!(line.contains("xin.lock changed for sheet"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/seen/seen"), "s1", 10);
+}
+
 /// D-151 under `xin watch`: each version removes an ephemeral download once what uses it is
 /// done, and the next version that needs it downloads it again rather than carrying over a
 /// path that is gone.
