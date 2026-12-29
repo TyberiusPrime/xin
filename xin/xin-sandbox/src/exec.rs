@@ -629,8 +629,8 @@ pub struct Hints {
     /// The reproducibility check that runs it again (D-93): its session, `check` in the
     /// record.
     pub check: Option<String>,
-    /// Hide what this CPU has beyond an x86-64 level (D-192). The job runs cold.
-    pub cpu: Option<cpu::Level>,
+    /// Show it another CPU (D-192). The job runs cold.
+    pub cpu: Option<cpu::Shown>,
 }
 
 /// A job with a prelude (D-91): what `meta.fork` says, and the fork host to run it in. Without
@@ -1154,11 +1154,11 @@ pub fn run_build_into(
         .map(|(s, fd)| (s.name.clone(), fd.as_raw_fd()))
         .collect();
     let mut _cpuinfo = None;
-    if let Some(level) = hints.cpu {
+    if let Some(shown) = hints.cpu {
         let st = dir_stage(store)?;
         let p = st.payload().join("cpuinfo");
         let text = fs::read_to_string("/proc/cpuinfo").pass()?;
-        fs::write(&p, cpu::masked_cpuinfo(level, &text)).pass()?;
+        fs::write(&p, shown.cpuinfo(&text)).pass()?;
         prep.spec.cpuinfo = Some(p);
         _cpuinfo = Some(st);
     }
@@ -1221,10 +1221,10 @@ pub fn run_build_into(
             let hook = cg.pre_exec_hook().pass()?;
             // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
             unsafe { cmd.pre_exec(hook) };
-            if let Some(level) = hints.cpu {
+            if let Some(shown) = hints.cpu {
                 // After the cgroup's: the supervisor is one of the job's processes, on its CPUs.
                 // SAFETY: the hook only makes system calls.
-                unsafe { cmd.pre_exec(cpu::pre_exec_hook(level)) };
+                unsafe { cmd.pre_exec(cpu::pre_exec_hook(shown)) };
             }
             pass_secrets(&mut cmd, &prep.spec);
             if hints.trace {
@@ -1831,12 +1831,12 @@ struct ForkRef<'a> {
     outcome: &'a str,
 }
 
-/// `cpu` of an execution record (D-192): the x86-64 level the job saw, whether that is less
-/// than the CPU has, and the CPU's model.
+/// `cpu` of an execution record (D-192): the x86-64 level the job saw, the CPU it
+/// was shown (`null`: the machine's own), and the machine's.
 #[derive(Serialize)]
 struct CpuRef<'a> {
     level: Option<&'static str>,
-    masked: bool,
+    shown: Option<&'static str>,
     model: Option<&'a str>,
 }
 
@@ -2003,8 +2003,12 @@ fn exec_record(i: &ExecInfo) -> Value {
         captures_total: int(i.captures_total),
         accessed: &i.accessed,
         cpu: CpuRef {
-            level: i.hints.cpu.or(cpu::cpu().level).map(cpu::Level::as_str),
-            masked: i.hints.cpu.is_some(),
+            level: match i.hints.cpu {
+                Some(s) => Some(s.level()),
+                None => cpu::cpu().level,
+            }
+            .map(cpu::Level::as_str),
+            shown: i.hints.cpu.map(cpu::Shown::as_str),
             model: cpu::cpu().model.as_deref(),
         },
         fork: &i.fork,

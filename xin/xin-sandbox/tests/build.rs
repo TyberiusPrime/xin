@@ -2279,12 +2279,12 @@ fn a_job_is_shown_an_older_cpu() {
     let Value::Object(c) = cpu_of(&o) else {
         panic!("not an object");
     };
-    assert_eq!(c["masked"], Value::Bool(false));
+    assert_eq!(c["shown"], Value::Null);
     assert_eq!(c["level"], Value::str(cpu::cpu().level.unwrap().as_str()));
 
     // Traced as well (D-57): the two tracers get along.
     let hints = Hints {
-        cpu: Some(v2),
+        cpu: Some(cpu::Shown::Level(v2)),
         trace: true,
         ..Hints::default()
     };
@@ -2295,12 +2295,12 @@ fn a_job_is_shown_an_older_cpu() {
     let Value::Object(c) = cpu_of(&o) else {
         panic!("not an object");
     };
-    assert_eq!(c["masked"], Value::Bool(true));
+    assert_eq!(c["shown"], Value::str("x86-64-v2"));
     assert_eq!(c["level"], Value::str("x86-64-v2"));
 
     // Failures, cancelling and timeouts are as ever.
     let hints = Hints {
-        cpu: Some(v2),
+        cpu: Some(cpu::Shown::Level(v2)),
         timeout: Some(Duration::from_millis(500)),
         ..Hints::default()
     };

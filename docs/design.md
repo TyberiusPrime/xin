@@ -3012,7 +3012,7 @@ intact?", not "does it reproduce?".
   builds tool, which varies time, locale, uid, paths, CPU count, file order between two builds);
   the sandbox profile already fixes most of those (D-29). Varying the order inputs are listed
   in is parked (§9).
-- **`--vary-cpu`:** run as on an older CPU (D-192).
+- **`--vary-cpu`:** run as on another CPU (D-192).
 - **Python's hash seed is not fixed by the sandbox:** each Python process picks a random one,
   so a job whose result depends on the order of a set or dict of strings (str hashes) differs
   between runs, and a check finds it. That is what a check is for; the fix is the job's, a
@@ -5586,7 +5586,7 @@ got no answer until another client disconnected: `xin`, 60 s later, took the ser
   the fix. It is no workspace member, so nothing lints, formats or mutates it; the test is ours, in
   `xin-remote`.
 
-**D-192. `xin check --vary-cpu` runs a job as on an older CPU** (refines D-93; implemented:
+**D-192. `xin check --vary-cpu` runs a job as on another CPU** (refines D-93; implemented:
 `xin-sandbox/src/cpu.rs`, `Evidence::on_another_cpu` in `xin-cli/src/check.rs`; the tests
 `a_job_is_shown_an_older_cpu`, `a_check_on_another_cpu`). Libraries choose their code by the CPU,
 and the variants differ in the last bit. Measured with numpy 2.6 on an AVX-512 Xeon, a million
@@ -5597,20 +5597,27 @@ Three libraries choose, each on its own: numpy, glibc's libm and OpenBLAS.
   uses it). A supervisor process between xin and bwrap traces the job (ptrace) and answers for the
   CPU, without the features beyond an x86-64 level. `/proc/cpuinfo` lacks them too. It costs a few
   stops per program started (60 ms for a Python with numpy), and none while the job computes.
-- **The level:** `x86-64-v3` or `-v2`; without one, the highest below this CPU's. Features no level
-  has (AMX, AVX-VNNI) are hidden at v3. A CPU can only be shown less than it has.
+- **A level,** `x86-64-v3` or `-v2` (without one, the highest below this CPU's): this CPU without the
+  features beyond it. Those no level has (AMX, AVX-VNNI) are hidden at v3.
+- **Or a complete CPU,** `nehalem` (v2), `haswell` or `zen3` (v3): vendor, family, model, features and
+  caches are its own, the same on every machine. Vendor and model choose code too: MKL's matrix
+  product and `exp` differ between `haswell` and `zen3`, whose features are the same. OpenBLAS
+  sizes its blocks by the caches. Of xsave's memory layout only (leaf 0xd) the job sees the
+  machine's: the hardware writes it, whatever a program reserved.
+- **A CPU can only be shown features it has.** The complete CPUs have those of their level, and at v3
+  AES and carry-less multiplication, which all such CPUs have; the real ones have more. So
+  gcc's `-march=native` takes `zen3` for an older AMD CPU, but every v3 machine can show it.
 - **Rejected: a virtual machine.** It needs KVM, a guest kernel, the store in the guest and a
   second way to account for resources, and shows no more: KVM can't add features either, and
   emulation is slow and has no AVX-512.
-- **Not found by it:** code chosen by vendor or model (OpenBLAS's Zen kernels, MKL), and
-  instructions whose results the vendors define (`rcpps`, `rsqrtps`). That takes another machine.
+- **Not found by it:** instructions whose results the vendors define (`rcpps`, `rsqrtps`, x87's
+  `fsin`). That takes another machine.
 - **What can't be masked fails,** and says nothing about the result: a job that uses ptrace itself,
   or runs a 32-bit program. Where the CPU or its hypervisor can't fault `CPUID` (`cpuid_fault` in
   `/proc/cpuinfo`), the option is an error.
 - **Jobs with a prelude run cold:** the host's prelude has seen the whole CPU (D-91).
-- **Evidence:** an execution record says which level its job saw (`cpu: {level, masked, model}`).
-  `--times` counts the runs at the level shown, so a job reproduced on this CPU only is run. If
-  all its runs saw that level (the result was made on such a machine), it runs on this CPU as it is.
-- **A difference is a conflict,** as any (D-93). `xin job diff --conflict` says which level gave
-  which result. The level isn't part of a recipe; a hashed one, applied in builds too, would be
-  the fix that covers every library, and is open.
+- **Evidence:** an execution record says which CPU its job saw (`cpu: {level, shown, model}`).
+  `--times` counts the runs on the CPU shown, so a job reproduced on this CPU only is run. If
+  all its runs saw that one (the result was made on such a machine), it runs on this CPU as it is.
+- **A difference is a conflict,** as any (D-93). `xin job diff --conflict` says which CPU gave
+  which result.

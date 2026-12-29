@@ -1456,6 +1456,10 @@ fn a_check_on_another_cpu() {
     let out = text(&o);
     assert!(out.contains(&format!("runs 1, 2 on {level}")), "{out}");
     assert!(out.contains("run 3 on x86-64-v2"), "{out}");
+    // Another CPU, by its name.
+    let o = xin(dir, &["check", "--vary-cpu=nehalem", "plain"]);
+    let out = text(&o);
+    assert!(o.status.success() && out.contains(", on nehalem"), "{out}");
     // Now it was: what is left is the difference.
     let o = xin(dir, &vary);
     let out = text(&o);

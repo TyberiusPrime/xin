@@ -628,15 +628,18 @@ Options:
           Run with another CPU count than the run compared with (half, or 2 instead of 1): a result
           that depends on it differs
 
-      --vary-cpu[=<LEVEL>]
-          Run as on an older CPU: hide the features this one has beyond an x86-64 level [default:
-          the level below this CPU's]. Finds results whose last bits depend on the CPU, as those of
-          numpy, BLAS and the C math library do. Needs a CPU with `cpuid_fault` in the flags of
-          `/proc/cpuinfo`
+      --vary-cpu[=<CPU>]
+          Run as on another CPU [default: this one without its newest features, one x86-64 level
+          down]. Finds results whose last bits depend on the CPU, as those of numpy, BLAS and the C
+          math library do. Jobs that name their CPU (`cpu=`) keep it. Needs a CPU with `cpuid_fault`
+          in the flags of `/proc/cpuinfo`
 
           Possible values:
-          - x86-64-v2: Without AVX, AVX2, FMA and what came later (about 2009)
-          - x86-64-v3: Without AVX-512, AVX-VNNI, AMX (about 2013; most AMD CPUs before Zen 4)
+          - x86-64-v2: This CPU without AVX, AVX2, FMA and what came later
+          - x86-64-v3: This CPU without AVX-512, AVX-VNNI, AMX
+          - nehalem:   An Intel CPU of 2008 (x86-64-v2)
+          - haswell:   An Intel CPU of 2013 (x86-64-v3)
+          - zen3:      An AMD CPU of 2020 (x86-64-v3)
 
       --cold
           Run jobs with a prelude without their fork host

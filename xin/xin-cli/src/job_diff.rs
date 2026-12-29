@@ -14,7 +14,7 @@ use fs_err as fs;
 use xin_store::{Ih, Oh, Pass, Snap, SourceKind, Store, Value, source_ih};
 
 use crate::Res;
-use crate::check::{evidence, get, snapshot_graph, source_evidence, str_of};
+use crate::check::{cpu_seen, evidence, get, snapshot_graph, source_evidence, str_of};
 use crate::context::project_of;
 use crate::format::{outs, plural, short, snap8, utc};
 use crate::log::{Run, runs_of, versions};
@@ -553,7 +553,7 @@ fn value_diff(path: &str, a: Option<&Value>, b: Option<&Value>, out: &mut Vec<St
 struct Res1 {
     outputs: BTreeMap<String, Oh>,
     runs: Vec<usize>,
-    /// The CPU levels its runs saw (D-192).
+    /// The CPUs its runs saw (D-192).
     cpus: BTreeSet<String>,
     note: &'static str,
 }
@@ -665,10 +665,7 @@ fn conflicts(
                 None => continue,
             },
         };
-        let level: Option<String> = match r.rec.get("cpu") {
-            Some(Value::Object(c)) => Some(str_of(c, "level").to_owned()).filter(|l| !l.is_empty()),
-            _ => None,
-        };
+        let level = cpu_seen(&r.rec);
         match results.iter_mut().find(|x| x.outputs == got) {
             Some(x) => {
                 x.runs.push(n);

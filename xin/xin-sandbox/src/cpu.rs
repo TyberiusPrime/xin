@@ -15,8 +15,11 @@
 //! `std::process::Child`. It is forked in the `pre_exec` hook, so it must not allocate: it
 //! calls the kernel, and nothing else.
 //!
-//! Not hidden: the vendor, family and model (code chosen by those stays the same), and
-//! instructions used without asking. A job that uses ptrace itself fails, and so does one that
+//! A job is shown ([`Shown`]) either this CPU without the features beyond a [`Level`] (vendor,
+//! model and caches stay), or a complete [`Model`], whose answers are the same on every machine.
+//!
+//! Not hidden: what instructions compute (`rcpps` differs between vendors), and those used
+//! without asking. A job that uses ptrace itself fails, and so does one that
 //! runs a 32-bit program: an unmasked run would be false evidence.
 
 use std::sync::OnceLock;
@@ -138,7 +141,338 @@ const FEATURES: &[Feature] = &[
     f(0x8000_0001, 0, Reg::C, 21, "tbm", Level::V4),
 ];
 
-/// An answer of `CPUID` (`[eax, ebx, ecx, edx]`) as a CPU of `level` would give it.
+/// What a job is shown in place of this CPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shown {
+    /// This CPU, without the features beyond a level.
+    Level(Level),
+    /// Another CPU altogether.
+    Model(Model),
+}
+
+impl Shown {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Shown::Level(l) => l.as_str(),
+            Shown::Model(m) => m.as_str(),
+        }
+    }
+
+    pub fn level(self) -> Level {
+        match self {
+            Shown::Level(l) => l,
+            Shown::Model(m) => m.level(),
+        }
+    }
+
+    /// Whether this machine can show it, and if not, why.
+    pub fn check(self) -> Result<(), String> {
+        let Shown::Model(m) = self else {
+            return can_mask().then_some(()).ok_or_else(cannot_mask);
+        };
+        let missing = match cpu().level {
+            None => return Err(format!("{} is an x86-64 CPU, this isn't one", m.as_str())),
+            Some(_) => missing(m, host_answer),
+        };
+        if !missing.is_empty() {
+            return Err(format!(
+                "this CPU can't stand in for {}: it lacks {}",
+                m.as_str(),
+                missing.join(", ")
+            ));
+        }
+        can_mask().then_some(()).ok_or_else(cannot_mask)
+    }
+
+    /// The answer to `CPUID` (`[eax, ebx, ecx, edx]`), where this CPU's is `host`.
+    fn answer(self, leaf: u32, sub: u32, host: [u32; 4]) -> [u32; 4] {
+        match self {
+            Shown::Level(l) => masked(l, leaf, sub, host),
+            Shown::Model(m) => m.answer(leaf, sub, host),
+        }
+    }
+
+    /// `/proc/cpuinfo`, where this machine's is `host`.
+    pub fn cpuinfo(self, host: &str) -> String {
+        match self {
+            Shown::Level(l) => masked_cpuinfo(l, host),
+            Shown::Model(m) => {
+                let n = host.lines().filter(|l| l.starts_with("processor")).count();
+                m.cpuinfo(n.max(1))
+            }
+        }
+    }
+}
+
+fn cannot_mask() -> String {
+    "this CPU (or its virtual machine) can't hide what it is: no `cpuid_fault` in the flags of \
+     /proc/cpuinfo"
+        .into()
+}
+
+/// A complete CPU: vendor, model, features and caches, the same on every machine that can show
+/// it (D-192). **Its answers are frozen** (the test `models_are_frozen`): recipes name it
+/// (D-193), so another table needs another name.
+///
+/// The features are those of its x86-64 level and, at v3, AES and carry-less multiplication,
+/// which every such CPU has: a real one has more, but then fewer machines could show it.
+/// It has one core; how many CPUs a job may use is its affinity's to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Model {
+    Nehalem,
+    Haswell,
+    Zen3,
+}
+
+/// A cache: its level, its type as `CPUID` leaf 4 has it (1 data, 2 instructions, 3 both), its
+/// ways and its sets, of 64-byte lines.
+type Cache = (u32, u32, u32, u32);
+
+impl Model {
+    pub const ALL: [Model; 3] = [Model::Nehalem, Model::Haswell, Model::Zen3];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Model::Nehalem => "nehalem",
+            Model::Haswell => "haswell",
+            Model::Zen3 => "zen3",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Model> {
+        Model::ALL.into_iter().find(|m| m.as_str() == s)
+    }
+
+    pub fn level(self) -> Level {
+        match self {
+            Model::Nehalem => Level::V2,
+            Model::Haswell | Model::Zen3 => Level::V3,
+        }
+    }
+
+    fn amd(self) -> bool {
+        self == Model::Zen3
+    }
+
+    /// Family, model and stepping, as leaf 1 packs them, and unpacked.
+    fn signature(self) -> (u32, [u32; 3]) {
+        match self {
+            Model::Nehalem => (0x0001_06a5, [6, 26, 5]),
+            Model::Haswell => (0x0003_06c3, [6, 60, 3]),
+            Model::Zen3 => (0x00a2_0f12, [25, 33, 2]),
+        }
+    }
+
+    fn caches(self) -> [Cache; 4] {
+        match self {
+            Model::Nehalem => [
+                (1, 1, 8, 64),
+                (1, 2, 4, 128),
+                (2, 3, 8, 512),
+                (3, 3, 16, 8192),
+            ],
+            Model::Haswell => [
+                (1, 1, 8, 64),
+                (1, 2, 8, 64),
+                (2, 3, 8, 512),
+                (3, 3, 16, 8192),
+            ],
+            Model::Zen3 => [
+                (1, 1, 8, 64),
+                (1, 2, 8, 64),
+                (2, 3, 8, 1024),
+                (3, 3, 16, 32768),
+            ],
+        }
+    }
+
+    /// The bits of the instruction sets it has, which the machine must have too.
+    fn has(self, leaf: u32, sub: u32, reg: Reg) -> u32 {
+        MODEL_FEATURES
+            .iter()
+            .filter(|f| f.level <= self.level() && (f.leaf, f.sub, f.reg) == (leaf, sub, reg))
+            .fold(0, |bits, f| bits | 1 << f.bit)
+    }
+
+    fn name(self) -> [u8; 48] {
+        let mut b = [0; 48];
+        for (to, from) in b
+            .iter_mut()
+            .zip(b"xin: ".iter().chain(self.as_str().as_bytes()))
+        {
+            *to = *from;
+        }
+        b
+    }
+
+    fn answer(self, leaf: u32, sub: u32, host: [u32; 4]) -> [u32; 4] {
+        let last = match self {
+            Model::Nehalem => 0xb,
+            Model::Haswell => 0xd,
+            Model::Zen3 => 0x10,
+        };
+        let vendor = match self.amd() {
+            true => *b"AuthenticAMD",
+            false => *b"GenuineIntel",
+        };
+        let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        // The vendor's name is in ebx, edx, ecx.
+        let named = |max: u32| [max, word(&vendor, 0), word(&vendor, 8), word(&vendor, 4)];
+        let cache = |i: u32| match self.caches().get(i as usize) {
+            // Bit 8: it needs no initialization by software.
+            Some(&(level, kind, ways, sets)) => [
+                1 << 8 | level << 5 | kind,
+                (ways - 1) << 22 | 63,
+                sets - 1,
+                0,
+            ],
+            None => [0; 4],
+        };
+        let kib = |(_, _, ways, sets): Cache| ways * sets / 16;
+        let [l1d, l1i, l2, l3] = self.caches();
+        // Its features in the four registers; the kernel's own are the same for all.
+        let features = |sub: u32, reg: Reg| self.has(leaf, sub, reg);
+        match (leaf, self.amd()) {
+            (0, _) => named(last),
+            // One CPU, 64-byte cache lines; edx: what every x86-64 CPU has.
+            (1, _) => [
+                self.signature().0,
+                0x0001_0800,
+                features(0, Reg::C),
+                0x178b_fbff,
+            ],
+            // "See leaf 4."
+            (2, false) => [0x00fe_ff01, 0, 0, 0],
+            (4, false) => cache(sub),
+            (7, _) if sub == 0 => [0, features(0, Reg::B), 0, 0],
+            // How this CPU's xsave lays out memory: a program that reserved less would be
+            // overwritten.
+            (0xd, _) if self.level() >= Level::V3 => host,
+            (0x8000_0000, true) => named(0x8000_001e),
+            (0x8000_0000, false) => [0x8000_0008, 0, 0, 0],
+            (0x8000_0001, amd) => [
+                if amd { self.signature().0 } else { 0 },
+                0,
+                // Bit 22: leaf 0x8000001d is there.
+                features(0, Reg::C) | if amd { 1 << 22 } else { 0 },
+                // syscall, nx, 1 GiB pages, rdtscp, 64 bit.
+                0x2c10_0800,
+            ],
+            (0x8000_0002..=0x8000_0004, _) => {
+                let (name, at) = (self.name(), (leaf - 0x8000_0002) as usize * 16);
+                [0, 4, 8, 12].map(|i| word(&name, at + i))
+            }
+            // KiB, 8 ways, one line per tag, 64-byte lines.
+            (0x8000_0005, true) => [l1d, l1i]
+                .map(|c| kib(c) << 24 | 8 << 16 | 1 << 8 | 64)
+                .into_iter()
+                .fold([0; 4], |[_, _, _, d], x| [0, 0, d, x]),
+            // KiB, 8 ways (coded 6); the third level in half MiB, 16 ways (coded 8).
+            (0x8000_0006, amd) => {
+                let l3 = (kib(l3) / 512) << 18 | 0x8140;
+                [
+                    0,
+                    0,
+                    kib(l2) << 16 | 0x6040 | u32::from(amd) << 8,
+                    if amd { l3 } else { 0 },
+                ]
+            }
+            // The time stamp counter runs at one rate.
+            (0x8000_0007, _) => [0, 0, 0, 1 << 8],
+            // 48-bit addresses.
+            (0x8000_0008, _) => [0x3030, 0, 0, 0],
+            (0x8000_001d, true) => cache(sub),
+            _ => [0; 4],
+        }
+    }
+
+    /// `/proc/cpuinfo` of a machine with `n` of it.
+    fn cpuinfo(self, n: usize) -> String {
+        let [family, model, stepping] = self.signature().1;
+        let vendor = match self.amd() {
+            true => "AuthenticAMD",
+            false => "GenuineIntel",
+        };
+        let l3 = self.caches()[3];
+        let mut flags = vec![
+            "fpu",
+            "tsc",
+            "cx8",
+            "cmov",
+            "clflush",
+            "mmx",
+            "fxsr",
+            "sse",
+            "sse2",
+            "syscall",
+            "nx",
+            "rdtscp",
+            "lm",
+            "constant_tsc",
+        ];
+        let mine = MODEL_FEATURES.iter().filter(|f| f.level <= self.level());
+        flags.extend(mine.map(|f| f.name).filter(|n| *n != "osxsave"));
+        (0..n)
+            .map(|i| {
+                format!(
+                    "processor\t: {i}\nvendor_id\t: {vendor}\ncpu family\t: {family}\n\
+                     model\t\t: {model}\nmodel name\t: xin: {}\nstepping\t: {stepping}\n\
+                     cache size\t: {} KB\nphysical id\t: 0\nsiblings\t: {n}\n\
+                     core id\t\t: {i}\ncpu cores\t: {n}\nflags\t\t: {}\n\n",
+                    self.as_str(),
+                    l3.2 * l3.3 / 16,
+                    flags.join(" ")
+                )
+            })
+            .collect()
+    }
+}
+
+/// The instruction sets of the models, each from its level on.
+const MODEL_FEATURES: &[Feature] = &[
+    f(1, 0, Reg::C, 0, "pni", Level::V2),
+    f(1, 0, Reg::C, 9, "ssse3", Level::V2),
+    f(1, 0, Reg::C, 13, "cx16", Level::V2),
+    f(1, 0, Reg::C, 19, "sse4_1", Level::V2),
+    f(1, 0, Reg::C, 20, "sse4_2", Level::V2),
+    f(1, 0, Reg::C, 23, "popcnt", Level::V2),
+    f(0x8000_0001, 0, Reg::C, 0, "lahf_lm", Level::V2),
+    f(1, 0, Reg::C, 1, "pclmulqdq", Level::V3),
+    f(1, 0, Reg::C, 12, "fma", Level::V3),
+    f(1, 0, Reg::C, 22, "movbe", Level::V3),
+    f(1, 0, Reg::C, 25, "aes", Level::V3),
+    f(1, 0, Reg::C, 26, "xsave", Level::V3),
+    f(1, 0, Reg::C, 27, "osxsave", Level::V3),
+    f(1, 0, Reg::C, 28, "avx", Level::V3),
+    f(1, 0, Reg::C, 29, "f16c", Level::V3),
+    f(7, 0, Reg::B, 3, "bmi1", Level::V3),
+    f(7, 0, Reg::B, 5, "avx2", Level::V3),
+    f(7, 0, Reg::B, 8, "bmi2", Level::V3),
+    f(0x8000_0001, 0, Reg::C, 5, "abm", Level::V3),
+];
+
+/// The features of `m` that a CPU answering `CPUID` by `host` lacks.
+fn missing(m: Model, host: impl Fn(u32, u32) -> [u32; 4]) -> Vec<&'static str> {
+    MODEL_FEATURES
+        .iter()
+        .filter(|f| f.level <= m.level())
+        .filter(|f| host(f.leaf, f.sub)[f.reg as usize] & 1 << f.bit == 0)
+        .map(|f| f.name)
+        .collect()
+}
+
+#[cfg(target_arch = "x86_64")]
+fn host_answer(leaf: u32, sub: u32) -> [u32; 4] {
+    let a = std::arch::x86_64::__cpuid_count(leaf, sub);
+    [a.eax, a.ebx, a.ecx, a.edx]
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn host_answer(_: u32, _: u32) -> [u32; 4] {
+    [0; 4]
+}
+
+/// An answer of `CPUID` as a CPU of `level` would give it.
 fn masked(level: Level, leaf: u32, sub: u32, mut regs: [u32; 4]) -> [u32; 4] {
     for f in FEATURES {
         // Only leaf 7 has subleaves here; for the others ecx is whatever the caller left in it.
@@ -150,7 +484,7 @@ fn masked(level: Level, leaf: u32, sub: u32, mut regs: [u32; 4]) -> [u32; 4] {
 }
 
 /// `/proc/cpuinfo` as a CPU of `level` would have it.
-pub fn masked_cpuinfo(level: Level, text: &str) -> String {
+fn masked_cpuinfo(level: Level, text: &str) -> String {
     let hidden = |w: &&str| FEATURES.iter().any(|f| f.level > level && f.name == *w);
     text.lines()
         .map(|l| match l.split_once(':') {
@@ -215,7 +549,7 @@ pub fn can_mask() -> bool {
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-pub fn pre_exec_hook(_: Level) -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+pub fn pre_exec_hook(_: Shown) -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
     || Err(std::io::ErrorKind::Unsupported.into())
 }
 
@@ -226,7 +560,7 @@ mod supervisor {
 
     use libc::{c_int, c_long, pid_t, user_regs_struct};
 
-    use super::{Level, masked};
+    use super::{Shown, host_answer};
 
     const ARCH_SET_CPUID: u64 = 0x1012;
     /// `cs` of a 64-bit process.
@@ -252,7 +586,7 @@ mod supervisor {
 
     /// For `CommandExt::pre_exec`: the process that calls it becomes the supervisor, and a
     /// child of it goes on to become the command. Hooks for the command itself come after it.
-    pub fn pre_exec_hook(level: Level) -> impl FnMut() -> io::Result<()> + Send + Sync + 'static {
+    pub fn pre_exec_hook(shown: Shown) -> impl FnMut() -> io::Result<()> + Send + Sync + 'static {
         move || {
             let mut go = [0; 2];
             // SAFETY: system calls on memory and descriptors of this function; the process has
@@ -290,7 +624,10 @@ mod supervisor {
                         // All but the standard streams: xin waits for the end of a pipe that
                         // std gave us, and the tracer (D-57) for that of a socket.
                         libc::syscall(libc::SYS_close_range, 3, u32::MAX, 0);
-                        supervise(child, level)
+                        // The terminal's Ctrl-C is for the job, which may handle it.
+                        libc::signal(libc::SIGINT, libc::SIG_IGN);
+                        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+                        supervise(child, shown)
                     }
                 }
             }
@@ -334,7 +671,7 @@ mod supervisor {
         No(&'static str),
     }
 
-    unsafe fn supervise(root: pid_t, level: Level) -> ! {
+    unsafe fn supervise(root: pid_t, shown: Shown) -> ! {
         unsafe {
             loop {
                 let mut st = 0;
@@ -367,7 +704,7 @@ mod supervisor {
                         ptrace(libc::PTRACE_LISTEN, pid, 0, 0);
                         continue;
                     }
-                    0 if sig == libc::SIGSEGV && answer(pid, level) => 0,
+                    0 if sig == libc::SIGSEGV && answer(pid, shown) => 0,
                     0 => sig,
                     _ => 0,
                 };
@@ -472,7 +809,7 @@ mod supervisor {
     }
 
     /// If `pid` got its SIGSEGV from a `CPUID`: answer it, and go on after it.
-    unsafe fn answer(pid: pid_t, level: Level) -> bool {
+    unsafe fn answer(pid: pid_t, shown: Shown) -> bool {
         unsafe {
             let mut si = MaybeUninit::<libc::siginfo_t>::zeroed();
             if ptrace(libc::PTRACE_GETSIGINFO, pid, 0, si.as_mut_ptr() as u64) != 0
@@ -495,8 +832,7 @@ mod supervisor {
                 return false;
             }
             let (leaf, sub) = (r.rax as u32, r.rcx as u32);
-            let a = std::arch::x86_64::__cpuid_count(leaf, sub);
-            let [a, b, c, d] = masked(level, leaf, sub, [a.eax, a.ebx, a.ecx, a.edx]);
+            let [a, b, c, d] = shown.answer(leaf, sub, host_answer(leaf, sub));
             (r.rax, r.rbx, r.rcx, r.rdx) = (a.into(), b.into(), c.into(), d.into());
             r.rip += 2;
             set_regs(pid, &r)
@@ -556,6 +892,89 @@ mod tests {
         assert_eq!(masked_cpuinfo(Level::V4, text), text);
     }
 
+    /// Every answer of a model, and its `/proc/cpuinfo`.
+    fn table(m: Model) -> String {
+        let basic = (0..0x20).map(|l| (l, 0..4));
+        let extended = (0x8000_0000..0x8000_0022).map(|l| (l, 0..5));
+        let mut t = String::new();
+        for (leaf, subs) in basic.chain(extended) {
+            for sub in subs {
+                // Leaf 0xd is the machine's: marked.
+                let [a, b, c, d] = m.answer(leaf, sub, [0xd; 4]);
+                t += &format!("{leaf:08x} {sub}: {a:08x} {b:08x} {c:08x} {d:08x}\n");
+            }
+        }
+        t + &m.cpuinfo(2)
+    }
+
+    /// Recipes name these CPUs (D-193): what a name means must never change. If this fails,
+    /// don't update the hash: give the new table a new name.
+    #[test]
+    fn models_are_frozen() {
+        let hash = |m: Model| xin_store::Digest::of(table(m).as_bytes()).to_hex()[..16].to_owned();
+        assert_eq!(
+            Model::ALL.map(hash),
+            ["3139676b51a78750", "0121de9b50142ddd", "e2c5161a1b114471"]
+        );
+    }
+
+    /// Against what the real ones answer.
+    #[test]
+    fn models_answer_as_theirs_do() {
+        let a = |m: Model, leaf, sub| m.answer(leaf, sub, [7; 4]);
+        for m in Model::ALL {
+            assert_eq!(Model::parse(m.as_str()), Some(m));
+            // Only the layout of xsave is the machine's, and only where there is xsave.
+            let own = a(m, 0xd, 0) == [7; 4];
+            assert_eq!(own, m.level() == Level::V3);
+            // Nothing beyond its level.
+            for (leaf, sub) in [(1, 0), (7, 0), (7, 1), (0x8000_0001, 0)] {
+                let x = a(m, leaf, sub);
+                assert_eq!(masked(m.level(), leaf, sub, x), x, "{m:?} {leaf:x}");
+            }
+        }
+        let (haswell, zen3) = (Model::Haswell, Model::Zen3);
+        assert_eq!(
+            a(haswell, 0, 0),
+            [0xd, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]
+        );
+        assert_eq!(a(haswell, 4, 0), [0x121, 0x01c0_003f, 0x3f, 0]);
+        assert_eq!(a(haswell, 4, 2), [0x143, 0x01c0_003f, 0x1ff, 0]);
+        assert_eq!(a(haswell, 4, 4), [0; 4]);
+        assert_eq!(a(haswell, 0x8000_0006, 0)[2], 0x0100_6040);
+        assert_eq!(a(zen3, 0, 0), [0x10, 0x6874_7541, 0x444d_4163, 0x6974_6e65]);
+        assert_eq!(a(zen3, 0x8000_0005, 0), [0, 0, 0x2008_0140, 0x2008_0140]);
+        assert_eq!(a(zen3, 0x8000_0006, 0), [0, 0, 0x0200_6140, 0x0100_8140]);
+        assert_eq!(a(zen3, 0x8000_001d, 3), [0x163, 0x03c0_003f, 0x7fff, 0]);
+        assert_eq!(&a(zen3, 0x8000_0002, 0)[0].to_le_bytes(), b"xin:");
+    }
+
+    #[test]
+    fn a_model_needs_its_features() {
+        let all = |_, _| [u32::MAX; 4];
+        assert!(missing(Model::Haswell, all).is_empty());
+        let v2 = |leaf, sub| Model::Nehalem.answer(leaf, sub, [0; 4]);
+        assert!(missing(Model::Nehalem, v2).is_empty());
+        let lacks = missing(Model::Zen3, v2);
+        assert!(
+            lacks.contains(&"avx2") && !lacks.contains(&"sse4_2"),
+            "{lacks:?}"
+        );
+        let e = Shown::Model(Model::Haswell).check();
+        if cpu().level < Some(Level::V3) {
+            assert!(e.unwrap_err().contains("haswell"));
+        }
+    }
+
+    #[test]
+    fn a_model_has_a_cpuinfo_of_its_own() {
+        let host = "processor\t: 0\nmodel name\t: X\n\nprocessor\t: 1\nmodel name\t: X\n\n";
+        let s = Shown::Model(Model::Zen3).cpuinfo(host);
+        assert_eq!(s.matches("model name\t: xin: zen3\n").count(), 2);
+        assert!(s.contains("AuthenticAMD") && s.contains(" avx2 "), "{s}");
+        assert!(!Shown::Model(Model::Nehalem).cpuinfo("").contains(" avx"));
+    }
+
     #[test]
     fn this_cpu() {
         let c = cpu();
@@ -563,26 +982,31 @@ mod tests {
         assert_eq!(c, cpu());
     }
 
-    /// Whether masking can be tested here, and the levels below this CPU's.
-    fn maskable() -> Vec<Level> {
+    /// What can be shown here (nothing: masking can't be tested).
+    fn maskable() -> Vec<Shown> {
         if !can_mask() {
             eprintln!("skipped: CPUID can't be made to fault here");
             return vec![];
         }
-        cpu().level.into_iter().flat_map(Level::below).collect()
+        let levels = cpu().level.into_iter().flat_map(Level::below);
+        let models = Model::ALL.into_iter().map(Shown::Model);
+        levels
+            .map(Shown::Level)
+            .chain(models.filter(|m| m.check().is_ok()))
+            .collect()
     }
 
     /// Run a command as on a CPU of `level`.
-    fn masked_command(level: Level, program: &std::ffi::OsStr, args: &[&str]) -> Command {
+    fn masked_command(shown: Shown, program: &std::ffi::OsStr, args: &[&str]) -> Command {
         let mut c = Command::new(program);
         c.args(args).stdin(Stdio::null());
         // SAFETY: the hook only makes system calls.
-        unsafe { c.pre_exec(pre_exec_hook(level)) };
+        unsafe { c.pre_exec(pre_exec_hook(shown)) };
         c
     }
 
-    fn sh(level: Level, script: &str) -> Output {
-        masked_command(level, "/bin/sh".as_ref(), &["-c", script])
+    fn sh(shown: Shown, script: &str) -> Output {
+        masked_command(shown, "/bin/sh".as_ref(), &["-c", script])
             .output()
             .unwrap()
     }
@@ -594,7 +1018,14 @@ mod tests {
             // On another thread and after another exec: both see it too.
             let l = std::thread::spawn(host_level).join().unwrap().unwrap();
             assert_eq!(Some(l), host_level());
-            println!("level={}", l.as_str());
+            let [_, b, c, d] = host_answer(0, 0);
+            let vendor = [b, d, c].map(u32::to_le_bytes).concat();
+            println!(
+                "level={} vendor={} signature={:x}",
+                l.as_str(),
+                String::from_utf8(vendor).unwrap(),
+                host_answer(1, 0)[0]
+            );
         }
     }
 
@@ -612,7 +1043,16 @@ mod tests {
             unsafe { c.pre_exec(pre_exec_hook(level)) };
             let o = c.output().unwrap();
             let out = String::from_utf8_lossy(&o.stdout).into_owned();
-            assert!(out.contains(&format!("level={}", level.as_str())), "{out}");
+            let is = format!("level={} vendor=", level.level().as_str());
+            assert!(out.contains(&is), "{out}");
+            if let Shown::Model(m) = level {
+                let is = match m {
+                    Model::Nehalem => "vendor=GenuineIntel signature=106a5",
+                    Model::Haswell => "vendor=GenuineIntel signature=306c3",
+                    Model::Zen3 => "vendor=AuthenticAMD signature=a20f12",
+                };
+                assert!(out.contains(is), "{out}");
+            }
             assert_eq!(o.status.code(), Some(7), "{out}");
         }
         // Nothing of it stays with us.

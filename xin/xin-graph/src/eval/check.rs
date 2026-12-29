@@ -43,8 +43,8 @@ pub struct CheckJob {
     pub rank: u64,
     /// Run with these CPUs instead of the declared ones (`--vary-cores`).
     pub cpus: Option<Cpus>,
-    /// Show it a CPU of this level (`--vary-cpu`, D-192).
-    pub cpu: Option<xin_sandbox::cpu::Level>,
+    /// Show it this CPU (`--vary-cpu`, D-192).
+    pub cpu: Option<xin_sandbox::cpu::Shown>,
     /// An ingest or reference: the content its snapshot read, which its source must still
     /// hold (D-144).
     pub source: Option<Oh>,
@@ -96,7 +96,7 @@ pub(super) fn cpus(cx: &Context, id: &str, b: &BuildNode) -> Cpus {
 }
 
 /// The CPU a job to check is shown, if not the machine's (`--vary-cpu`).
-pub(super) fn cpu(cx: &Context, id: &str) -> Option<xin_sandbox::cpu::Level> {
+pub(super) fn cpu(cx: &Context, id: &str) -> Option<xin_sandbox::cpu::Shown> {
     cx.check?.jobs.get(id)?.cpu
 }
 

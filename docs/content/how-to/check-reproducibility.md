@@ -55,7 +55,7 @@ gets a new result.
 
 ```console
 $ xin check --vary-cores        # run with another CPU count: catches results that depend on it
-$ xin check --vary-cpu          # run as on an older CPU: catches results that depend on its features
+$ xin check --vary-cpu          # run as on another CPU: catches results that depend on it
 $ xin check --cold              # run jobs with a prelude without their fork host
 $ xin check --include fetches   # download again and compare with the pin
 $ xin check --include ingests,references   # read your data again: is it still what the build read?
@@ -65,16 +65,17 @@ $ xin check --include ingests,references   # read your data again: is it still w
 
 Numerical libraries choose their code by what the CPU can do, and the variants round differently.
 The last bits of numpy's `log2`, `exp` or a matrix product aren't the same with and without
-AVX-512. `--vary-cpu` hides the newest features from the job, so you see this without a second
-machine:
+AVX-512, and Intel's MKL computes them differently on an AMD CPU. `--vary-cpu` shows the job
+another CPU than yours, so you see this without a second machine:
 
 ```console
 $ xin check --vary-cpu              # one level below this CPU
 $ xin check --vary-cpu=x86-64-v2    # without AVX2 and FMA too: finds most
+$ xin check --vary-cpu=zen3         # an AMD CPU (or `haswell`, `nehalem`: Intel)
 ```
 
 A job that was reproduced on this CPU only is run again. `xin job diff <job> --conflict` says
-which CPU level gave which result. To make such a job give the same everywhere, either
+which CPU gave which result. To make such a job give the same everywhere, either
 
 - keep the bits that vary out of its output, by rounding the numbers just before writing them.
   That makes a difference rare, not impossible: two results that are almost equal
@@ -84,7 +85,7 @@ which CPU level gave which result. To make such a job give the same everywhere, 
   `OPENBLAS_CORETYPE` (OpenBLAS). Each library has its own, and a job may need all of them.
 
 It needs an x86-64 CPU that can hide its features (`grep cpuid_fault /proc/cpuinfo`). It can't
-show a newer CPU than yours, or another vendor's: run `xin check` on such a machine for that.
+show features your CPU doesn't have: run `xin check` on a newer machine for that.
 
 ### Data and downloads
 
