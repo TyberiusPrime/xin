@@ -41,8 +41,13 @@ build, and what it asks next joins the same build. A job that fails ends the pro
 away. After a read, the node read and what it depends on can't be changed any more: the graph
 would no longer match what was read.
 
-Keep these builds short: the program waits for them. Under `xin watch`, a save while the program
-runs (of the program, its modules, or a file it ingests) stops it (the jobs building for its
+Under `xin watch`, the program runs again when it or one of its modules changes, or a source it
+depended on: a file it read, or one that a job it read needs. A file that only other jobs use (the
+text of a manuscript, say) starts those jobs at once, without running the program. After a run that
+failed, any source runs it again.
+
+Keep the builds for reads short: the program waits for them. Under `xin watch`, a save of any of
+these files while the program runs stops it (the jobs building for its
 reads are cancelled, as by Ctrl-C) and runs it again, so a slow job behind a read is started
 over on every save. A file the program reads that changed after it read it is a change too, even
 when the program read it for the first time: the program runs again when it is done.

@@ -633,6 +633,7 @@ fn run(
                 file,
                 text,
                 made_from,
+                relied,
                 graph,
                 target,
             },
@@ -681,7 +682,7 @@ fn run(
             true => {
                 let program = program
                     .as_ref()
-                    .map(|p| watch::Program::new(p.clone(), cx.given.clone(), &made_from));
+                    .map(|p| watch::Program::new(p.clone(), cx.given.clone(), &made_from, &relied));
                 Some(
                     watch::FileWatch::new(
                         file,

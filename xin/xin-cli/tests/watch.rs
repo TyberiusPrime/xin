@@ -373,6 +373,79 @@ async def main():
     w.until_result(&dir.join("results/seen/seen"), "b1", 60);
 }
 
+/// D-192: a source the program didn't depend on makes a new version without running it. What it
+/// read, what a job it read needs, and a file that becomes a directory do run it.
+#[test]
+fn only_sources_the_program_read_run_it_again() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    for f in ["doc", "read", "needed", "kind"] {
+        fs::write(dir.join(f), "0").unwrap();
+    }
+    let program = r#"import xin
+sh = xin.with_base(xin.ingest("base"))
+made = sh.build("made", script=t"cat {xin.ingest("needed")} > out.txt")
+
+async def main():
+    a = await xin.read_text(xin.ingest("read"))
+    b = await xin.read_text(made, "out.txt")
+    xin.literal("seen", a + b, filename="seen", export=True)
+    sh.build("paper", script=t"cat {xin.ingest("doc")} > paper.txt", export=True)
+    sh.build("other", script=t"echo {xin.ingest("kind")} > other.txt", export=True)
+"#;
+    fs::write(dir.join("xinfile.py"), program).unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    let ran = |w: &Watching, from: usize| w.seen[from..].iter().any(|l| l.contains("running"));
+
+    // Neither read: a version, and no run.
+    let from = w.seen.len();
+    fs::write(dir.join("doc"), "1").unwrap();
+    let line = w.until("new version", 10);
+    assert!(line.contains("the sources of doc changed"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/paper/paper.txt"), "1", 10);
+    assert!(!ran(&w, from), "{}", w.seen[from..].join("\n"));
+
+    // Read by the program.
+    fs::write(dir.join("read"), "1").unwrap();
+    w.until("running xinfile.py", 10);
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/seen/seen"), "10", 10);
+
+    // Needed by a job it read. With it, a source that isn't.
+    fs::write(dir.join("doc"), "2").unwrap();
+    fs::write(dir.join("needed"), "1").unwrap();
+    let line = w.until("running xinfile.py", 10);
+    assert!(line.contains("needed changed"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/seen/seen"), "11", 10);
+    w.until_result(&dir.join("results/paper/paper.txt"), "2", 10);
+
+    // The program is told whether a source is a file.
+    fs::remove_file(dir.join("kind")).unwrap();
+    fs::create_dir(dir.join("kind")).unwrap();
+    w.until("kind changed: running xinfile.py", 10);
+    w.until("watching for changes", 60);
+
+    // After a failed run, any source runs it again.
+    fs::write(
+        dir.join("xinfile.py"),
+        format!("{program}    raise ValueError\n"),
+    )
+    .unwrap();
+    w.until("xinfile.py failed", 30);
+    // That look is still to take the sources as they are.
+    w.quiet(500);
+    fs::write(dir.join("doc"), "3").unwrap();
+    w.until("running xinfile.py", 10);
+    w.until("xinfile.py failed", 30);
+}
+
 /// D-151 under `xin watch`: each version removes an ephemeral download once what uses it is
 /// done, and the next version that needs it downloads it again rather than carrying over a
 /// path that is gone.

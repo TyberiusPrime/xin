@@ -2318,7 +2318,7 @@ error cases become `xin-cli/tests/programs/`, its examples `examples/05-py-*` to
   searched upwards (for now). A program's graph is written to `<root>/xin.json`, with its
   `sources` (D-66), and only when it changed, so `xin watch` doesn't wake itself.
   `xin watch` re-runs the program when one of the files it was made from, or the source of an
-  ingest or reference node, changed.
+  ingest or reference node, changed (since D-192: a source the program depended on).
 - **`xin eval [-f xinfile.py]`** runs the program and writes `xin.json` without building it
   (what the program reads is still built). For checking a program, and for the tests
   (`xin-cli/tests/program.rs`: every mistake in `tests/programs/` and its message).
@@ -3748,8 +3748,8 @@ was the old one's, and the program never ran again for it.
   first seen (D-109). The watcher compares them as it does the program's code: a source that
   changed since is a change, the program runs again, and a run still going is stopped
   (D-110).
-- All the graph's sources, not only those a read needed: a source change runs the program
-  again anyway (D-74), so that costs no extra run.
+- ~~All the graph's sources, not only those a read needed~~: the graph sent with a read is what the
+  jobs read need, and since D-192 no other source runs the program.
 - After a run, a file the run was made from that changed already (in a directory not yet
   watched while it ran) is looked at at once, without waiting for another event.
 
@@ -5584,3 +5584,22 @@ got no answer until another client disconnected: `xin`, 60 s later, took the ser
 - **The copy is the published crate plus the fix,** each its own commit, and goes when a release has
   the fix. It is no workspace member, so nothing lints, formats or mutates it; the test is ours, in
   `xin-remote`.
+
+**D-192. `xin watch` runs the program again only for sources it depended on** (refines D-74, D-110,
+D-117; implemented: `Relied` in `xin-py`, `Program::depends_on` in `xin-cli/src/watch.rs`; the tests
+`only_sources_the_program_read_run_it_again`, `what_the_program_relied_on`). Every edit of an ingested
+file ran `xinfile.py`, for the case that it had read the file. A manuscript that only a job uses waited
+for the program and its reads, which may take any time. The program can't open project files (D-75):
+all it learns of them it asks xin for, so xin knows.
+- **What it depended on:** the jobs it read (`xin.read…`, `xin.ls`, `xin.use`) and those of the editors'
+  environments (D-102; built with the program), with all they need in the graph, so also a local flake
+  behind a read; and whether each source declared is a file or a directory (D-181), or there at all
+  (D-137).
+- **Another source** makes a new version from the same graph, as with a graph file: `--- 16:07:04 the
+  sources of paper.typ changed: new version, snapshot <snap>`. Nor does it stop a run of the program
+  (D-110): the version after the run has it.
+- **While the program runs,** what the previous run depended on stands for what this one will. A
+  source it reads for the first time is compared once it is done (D-117).
+- **When in doubt, it runs:** after a failed run, or when a job it read isn't in the graph, any source
+  counts, as before.
+- **Not yet:** a job it read that comes out the same after the change still runs the program.

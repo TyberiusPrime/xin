@@ -3,7 +3,7 @@
 //! graph, with its snapshot written at once. inotify only says *that* something may have
 //! changed: whether it did is decided by comparing the file and the sources' fingerprints.
 //! With a graph program (D-74), the program is run again when a file it was made from or a
-//! source changed (it may have read the source), and the graph file is what it wrote.
+//! source it depended on changed (D-192), and the graph file is what it wrote.
 //! `xin.lock` is a source too (D-108): the jobs whose pins are gone or different are
 //! evaluated anew (and the program is run again: its reads may use them).
 
@@ -40,27 +40,53 @@ pub struct Program {
     /// The files the last run was made from, with their fingerprints from before it read
     /// them (D-109): an edit saved while it ran is a change.
     made_from: xin_py::MadeFrom,
+    /// What the last run depended on of the sources (D-192). `None`: it failed, so any change
+    /// of a source runs the program again.
+    relied: Option<xin_py::Relied>,
 }
 
 impl Program {
-    pub fn new(path: PathBuf, store: Option<PathBuf>, made_from: &xin_py::MadeFrom) -> Self {
+    pub fn new(
+        path: PathBuf,
+        store: Option<PathBuf>,
+        made_from: &xin_py::MadeFrom,
+        relied: &xin_py::Relied,
+    ) -> Self {
         Program {
             path,
             store,
             made_from: made_from.clone(),
+            relied: Some(relied.clone()),
         }
     }
 
-    fn remember(&mut self, files: xin_py::MadeFrom) {
+    fn remember(&mut self, files: xin_py::MadeFrom, relied: Option<xin_py::Relied>) {
         self.made_from = files;
+        self.relied = relied;
     }
 
-    /// The first file the last run was made from that changed since.
+    /// The first file the last run was made from that changed since, or source that became a
+    /// directory or a file, or went.
     fn changed(&self) -> Option<&Path> {
         self.made_from
             .iter()
             .find(|(f, fp)| xin_py::fingerprint(f) != **fp)
             .map(|(f, _)| f.as_path())
+            .or_else(|| self.relied.as_ref()?.changed())
+    }
+
+    /// Those of the `changed` sources (job ids of `graph`) that the last run depended on: what
+    /// it read, or what a job it read needs (D-192). All of them if that isn't known.
+    fn depends_on(&self, graph: &Graph, mut changed: Vec<String>) -> Vec<String> {
+        let Some(relied) = &self.relied else {
+            return changed;
+        };
+        let read: Vec<String> = relied.jobs.iter().cloned().collect();
+        // An error: a job it read isn't in the graph.
+        if let Ok(needed) = xin_graph::topo_order(graph, Some(&read)) {
+            changed.retain(|id| needed.contains(id));
+        }
+        changed
     }
 }
 
@@ -479,13 +505,16 @@ impl FileWatch<'_> {
         };
         let graph = xin_graph::parse(&self.text).ok();
         let sources = graph.as_ref().map(|g| fingerprints(&self.root, g));
-        let changed_sources: Vec<String> = match &sources {
-            Some(now) => now
-                .iter()
-                .filter(|(id, fp)| self.sources.get(*id) != Some(*fp))
-                .map(|(id, _)| id.clone())
-                .collect(),
-            None => Vec::new(),
+        let changed_sources: Vec<String> = match (&graph, &sources) {
+            (Some(g), Some(now)) => {
+                let changed = now
+                    .iter()
+                    .filter(|(id, fp)| self.sources.get(*id) != Some(*fp))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                p.depends_on(g, changed)
+            }
+            _ => Vec::new(),
         };
         let what = match (
             p.changed(),
@@ -519,6 +548,9 @@ impl FileWatch<'_> {
             if let Some(p) = &mut self.program {
                 for (f, fp) in &mut p.made_from {
                     *fp = xin_py::fingerprint(f);
+                }
+                if let Some(r) = &mut p.relied {
+                    r.refresh();
                 }
             }
             // What was built for an earlier run belongs to no snapshot of this run.
@@ -577,7 +609,7 @@ impl FileWatch<'_> {
         match r {
             Ok(ev) => {
                 if let Some(p) = &mut self.program {
-                    p.remember(ev.made_from);
+                    p.remember(ev.made_from, Some(ev.relied));
                 }
             }
             Err(e) => {
@@ -592,7 +624,7 @@ impl FileWatch<'_> {
                 );
                 self.status.broken(Some(format!("{program} failed")));
                 if let Some(p) = &mut self.program {
-                    p.remember(loaded);
+                    p.remember(loaded, None);
                 }
                 return Rerun::Failed;
             }
@@ -603,7 +635,8 @@ impl FileWatch<'_> {
 
 impl FileWatch<'_> {
     /// While the program runs (D-110): what changed of the files it is made from (as last
-    /// known), or of the sources of `graph` since `sources`.
+    /// known), or of the sources of `graph` since `sources` that it depended on. One it reads
+    /// for the first time in this run is looked at when the run is done (D-117).
     fn changed_meanwhile(
         &self,
         graph: Option<&Graph>,
@@ -621,6 +654,10 @@ impl FileWatch<'_> {
             .filter(|(id, fp)| before.get(id) != Some(fp))
             .map(|(id, _)| id)
             .collect();
+        let changed = match &self.program {
+            Some(p) => p.depends_on(graph, changed),
+            None => changed,
+        };
         (!changed.is_empty()).then(|| format!("the sources of {} changed", changed.join(", ")))
     }
 }
