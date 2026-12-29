@@ -1411,3 +1411,58 @@ fn a_check_says_that_a_result_is_in_another_store() {
     let out = ok(&["check"]);
     assert!(out.contains("same      j"), "{out}");
 }
+
+/// `--vary-cpu` (D-192): jobs run again as on an older CPU, although their results were
+/// reproduced on this one; one whose result depends on the CPU differs, and `xin job diff`
+/// says which CPU gave which result.
+#[test]
+fn a_check_on_another_cpu() {
+    use xin_sandbox::cpu;
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let sees = "case $(cat /proc/cpuinfo) in *' avx2 '*) echo new;; *) echo old;; esac > f";
+    project(
+        dir,
+        &[
+            ("plain", &[("r", "r1")], "cat $in_r > f", ""),
+            ("sees", &[], sees, ""),
+        ],
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let vary = ["check", "--vary-cpu=x86-64-v2"];
+    if cpu::cpu().level <= Some(cpu::Level::V2) || !cpu::can_mask() {
+        let o = xin(dir, &vary);
+        assert!(!o.status.success() && text(&o).contains("--vary-cpu"));
+        return;
+    }
+    let level = cpu::cpu().level.unwrap().as_str();
+
+    let o = xin(dir, &["check"]);
+    let out = text(&o);
+    assert!(out.contains("2 same, 0 differ"), "{out}");
+    // Reproduced on this CPU, not on another.
+    let o = xin(dir, &vary);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let same = out.lines().find(|l| l.contains("same      plain"));
+    assert!(same.is_some_and(|l| l.contains(", on x86-64-v2")), "{out}");
+    assert!(out.contains("DIFFERS   sees"), "{out}");
+    assert!(out.contains("choose their code by the CPU"), "{out}");
+    let o = xin(dir, &["job", "diff", "sees", "--conflict"]);
+    let out = text(&o);
+    assert!(out.contains(&format!("runs 1, 2 on {level}")), "{out}");
+    assert!(out.contains("run 3 on x86-64-v2"), "{out}");
+    // Now it was: what is left is the difference.
+    let o = xin(dir, &vary);
+    let out = text(&o);
+    assert!(
+        out.contains("checking 0 jobs")
+            && out.contains("1 job already reproduced, 1 job known to differ"),
+        "{out}"
+    );
+    assert!(!out.contains("choose their code by the CPU"), "{out}");
+}

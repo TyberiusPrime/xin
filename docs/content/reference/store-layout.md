@@ -179,7 +179,9 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
 - **`x/<sh>/<ih>/<ts>-<rand>.json`** has one record per attempt: status (`ok`, `exit`, `signal`,
   `oom`, `timeout`, `commit`, `mismatch`: a netbuild's output wasn't its pin, `detail: {expected,
   got}`), host, uid, xin version, requested and used resources (cgroup v2: CPU,
-  peak memory, IO, pids, OOM kills), log ids, outputs, the `failed/` location, and captured
+  peak memory, IO, pids, OOM kills), `cpu` (`{"level":"x86-64-v4","masked":false,"model":"…"}`: the
+  x86-64 level the job saw, and whether `xin check --vary-cpu` hid the rest), log ids, outputs, the
+  `failed/` location, and captured
   absolute paths (up to 100 with excerpts, plus a total). `snapshot` names the build it was started
   for, `check` the `xin check` session that ran it again, else `null`. A result's
   reproducibility is read from these: the successful runs whose outputs are the canonical claim's,
@@ -270,14 +272,15 @@ when `xin check` starts running jobs (every job `pending`) and again when it is 
 set; still `null`: interrupted). Precious, like the rest of `refs/`:
 ```json
 {"v":1,"session":"9f3c…","start_ms":…,"end_ms":…,"snapshot":"snap_…","argv":["check","--times","2"],
- "host":"…","times":2,"cold":false,"vary_cores":false,"kinds":["builds","placed"],
+ "host":"…","times":2,"cold":false,"vary_cores":false,"vary_cpu":null,"kinds":["builds","placed"],
  "skip":["qc/**"],"skipped":["qc/fastqc"],
  "jobs":{"align/s1":{"ih":"ih_…","group":"align","outcome":"same"},
          "rand":{"ih":"ih_…","group":"…","outcome":"differs","before":{"out":"oh_…"},"outputs":{"out":"oh_…"}},
          "slow":{"ih":"ih_…","group":"…","outcome":"unchecked","why":"the time budget (--budget) was used up","cpus":2}}}
 ```
 `outcome` is `same`, `differs`, `failed`, `unchecked`, `skipped` or `pending`; `cpus` is set when
-`--vary-cores` changed the count. A netbuild or fetch that differs has `before` and `outputs` as
+`--vary-cores` changed the count. `vary_cpu` is the level given to `--vary-cpu` (`"x86-64-v3"`), and a
+job's `cpu` the one it was shown. A netbuild or fetch that differs has `before` and `outputs` as
 `{"out": "oh_…"}` (netbuild) or `{"sha256": "<hex>"}` (fetch): the pin and what came. `kinds`
 are the kinds of job checked (`--include`, `--exclude`). `xin check report` and `xin job diff --conflict` read these and the
 execution records.

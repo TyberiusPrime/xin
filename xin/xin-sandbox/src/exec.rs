@@ -28,6 +28,7 @@ use xin_store::{Pass, Passed, Report};
 
 use crate::bwrap::{self, SandboxSpec};
 use crate::cgroup::{CgroupError, CoresMethod, JobCgroup, Limits, Supervisor, Usage};
+use crate::cpu;
 use crate::deadlock;
 use crate::fork::{Fork, HostSpec};
 use crate::host::{self, Event, Host, Phase};
@@ -628,6 +629,8 @@ pub struct Hints {
     /// The reproducibility check that runs it again (D-93): its session, `check` in the
     /// record.
     pub check: Option<String>,
+    /// Hide what this CPU has beyond an x86-64 level (D-192). The job runs cold.
+    pub cpu: Option<cpu::Level>,
 }
 
 /// A job with a prelude (D-91): what `meta.fork` says, and the fork host to run it in. Without
@@ -948,6 +951,7 @@ pub(crate) fn prepare(
         net: job.net,
         secrets: vec![],
         fork_host: None,
+        cpuinfo: None,
     };
     Ok(Prepared {
         spec,
@@ -1098,6 +1102,9 @@ pub fn run_build_into(
                 Some("its outputs go to another store")
             } else if hints.trace {
                 Some("it is traced")
+            } else if hints.cpu.is_some() {
+                // The host's prelude has seen the whole CPU.
+                Some("it is shown another CPU (xin check --vary-cpu)")
             } else {
                 None
             };
@@ -1146,10 +1153,24 @@ pub fn run_build_into(
         .zip(&secret_fds)
         .map(|(s, fd)| (s.name.clone(), fd.as_raw_fd()))
         .collect();
+    let mut _cpuinfo = None;
+    if let Some(level) = hints.cpu {
+        let st = dir_stage(store)?;
+        let p = st.payload().join("cpuinfo");
+        let text = fs::read_to_string("/proc/cpuinfo").pass()?;
+        fs::write(&p, cpu::masked_cpuinfo(level, &text)).pass()?;
+        prep.spec.cpuinfo = Some(p);
+        _cpuinfo = Some(st);
+    }
 
     let logs = dir_stage(store)?;
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
-    let cg = sup.job(&random_hex(8), &hints.limits).pass()?;
+    let mut limits = hints.limits.clone();
+    if hints.cpu.is_some() {
+        // The supervisor (D-192) is one more process.
+        limits.pids = limits.pids.map(|n| n + 1);
+    }
+    let cg = sup.job(&random_hex(8), &limits).pass()?;
     let open_log =
         |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p).pass()?.into_file()) };
     let fork_outcome = fork.as_ref().map(|(_, _, why)| {
@@ -1200,6 +1221,11 @@ pub fn run_build_into(
             let hook = cg.pre_exec_hook().pass()?;
             // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
             unsafe { cmd.pre_exec(hook) };
+            if let Some(level) = hints.cpu {
+                // After the cgroup's: the supervisor is one of the job's processes, on its CPUs.
+                // SAFETY: the hook only makes system calls.
+                unsafe { cmd.pre_exec(cpu::pre_exec_hook(level)) };
+            }
             pass_secrets(&mut cmd, &prep.spec);
             if hints.trace {
                 let t = Tracer::start().pass()?;
@@ -1805,6 +1831,15 @@ struct ForkRef<'a> {
     outcome: &'a str,
 }
 
+/// `cpu` of an execution record (D-192): the x86-64 level the job saw, whether that is less
+/// than the CPU has, and the CPU's model.
+#[derive(Serialize)]
+struct CpuRef<'a> {
+    level: Option<&'static str>,
+    masked: bool,
+    model: Option<&'a str>,
+}
+
 /// An execution record of a `build` job.
 #[serde_as]
 #[derive(Serialize)]
@@ -1830,6 +1865,7 @@ struct ExecRecord<'a> {
     captures: Vec<CaptureRecord<'a>>,
     captures_total: i64,
     accessed: &'a Value,
+    cpu: CpuRef<'a>,
     fork: &'a Option<ForkRef<'a>>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     secrets: &'a BTreeSet<String>,
@@ -1966,6 +2002,11 @@ fn exec_record(i: &ExecInfo) -> Value {
             .collect(),
         captures_total: int(i.captures_total),
         accessed: &i.accessed,
+        cpu: CpuRef {
+            level: i.hints.cpu.or(cpu::cpu().level).map(cpu::Level::as_str),
+            masked: i.hints.cpu.is_some(),
+            model: cpu::cpu().model.as_deref(),
+        },
         fork: &i.fork,
         secrets: i.secrets,
     })
@@ -2387,6 +2428,7 @@ mod tests {
             net: false,
             secrets: vec![],
             fork_host: None,
+            cpuinfo: None,
         };
         let about = BWRAP_MAX_ARGS / 3 - 50;
         check_total(&bwrap::args(&spec(about))).unwrap();

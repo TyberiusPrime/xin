@@ -209,6 +209,7 @@ fn run_build_node(
         fork: r.fork.clone(),
         expected: r.expected,
         check: check::session(cx, &r.id),
+        cpu: check::cpu(cx, &r.id),
     };
     // A host still running its prelude: wait for it (or run cold if the job is cancelled).
     if let Some(h) = r.fork.as_ref().and_then(|f| f.host.as_ref()) {

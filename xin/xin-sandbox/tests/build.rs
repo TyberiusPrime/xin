@@ -43,7 +43,7 @@ fn scoped(name: &str) -> bool {
 
 const APPLETS: &[&str] = &[
     "sh", "echo", "cat", "wc", "id", "nproc", "pwd", "ls", "ln", "head", "dd", "sleep", "od",
-    "touch", "mkdir", "date", "printf", "tr", "tail", "cut", "grep", "wget",
+    "touch", "chmod", "mkdir", "date", "printf", "tr", "tail", "cut", "grep", "wget",
 ];
 
 struct Env {
@@ -2206,4 +2206,112 @@ fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("only a netbuild takes secrets"), "{err}");
+}
+
+/// A static program that exits with 1 if `CPUID` says that the CPU has AVX2, else with 0.
+fn has_avx2() -> Vec<u8> {
+    let code: &[u8] = &[
+        0xb8, 7, 0, 0, 0, // mov eax, 7
+        0x31, 0xc9, // xor ecx, ecx
+        0x0f, 0xa2, // cpuid
+        0xc1, 0xeb, 5, // shr ebx, 5
+        0x83, 0xe3, 1, // and ebx, 1
+        0x89, 0xdf, // mov edi, ebx
+        0xb8, 60, 0, 0, 0, // mov eax, 60 (exit)
+        0x0f, 0x05, // syscall
+    ];
+    let (base, headers) = (0x40_0000u64, 64 + 56);
+    let size = headers + code.len() as u64;
+    let mut elf = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0".to_vec();
+    // An executable, for x86-64.
+    for x in [2u16, 62] {
+        elf.extend(x.to_le_bytes());
+    }
+    elf.extend(1u32.to_le_bytes());
+    // Entry, program headers, section headers.
+    for x in [base + headers, 64, 0] {
+        elf.extend(x.to_le_bytes());
+    }
+    elf.extend(0u32.to_le_bytes());
+    for x in [64u16, 56, 1, 64, 0, 0] {
+        elf.extend(x.to_le_bytes());
+    }
+    // One segment: the whole file, readable and executable.
+    for x in [1u32, 5] {
+        elf.extend(x.to_le_bytes());
+    }
+    for x in [0, base, base, size, size, 0x1000] {
+        elf.extend(x.to_le_bytes());
+    }
+    elf.extend(code);
+    elf
+}
+
+/// D-192: a job shown an older CPU sees it by `CPUID` and in `/proc/cpuinfo`, its record says
+/// so, and its result is compared with the one from the whole CPU.
+#[test]
+fn a_job_is_shown_an_older_cpu() {
+    if !scoped("a_job_is_shown_an_older_cpu") {
+        return;
+    }
+    let v2 = cpu::Level::V2;
+    if cpu::cpu().level <= Some(v2) || !cpu::can_mask() {
+        eprintln!("skipped: this CPU has nothing to hide, or can't");
+        return;
+    }
+    let e = env();
+    let program = e.store.put_bytes_object(&has_avx2()).unwrap();
+    // Copied: an object is a file without the executable bit.
+    let script = "cat $in_p > /tmp/p; chmod +x /tmp/p; r=0; /tmp/p || r=$?; echo cpuid $r > f; \
+                  if grep -q ' avx2 ' /proc/cpuinfo; then echo cpuinfo 1; else echo cpuinfo 0; fi >> f";
+    let job = sh(&e, script, &[("p", program)], &["out"]);
+    let cpu_of = |o: &Outcome| -> Value {
+        let r = fs::read(e.store.root().join(&o.record)).unwrap();
+        let Value::Object(mut r) = Value::decode_lenient(&r).unwrap() else {
+            panic!("not an object");
+        };
+        r.remove("cpu").unwrap()
+    };
+
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let (outs, _) = built(&o);
+    assert_eq!(read_out(&e, &outs["out"], "f"), "cpuid 1\ncpuinfo 1\n");
+    let Value::Object(c) = cpu_of(&o) else {
+        panic!("not an object");
+    };
+    assert_eq!(c["masked"], Value::Bool(false));
+    assert_eq!(c["level"], Value::str(cpu::cpu().level.unwrap().as_str()));
+
+    // Traced as well (D-57): the two tracers get along.
+    let hints = Hints {
+        cpu: Some(v2),
+        trace: true,
+        ..Hints::default()
+    };
+    let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+    let (outs, claim) = built(&o);
+    assert_eq!(read_out(&e, &outs["out"], "f"), "cpuid 0\ncpuinfo 0\n");
+    assert!(matches!(claim, ClaimOutcome::Conflict { .. }), "{claim:?}");
+    let Value::Object(c) = cpu_of(&o) else {
+        panic!("not an object");
+    };
+    assert_eq!(c["masked"], Value::Bool(true));
+    assert_eq!(c["level"], Value::str("x86-64-v2"));
+
+    // Failures, cancelling and timeouts are as ever.
+    let hints = Hints {
+        cpu: Some(v2),
+        timeout: Some(Duration::from_millis(500)),
+        ..Hints::default()
+    };
+    for (script, failure) in [
+        ("exit 4", Failure::Exit(4)),
+        ("sleep 60", Failure::Timeout(Duration::from_millis(500))),
+    ] {
+        let o = run_build(&e.store, &e.sup, &sh(&e, script, &[], &["out"]), &hints).unwrap();
+        assert!(
+            matches!(&o.status, Status::Failed(f) if *f == failure),
+            "{script}"
+        );
+    }
 }

@@ -43,6 +43,8 @@ pub struct CheckJob {
     pub rank: u64,
     /// Run with these CPUs instead of the declared ones (`--vary-cores`).
     pub cpus: Option<Cpus>,
+    /// Show it a CPU of this level (`--vary-cpu`, D-192).
+    pub cpu: Option<xin_sandbox::cpu::Level>,
     /// An ingest or reference: the content its snapshot read, which its source must still
     /// hold (D-144).
     pub source: Option<Oh>,
@@ -93,9 +95,17 @@ pub(super) fn cpus(cx: &Context, id: &str, b: &BuildNode) -> Cpus {
         .unwrap_or(b.resources.cpus)
 }
 
-/// A job `xin check --cold` checks: it runs without a fork host.
+/// The CPU a job to check is shown, if not the machine's (`--vary-cpu`).
+pub(super) fn cpu(cx: &Context, id: &str) -> Option<xin_sandbox::cpu::Level> {
+    cx.check?.jobs.get(id)?.cpu
+}
+
+/// A job to check that runs without a fork host: `xin check --cold`, or it is shown another
+/// CPU than the host's prelude would see.
 pub(super) fn cold(cx: &Context, id: &str) -> bool {
-    cx.check.is_some_and(|c| c.cold && c.jobs.contains_key(id))
+    cx.check
+        .and_then(|c| c.jobs.get(id).map(|j| c.cold || j.cpu.is_some()))
+        .unwrap_or(false)
 }
 
 /// The check session a job to check runs in, for its execution record.
