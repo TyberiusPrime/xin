@@ -22,6 +22,7 @@
 //! without asking. A job that uses ptrace itself fails, and so does one that
 //! runs a 32-bit program: an unmasked run would be false evidence.
 
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 use fs_err as fs;
@@ -217,7 +218,8 @@ fn cannot_mask() -> String {
 /// The features are those of its x86-64 level and, at v3, AES and carry-less multiplication,
 /// which every such CPU has: a real one has more, but then fewer machines could show it.
 /// It has one core; how many CPUs a job may use is its affinity's to say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Model {
     Nehalem,
     Haswell,
@@ -924,6 +926,9 @@ mod tests {
         let a = |m: Model, leaf, sub| m.answer(leaf, sub, [7; 4]);
         for m in Model::ALL {
             assert_eq!(Model::parse(m.as_str()), Some(m));
+            // In a recipe.
+            let v = xin_store::to_value(&m).unwrap();
+            assert_eq!(v, xin_store::Value::str(m.as_str()));
             // Only the layout of xsave is the machine's, and only where there is xsave.
             let own = a(m, 0xd, 0) == [7; 4];
             assert_eq!(own, m.level() == Level::V3);

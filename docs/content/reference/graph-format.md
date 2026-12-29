@@ -285,6 +285,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | `outputs` | optional | output names, default `["out"]` |
 | `env` | optional | extra environment variables (strings). It can't override the fixed profile or `PATH` |
 | `salt` | optional | a string mixed into the hash, to force a rebuild |
+| `cpu` | optional | the CPU the job sees on every machine, `"nehalem"`, `"haswell"` or `"zen3"`: vendor, model, features and caches (default: the machine's). Where it can't be shown, the job fails. Part of the recipe |
 
 `meta`, hints that don't change the result (no rebuild when they change, except for `trace`):
 

@@ -72,7 +72,8 @@ input hash. And two jobs with different ids but identical recipes run once.
 What can't change a result isn't in the input hash, so changing it never rebuilds: CPUs,
 memory, timeout, the store the outputs go to, tracing, the group for estimates. If a setting
 *does* change the result (a thread count that changes the order of a floating point sum),
-make it part of the command, where it's visible.
+make it part of the command, where it's visible. Which *kind* of CPU a job sees can change the last
+bits of a result, too: a job can name it (`cpu="haswell"`), and then it is in the hash.
 
 A `salt` is the one thing in the hash that does nothing else: change it to force a job to run
 again.

@@ -414,6 +414,8 @@ pub struct BuildJob {
     /// The secrets a netbuild reads (D-97), by name: part of the recipe, their values not.
     /// Each is the file `/run/secrets/<name>` in the sandbox.
     pub secrets: BTreeSet<String>,
+    /// The CPU it is shown, wherever it runs (D-193).
+    pub cpu: Option<cpu::Model>,
 }
 
 /// The identity record of a netbuild whose output is `oh` (D-83): its hash is the IH.
@@ -452,6 +454,9 @@ struct Recipe {
     /// keep their hash.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     secrets: BTreeSet<String>,
+    /// The CPU it names (D-193). Only when it does, for the same reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpu: Option<cpu::Model>,
 }
 
 fn yes() -> bool {
@@ -488,6 +493,7 @@ impl BuildJob {
             salt: self.salt.clone(),
             list_env: self.list_env,
             secrets: self.secrets.clone(),
+            cpu: self.cpu,
         })
         .expect("a recipe is plain data")
     }
@@ -519,7 +525,21 @@ impl BuildJob {
             list_env: r.list_env,
             net,
             secrets: r.secrets,
+            cpu: r.cpu,
         })
+    }
+
+    /// The CPU to show it, if it names one (D-193): an error where this machine can't.
+    pub(crate) fn shown(&self) -> Result<Option<cpu::Shown>> {
+        let Some(m) = self.cpu else { return Ok(None) };
+        let shown = cpu::Shown::Model(m);
+        shown.check().map_err(|why| {
+            Report::new(ExecError::Invalid(format!(
+                "it names its CPU (cpu={:?}), which this machine can't show it: {why}",
+                m.as_str()
+            )))
+        })?;
+        Ok(Some(shown))
     }
 
     fn validate(&self) -> Result<()> {
@@ -629,7 +649,7 @@ pub struct Hints {
     /// The reproducibility check that runs it again (D-93): its session, `check` in the
     /// record.
     pub check: Option<String>,
-    /// Show it another CPU (D-192). The job runs cold.
+    /// Show it another CPU (D-192), unless it names its own (D-193). The job runs cold.
     pub cpu: Option<cpu::Shown>,
 }
 
@@ -719,6 +739,21 @@ pub(crate) struct Prepared {
     pub(crate) nix_closure: BTreeSet<NixPath>,
     _scratch: Stage,
     _etc: Stage,
+    _cpuinfo: Option<Stage>,
+}
+
+impl Prepared {
+    /// Give the sandbox the `/proc/cpuinfo` of the CPU it is shown (D-192). `CPUID` itself is
+    /// [`cpu::pre_exec_hook`]'s.
+    pub(crate) fn show(&mut self, store: &Store, shown: cpu::Shown) -> Result<()> {
+        let st = dir_stage(store)?;
+        let p = st.payload().join("cpuinfo");
+        let text = fs::read_to_string("/proc/cpuinfo").pass()?;
+        fs::write(&p, shown.cpuinfo(&text)).pass()?;
+        self.spec.cpuinfo = Some(p);
+        self._cpuinfo = Some(st);
+        Ok(())
+    }
 }
 
 /// The inputs that are paths inside an output which it doesn't have (D-181, D-188): the job would
@@ -959,6 +994,7 @@ pub(crate) fn prepare(
         nix_closure,
         _scratch: scratch,
         _etc: etc,
+        _cpuinfo: None,
     })
 }
 
@@ -1090,6 +1126,7 @@ pub fn run_build_into(
     // A netbuild's recipe hash is not its IH (D-83): that is known once the output is,
     // from the graph or the lock, or after the run.
     let recipe_ih = store.put_recipe(&job.recipe()).pass()?;
+    let shown = job.shown()?.or(hints.cpu);
     let mut ih = match (job.net, hints.expected) {
         (true, Some(oh)) => netbuild_ih(&oh),
         _ => recipe_ih,
@@ -1102,7 +1139,7 @@ pub fn run_build_into(
                 Some("its outputs go to another store")
             } else if hints.trace {
                 Some("it is traced")
-            } else if hints.cpu.is_some() {
+            } else if shown.is_some() && job.cpu.is_none() {
                 // The host's prelude has seen the whole CPU.
                 Some("it is shown another CPU (xin check --vary-cpu)")
             } else {
@@ -1153,21 +1190,15 @@ pub fn run_build_into(
         .zip(&secret_fds)
         .map(|(s, fd)| (s.name.clone(), fd.as_raw_fd()))
         .collect();
-    let mut _cpuinfo = None;
-    if let Some(shown) = hints.cpu {
-        let st = dir_stage(store)?;
-        let p = st.payload().join("cpuinfo");
-        let text = fs::read_to_string("/proc/cpuinfo").pass()?;
-        fs::write(&p, shown.cpuinfo(&text)).pass()?;
-        prep.spec.cpuinfo = Some(p);
-        _cpuinfo = Some(st);
+    if let Some(shown) = shown {
+        prep.show(store, shown)?;
     }
 
     let logs = dir_stage(store)?;
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
     let mut limits = hints.limits.clone();
-    if hints.cpu.is_some() {
-        // The supervisor (D-192) is one more process.
+    if shown.is_some() && host.is_none() {
+        // The supervisor (D-192) is one more process. (A forked job's is the host's.)
         limits.pids = limits.pids.map(|n| n + 1);
     }
     let cg = sup.job(&random_hex(8), &limits).pass()?;
@@ -1221,7 +1252,7 @@ pub fn run_build_into(
             let hook = cg.pre_exec_hook().pass()?;
             // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
             unsafe { cmd.pre_exec(hook) };
-            if let Some(shown) = hints.cpu {
+            if let Some(shown) = shown {
                 // After the cgroup's: the supervisor is one of the job's processes, on its CPUs.
                 // SAFETY: the hook only makes system calls.
                 unsafe { cmd.pre_exec(cpu::pre_exec_hook(shown)) };
@@ -1365,6 +1396,7 @@ pub fn run_build_into(
     let record = exec_record(&ExecInfo {
         ih: &ih,
         hints,
+        shown,
         cores_method: sup.cores_method(),
         usage: &usage,
         wall,
@@ -1758,6 +1790,7 @@ fn enter(
     argv: Option<Vec<OsString>>,
 ) -> Result<ExitStatus> {
     let interactive = argv.is_none();
+    let shown = job.shown()?;
     let argv = argv.unwrap_or_else(|| vec!["/bin/sh".into(), "-i".into()]);
     let nonce = random_hex(8);
     let mut prep = prepare(
@@ -1769,6 +1802,9 @@ fn enter(
         argv,
         interactive,
     )?;
+    if let Some(shown) = shown {
+        prep.show(store, shown)?;
+    }
     prep.spec
         .env
         .push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
@@ -1797,6 +1833,10 @@ fn enter(
     let hook = cg.pre_exec_hook().pass()?;
     // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
     unsafe { cmd.pre_exec(hook) };
+    if let Some(shown) = shown {
+        // SAFETY: the hook only makes system calls.
+        unsafe { cmd.pre_exec(cpu::pre_exec_hook(shown)) };
+    }
     pass_secrets(&mut cmd, &prep.spec);
     let status = cmd.status().map_err(io_ctx("spawning bwrap"))?;
     cg.kill_and_wait(Duration::from_secs(10)).pass()?;
@@ -1806,6 +1846,7 @@ fn enter(
 struct ExecInfo<'a> {
     ih: &'a Ih,
     hints: &'a Hints,
+    shown: Option<cpu::Shown>,
     cores_method: CoresMethod,
     usage: &'a Usage,
     wall: Duration,
@@ -2003,12 +2044,12 @@ fn exec_record(i: &ExecInfo) -> Value {
         captures_total: int(i.captures_total),
         accessed: &i.accessed,
         cpu: CpuRef {
-            level: match i.hints.cpu {
+            level: match i.shown {
                 Some(s) => Some(s.level()),
                 None => cpu::cpu().level,
             }
             .map(cpu::Level::as_str),
-            shown: i.hints.cpu.map(cpu::Shown::as_str),
+            shown: i.shown.map(cpu::Shown::as_str),
             model: cpu::cpu().model.as_deref(),
         },
         fork: &i.fork,
@@ -2492,6 +2533,7 @@ mod tests {
             list_env: false,
             net: false,
             secrets: BTreeSet::new(),
+            cpu: None,
         };
         let v = Value::decode_canonical(&job.recipe().encode()).unwrap();
         assert_eq!(BuildJob::from_recipe(&v).unwrap(), job);
@@ -2511,6 +2553,15 @@ mod tests {
         assert_eq!(BuildJob::from_recipe(&listed.recipe()).unwrap(), listed);
         // No secrets: no `secrets` in the recipe, so older recipes keep their hash.
         assert!(!job.recipe().encode().windows(7).any(|w| w == b"secrets"));
+        // Likewise the CPU it names (D-193).
+        assert!(!job.recipe().encode().windows(6).any(|w| w == b"\"cpu\":"));
+        let shown = BuildJob {
+            cpu: Some(cpu::Model::Zen3),
+            ..job.clone()
+        };
+        let text = shown.recipe().encode();
+        assert!(text.windows(12).any(|w| w == b"\"cpu\":\"zen3\""));
+        assert_eq!(BuildJob::from_recipe(&shown.recipe()).unwrap(), shown);
         let net = BuildJob {
             net: true,
             outputs: vec!["out".into()],

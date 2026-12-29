@@ -105,6 +105,22 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         "conflict",
         Some(&["a/one: cpus is set twice", "xinfile.py:3", "xinfile.py:4"]),
     ),
+    // D-193.
+    (
+        "cpu-is-a-number",
+        Some(&[
+            "x: cpu names the CPU the job sees (cpu=\"haswell\"); how many it gets is cpus=4",
+            "xinfile.py:4",
+        ]),
+    ),
+    ("cpu-named", None),
+    (
+        "cpu-unknown",
+        Some(&[
+            "x: drv.cpu: no CPU \"zen9\" (known: nehalem, haswell, zen3)",
+            "xinfile.py:4",
+        ]),
+    ),
     (
         "dangling",
         Some(&["report: refers to 'align/s1', which is never declared"]),

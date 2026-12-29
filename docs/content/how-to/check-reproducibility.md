@@ -77,6 +77,15 @@ $ xin check --vary-cpu=zen3         # an AMD CPU (or `haswell`, `nehalem`: Intel
 A job that was reproduced on this CPU only is run again. `xin job diff <job> --conflict` says
 which CPU gave which result. To make such a job give the same everywhere, either
 
+- name the CPU it sees, on every machine:
+  ```python
+  sh.build("stats", script=t"…", cpu="haswell")
+  ```
+  Every library then chooses the code it has for that CPU: Intel's of 2013 (`haswell`), AMD's of
+  2020 (`zen3`), or Intel's of 2008 (`nehalem`, without AVX2: slower, but more machines have what
+  it needs). It is part of the recipe, so setting it runs the job again. The job runs only on
+  machines that can show that CPU (see below), but its result can be used on any.
+  `--vary-cpu` leaves such a job its CPU; or
 - keep the bits that vary out of its output, by rounding the numbers just before writing them.
   That makes a difference rare, not impossible: two results that are almost equal
   can still lie on both sides of a rounding step; or
@@ -84,8 +93,12 @@ which CPU gave which result. To make such a job give the same everywhere, either
   `NPY_DISABLE_CPU_FEATURES` (numpy), `GLIBC_TUNABLES=glibc.cpu.hwcaps=…` (the C math library),
   `OPENBLAS_CORETYPE` (OpenBLAS). Each library has its own, and a job may need all of them.
 
-It needs an x86-64 CPU that can hide its features (`grep cpuid_fault /proc/cpuinfo`). It can't
-show features your CPU doesn't have: run `xin check` on a newer machine for that.
+Both `--vary-cpu` and `cpu=` need an x86-64 CPU that can hide what it is
+(`grep cpuid_fault /proc/cpuinfo`), and can't show features yours doesn't have: `haswell` and `zen3`
+need AVX2. A few instructions give other results on another vendor's CPU whatever a job is told
+(approximate reciprocals such as `rcpps`). Only `xin check` on such a machine finds those.
+
+How many CPUs a job gets can change its last bits too: `xin check --vary-cores` finds that.
 
 ### Data and downloads
 

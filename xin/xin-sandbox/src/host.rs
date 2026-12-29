@@ -22,6 +22,7 @@ use xin_store::{Ih, Log, Pass, Stage, Store, Value, to_value};
 
 use crate::bwrap::{self, Mount};
 use crate::cgroup::{JobCgroup, Limits, Supervisor, Usage};
+use crate::cpu;
 use crate::exec::{Prepared, Result, dir_stage, io_ctx, prepare, random_hex};
 use crate::fork::{Conn, HOST_FD, HOST_VAR, HostSpec, SERVER};
 
@@ -144,6 +145,7 @@ impl Host {
     /// [`Host::wait_ready`] waits for the prelude.
     pub fn start(store: &Store, sup: &Supervisor, spec: HostSpec, limits: &Limits) -> Result<Host> {
         let identity = store.put_recipe(&spec.recipe()).pass()?;
+        let shown = spec.job.shown()?;
         let nonce = random_hex(8);
         let exposed = vec![
             (PathBuf::from("/nix/store"), false),
@@ -161,13 +163,20 @@ impl Host {
         prep.spec.env.push((HOST_VAR.into(), SERVER_PATH.into()));
         fs::write(prep.spec.etc.join("xin/fork-host.py"), SERVER).pass()?;
 
+        let mut limits = limits.clone();
+        if let Some(shown) = shown {
+            prep.show(store, shown)?;
+            // Its children are shown the same CPU: the supervisor traces them too (D-193).
+            limits.pids = limits.pids.map(|n| n + 1);
+        }
+
         let logs = dir_stage(store)?;
         let open_log = |name: &str| -> Result<std::fs::File> {
             Ok(fs::File::create(logs.payload().join(name))
                 .pass()?
                 .into_file())
         };
-        let cg = sup.job(&format!("host-{nonce}"), limits).pass()?;
+        let cg = sup.job(&format!("host-{nonce}"), &limits).pass()?;
         let (conn, theirs) = Conn::pair().pass()?;
         let mut cmd = Command::new("bwrap");
         // Its own process group, as a cold job's: the terminal's Ctrl-C is for xin.
@@ -177,11 +186,16 @@ impl Host {
             .stderr(open_log("stderr")?)
             .process_group(0);
         let mut hook = cg.pre_exec_hook().pass()?;
+        let mut show = shown.map(cpu::pre_exec_hook);
         let fd = theirs.as_raw_fd();
-        // SAFETY: write(2), sched_setaffinity(2) and dup2(2).
+        // SAFETY: write(2), sched_setaffinity(2), the system calls of `cpu` and dup2(2). The
+        // supervisor closes its descriptors: only the host has the connection.
         unsafe {
             cmd.pre_exec(move || {
                 hook()?;
+                if let Some(show) = &mut show {
+                    show()?;
+                }
                 if libc::dup2(fd, HOST_FD) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }

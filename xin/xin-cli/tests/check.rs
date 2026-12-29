@@ -1470,3 +1470,59 @@ fn a_check_on_another_cpu() {
     );
     assert!(!out.contains("choose their code by the CPU"), "{out}");
 }
+
+/// D-193: a job that names its CPU is shown it in builds, checks and `xin job enter`, and
+/// `--vary-cpu` leaves it.
+#[test]
+fn a_job_keeps_the_cpu_it_names() {
+    use xin_sandbox::cpu;
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let node = r#""named": {"kind": "build", "drv": {"base": "base", "cpu": "nehalem",
+        "script": "while read l; do case $l in 'model name'*) echo $l; break;; esac; done < /proc/cpuinfo > f"}}"#;
+    project_with(dir, &[], &[node.to_owned()], "");
+    let o = xin(dir, &["build"]);
+    if let Err(why) = cpu::Shown::Model(cpu::Model::Nehalem).check() {
+        let out = text(&o);
+        assert!(!o.status.success() && out.contains(&why), "{out}");
+        return;
+    }
+    assert!(o.status.success(), "{}", text(&o));
+    for args in [
+        &["check"][..],
+        &["check", "--times=2", "--vary-cpu=nehalem"],
+        &["check", "--times=3", "--vary-cpu=nehalem"],
+    ] {
+        let out = text(&xin(dir, args));
+        assert!(out.contains("1 same, 0 differ"), "{args:?}: {out}");
+        assert!(!out.contains(", on nehalem"), "{out}");
+    }
+    let out = text(&xin(dir, &["job", "show", "named"]));
+    assert!(
+        out.lines()
+            .any(|l| l.split_whitespace().eq(["cpu", "nehalem"])),
+        "{out}"
+    );
+    let out = text(&xin(dir, &["job", "show", "--json", "named"]));
+    assert!(out.contains(r#""cpu": "nehalem""#), "{out}");
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_xin"))
+        .args(["job", "enter", "named"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut c.stdin.take().unwrap(),
+        b"cat f; cat /proc/cpuinfo; exit 5\n",
+    )
+    .unwrap();
+    let o = c.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(5));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("model name : xin: nehalem"), "{out}");
+    assert!(out.contains("model name\t: xin: nehalem"), "{out}");
+}

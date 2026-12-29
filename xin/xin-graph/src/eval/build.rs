@@ -176,6 +176,7 @@ pub(super) fn build_job(
         list_env: b.list_env,
         net: b.net,
         secrets: b.secrets.clone(),
+        cpu: b.cpu,
     }
 }
 

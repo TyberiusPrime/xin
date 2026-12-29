@@ -5640,7 +5640,8 @@ sides of any rounding step (`log2`, D-192: 102 of a million differ, 46 with the 
 - **A machine that can't show it can't run the job:** it fails before it starts, and says what is
   missing. Its result from a remote or another store can be used on any machine. (Q-25)
 - **Not the default,** nor a project setting, for now. It would change every recipe, and need
-  `cpuid_fault` wherever a project is built. A builder can carry it for its jobs, as any option.
+  `cpuid_fault` wherever a project is built. `xin.tree["stats/*"].set(cpu="haswell")` names
+  it for many jobs.
 - **Fork hosts:** the host is shown the CPU, and its children with it. The CPU is part of the host's
   identity, so jobs with different ones don't share a host.
 - **`xin check --vary-cpu` leaves such a job its CPU:** another would be another recipe. It is checked

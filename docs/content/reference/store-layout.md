@@ -159,6 +159,8 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
    "path":["py"],                                  // inputs whose bin/ goes on PATH
    "outputs":["out"],"salt":""}
   ```
+  Only when they aren't the default: `"list_env":false`, and `"cpu":"haswell"`, the CPU the job names (a
+  fork host's recipe has it too).
   A fork host's identity (not implemented yet) is a recipe of its own kind, with no
   outputs and never claimed; its starts are attempts in `x/` like a job's, and its logs hold
   the prelude's output:

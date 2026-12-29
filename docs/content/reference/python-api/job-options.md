@@ -29,6 +29,7 @@ Changing one of these rebuilds it.
 | [`env`](#env) | – | More environment variables: `env={"LC_ALL": "C"}`. |
 | [`base`](#base) | the builder's | The base environment: `/bin/sh` and the end of `PATH`. |
 | [`salt`](#salt) | – | Any text; changing it forces a rebuild. |
+| [`cpu`](#cpu) | the machine's own | The CPU the job sees, on every machine: Intel's of 2008 (x86-64-v2) or 2013 (x86-64-v3), or AMD's of 2020 (x86-64-v3). |
 | [`list_env`](#list_env) | `True` | `False` puts lists and dicts of inputs only into `$XIN_INPUTS` (`/etc/xin/inputs.json`), not into `$in_<name>`: for lists too big for the environment (about 1,500 paths). |
 
 ## Limits on the running job
@@ -145,6 +146,20 @@ salt: str
 ```
 
 Any text; changing it forces a rebuild.
+
+### `cpu` {#cpu}
+
+```python
+cpu: Literal['nehalem', 'haswell', 'zen3']
+```
+
+The CPU the job sees, on every machine: Intel's of 2008 (x86-64-v2) or 2013 (x86-64-v3), or
+AMD's of 2020 (x86-64-v3). For results whose last bits depend on the CPU
+(`xin check --vary-cpu` finds them): numpy, BLAS and the like choose their code by it. The job
+runs only where the CPU has the features of that one (and `cpuid_fault`, see
+`/proc/cpuinfo`). How many CPUs it gets is `cpus`.
+
+Default: the machine's own.
 
 ### `list_env` {#list_env}
 

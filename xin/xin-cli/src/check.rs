@@ -836,7 +836,9 @@ fn run(
         // A source's data can change any time: asked for, it is read again every time.
         let b = sc.build(id);
         let times = a.times as usize;
-        let (cpu, need) = match (sc.source(id), vary_cpu.filter(|_| b.is_some())) {
+        // A job that names its CPU is shown no other (D-193): that would be another recipe.
+        let shown = vary_cpu.filter(|_| b.is_some_and(|b| b.cpu.is_none()));
+        let (cpu, need) = match (sc.source(id), shown) {
             (Some(_), _) => (None, times),
             (None, Some(shown)) => ev.on_another_cpu(shown, times),
             (None, None) => (None, (times + 1).saturating_sub(ev.agree)),
@@ -1284,7 +1286,7 @@ fn run(
     }
     if vary_cpu.is_some() && differs > 0 {
         println!(
-            "    differing on another CPU: libraries (numpy, BLAS, the C math library) choose their code by the CPU, and its variants round differently"
+            "    differing on another CPU: libraries (numpy, BLAS, the C math library) choose their code by the CPU, and its variants round differently; cpu=\"haswell\" on the job shows it the same CPU everywhere"
         );
     }
     if !sources.is_empty() {

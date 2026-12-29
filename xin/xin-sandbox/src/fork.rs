@@ -12,6 +12,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
+use crate::cpu::Model;
 use serde::Serialize;
 use xin_store::{Digest, Ih, Value, to_value};
 
@@ -248,6 +249,8 @@ struct HostRecipe<'a> {
     cpus: usize,
     #[serde(skip_serializing_if = "is_true")]
     list_env: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu: Option<Model>,
 }
 
 /// A fork host (D-91): what its prelude sees, as a job without outputs, and the CPU count its
@@ -298,13 +301,14 @@ impl HostSpec {
                 list_env: job.list_env,
                 net: false,
                 secrets: Default::default(),
+                cpu: job.cpu,
             },
             cpus,
         }
     }
 
     /// The identity record: `{v, kind: "fork-host", platform, sandbox, base, builder: {argv,
-    /// env}, inputs, path, cpus}` (and `list_env: false` when so, as in a build's).
+    /// env}, inputs, path, cpus}` (and `list_env: false` and `cpu` when so, as in a build's).
     pub fn recipe(&self) -> Value {
         let j = &self.job;
         to_value(&HostRecipe {
@@ -318,6 +322,7 @@ impl HostSpec {
             path: &j.path,
             cpus: self.cpus,
             list_env: j.list_env,
+            cpu: j.cpu,
         })
         .expect("a recipe is plain data")
     }
@@ -466,6 +471,7 @@ mod tests {
             list_env: true,
             net: false,
             secrets: Default::default(),
+            cpu: None,
         }
     }
 
@@ -489,6 +495,11 @@ mod tests {
             HostSpec::of(&job(&f, 4, "a"), &f, 4).identity(),
             "CPU count"
         );
+        let mut j = job(&f, 4, "a");
+        j.cpu = Some(Model::Zen3);
+        let shown = HostSpec::of(&j, &f, 2);
+        assert_eq!(shown.job.cpu, Some(Model::Zen3));
+        assert_ne!(a.identity(), shown.identity(), "the CPU it names");
         let mut j = job(&f, 4, "a");
         j.env.insert("p_n".into(), b"5".to_vec());
         assert_ne!(

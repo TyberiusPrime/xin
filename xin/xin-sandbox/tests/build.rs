@@ -101,6 +101,7 @@ fn sh(e: &Env, script: &str, inputs: &[(&str, Oh)], outputs: &[&str]) -> BuildJo
         list_env: true,
         net: false,
         secrets: Default::default(),
+        cpu: None,
     }
 }
 
@@ -2206,6 +2207,111 @@ fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("only a netbuild takes secrets"), "{err}");
+}
+
+/// D-193: a job that names its CPU sees that one, whatever a check would show it, and its
+/// recipe and record say so. Where it can't be shown, the job doesn't run.
+#[test]
+fn a_job_names_its_cpu() {
+    if !scoped("a_job_names_its_cpu") {
+        return;
+    }
+    let e = env();
+    let program = e.store.put_bytes_object(&has_avx2()).unwrap();
+    let script = "cat $in_p > /tmp/p; chmod +x /tmp/p; r=0; /tmp/p || r=$?; echo cpuid $r > f; \
+                  grep -m1 'model name' /proc/cpuinfo >> f";
+    let plain = sh(&e, script, &[("p", program)], &["out"]);
+    let job = BuildJob {
+        cpu: Some(cpu::Model::Nehalem),
+        ..plain.clone()
+    };
+    assert_ne!(job.recipe(), plain.recipe());
+    if cpu::Shown::Model(cpu::Model::Nehalem).check().is_err() {
+        let e = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap_err();
+        assert!(e.to_string().contains("it names its CPU (cpu=\"nehalem\")"));
+        return;
+    }
+    for cpu in [None, Some(cpu::Shown::Level(cpu::Level::V3))] {
+        let hints = Hints {
+            cpu,
+            limits: Limits {
+                pids: Some(8),
+                ..Limits::default()
+            },
+            ..Hints::default()
+        };
+        let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+        let (outs, _) = built(&o);
+        assert_eq!(
+            read_out(&e, &outs["out"], "f"),
+            "cpuid 0\nmodel name\t: xin: nehalem\n"
+        );
+        let r = fs::read_to_string(e.store.root().join(&o.record)).unwrap();
+        assert!(r.contains(r#""shown": "nehalem""#), "{r}");
+    }
+}
+
+/// D-193: a fork host is shown the CPU its jobs name, by `CPUID` in the prelude and in the
+/// forked body, neither of which starts a program.
+#[test]
+fn a_fork_host_is_shown_its_jobs_cpu() {
+    use std::sync::Arc;
+    use xin_sandbox::fork::{Fork, HostSpec, Part};
+    use xin_sandbox::host::{Host, Phase};
+    let name = "a_fork_host_is_shown_its_jobs_cpu";
+    if !nix_ok(name) || !scoped(name) {
+        return;
+    }
+    let python = std::env::var("PYO3_PYTHON").unwrap_or_default();
+    if !python.starts_with("/nix/store/") || cpu::Shown::Model(cpu::Model::Nehalem).check().is_err()
+    {
+        eprintln!("{name}: skipped (needs PYO3_PYTHON in /nix/store, and `cpuid_fault`)");
+        return;
+    }
+    let e = env();
+    let py = NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
+    nix::import_rooted(&e.store, std::slice::from_ref(&py)).unwrap();
+    // CPUID leaf 1's eax: the signature. push rbx; mov eax, 1; cpuid; pop rbx; ret.
+    let prelude = r#"import ctypes, mmap
+code = mmap.mmap(-1, 4096, prot=7)
+code.write(bytes.fromhex("53b8010000000fa25bc3"))
+signature = ctypes.CFUNCTYPE(ctypes.c_uint)(ctypes.addressof(ctypes.c_char.from_buffer(code)))
+HOST = signature()
+"#;
+    let body = r#"with open('f', 'w') as f:
+    print(f"{HOST:x} {signature():x} {'xin: nehalem' in open('/proc/cpuinfo').read()}", file=f)
+"#;
+    let fork = Fork {
+        host: "h".into(),
+        lang: "python".into(),
+        interpreter: "$in_py/bin/python3".into(),
+        prelude: vec![Part::Text(prelude.into())],
+        body: Part::Text(body.into()),
+        args: false,
+        inputs: vec!["py".into()],
+        env: vec![],
+    };
+    let mut job = sh(&e, &fork.script(true), &[], &["out"]);
+    job.inputs.insert("py".into(), Input::one(py));
+    job.cpu = Some(cpu::Model::Nehalem);
+    let spec = HostSpec::of(&job, &fork, 0);
+    let host = Arc::new(Host::start(&e.store, &e.sup, spec, &Limits::default()).unwrap());
+    assert_eq!(host.wait_ready(Duration::from_secs(30)), Phase::Ready);
+    for (host, how) in [(Some(host.clone()), "forked"), (None, "cold: no host")] {
+        let hints = Hints {
+            fork: Some(ForkHint {
+                fork: fork.clone(),
+                host,
+                cold: None,
+            }),
+            ..Hints::default()
+        };
+        let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+        assert_eq!(o.fork.as_deref(), Some(how), "{}", log(&e, &o.stderr));
+        let (outs, _) = built(&o);
+        assert_eq!(read_out(&e, &outs["out"], "f"), "106a5 106a5 True\n");
+    }
+    host.stop(&e.store).unwrap();
 }
 
 /// A static program that exits with 1 if `CPUID` says that the CPU has AVX2, else with 0.
