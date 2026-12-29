@@ -307,6 +307,9 @@ lower both).
 - `memory` is a limit (an OOM kills the job) and its reservation. Without it, the job is not
   limited, and reserves its peak from the last run plus a quarter; a job without history
   reserves the biggest recent peak of its `group` plus a quarter, or 1 GiB.
+- Jobs start in order of the longest chain of work that depends on them. When the next one
+  doesn't fit yet, a job behind it starts only if that can't delay it: a single-CPU job
+  runs beside an `"all"` job while another `"all"` job waits.
 
 Changing `meta.store` doesn't move existing results: `xin store locations verify` lists jobs that
 aren't where the graph wants them, and `xin store locations makeitso [--remove]` moves them.

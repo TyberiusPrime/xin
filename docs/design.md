@@ -1360,7 +1360,8 @@ job is built; after `meta.store` changes, results stay where they are until move
 - **Order:** longest remaining path first: each build weighs its last wall time (at least
   1 ms), summed along the longest chain of dependents. **The head of the queue is not
   overtaken:** when it doesn't fit, nothing behind it starts, so a big job is not starved
-  by a stream of small ones (it reserves the room it waits for).
+  by a stream of small ones (it reserves the room it waits for). *Refined by D-192:* what
+  can't delay it may start.
 - **Not yet:** learning ingest and Nix reservations. (Per-remote download slots: D-50; OOM
   retry: D-51.)
 
@@ -1517,7 +1518,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   undeclared memory is only a reservation (D-46), so an OOM kill may be another job's fault
   (a peak bigger than last time, or a neighbour's). Such a job is queued once more with the
   whole memory budget reserved, so it runs alone (at the head of the queue nothing overtakes
-  it, D-46). If it is killed again, it fails ("…; also when run alone"). A declared `memory` is
+  it, D-46, D-192). If it is killed again, it fails ("…; also when run alone"). A declared `memory` is
   a limit: running out of it fails at once (raise it). Not tested end to end: a global OOM kill
   can't be provoked reliably in a test.
 - **Content streams are zstd-compressed** (implemented: `server.rs`, `client.rs`) when the client
@@ -5584,3 +5585,19 @@ got no answer until another client disconnected: `xin`, 60 s later, took the ser
 - **The copy is the published crate plus the fix,** each its own commit, and goes when a release has
   the fix. It is no workspace member, so nothing lints, formats or mutates it; the test is ours, in
   `xin-remote`.
+
+**D-192. A job overtakes the head of the queue only where it can't delay it** (refines D-46;
+implemented: `Admission::try_overtake` in `sched.rs`, `Engine::admit`). With an `"all"` job running
+and another at the head, no single-CPU job started, though one may run beside either; likewise the
+last CPU stayed idle when both take n-1.
+- **The rule:** some running jobs block the head each by itself (it wouldn't fit beside that one
+  alone), so it can't start before all of these have ended. A job behind the head starts if it fits
+  now and the head will fit beside it and the other running jobs once the blockers are gone. Then
+  the head starts as early as it would have. It needs no estimates of how long jobs take.
+- **So:** one single-CPU job passes an `"all"` head while another `"all"` job runs; nothing passes an
+  `"exclusive"` head or an OOM retry (D-51), nor a big job that waits for several small ones to end.
+- **Memory** follows the same rule, with what fork hosts hold now (D-91). **Servers:** a netbuild
+  doesn't overtake a head that needs the same server (D-121).
+- **Rejected:** letting jobs pass while the head fits beside all that overtook it. Behind many small
+  jobs, new ones would then take each CPU that is freed, and the head would wait for nearly all
+  the old ones instead of the first few.

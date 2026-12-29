@@ -978,8 +978,9 @@ impl<'a, 'f> Engine<'a, 'f> {
         check::demote(self.cx, &self.run, &mut self.queue);
     }
 
-    /// Start queued work by priority while it fits. The head waits for room, and nothing
-    /// overtakes it: a job needing many CPUs is not starved by a stream of small ones.
+    /// Start queued work by priority while it fits. The first that doesn't is the head: it
+    /// waits for room, and what is behind it starts only if that can't delay it (D-192). So a
+    /// job needing many CPUs is not starved by a stream of small ones.
     fn admit<'s>(&mut self, scope: &'s Scope<'s, '_>)
     where
         'a: 's,
@@ -987,6 +988,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.queue.sort_by_key(|q| std::cmp::Reverse(q.priority));
         // A netbuild whose server is busy waits (D-121); the queue goes on past it.
         let mut i = 0;
+        let mut head: Option<((Cpus, u64), BTreeSet<String>)> = None;
         while let Some(q) = self.queue.get(i) {
             let hosts = match &q.work {
                 Work::Build(r) => self.hosts_of(&r.id),
@@ -1008,17 +1010,37 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.finish(r.id, failed_status(Some(r.ih), why), None);
                 continue;
             }
-            let Some((token, cpus)) = self.admission.try_admit(q.cpus, q.reserve) else {
-                if self.free_hosts() {
-                    continue;
+            let need = (q.cpus, q.reserve);
+            let admitted = match &head {
+                None => self.admission.try_admit(need.0, need.1),
+                // Nor may it take a server the head needs.
+                Some((_, servers)) if !hosts.is_disjoint(servers) => None,
+                Some((head, _)) => self.admission.try_overtake(need.0, need.1, *head),
+            };
+            let Some((token, cpus)) = admitted else {
+                if head.is_none() {
+                    if self.free_hosts() {
+                        continue;
+                    }
+                    if self.fatal.is_some() || !self.admission.may_overtake(need) {
+                        break;
+                    }
+                    head = Some((need, hosts));
                 }
-                break;
+                i += 1;
+                continue;
             };
             let task = self.new_task();
             self.hold_hosts(task, hosts);
             match self.queue.remove(i).work {
                 Work::Build(r) => self.start_build(scope, task, token, cpus, r),
                 Work::Leaf(id) => self.start_leaf(scope, task, token, cpus, id),
+            }
+            if head
+                .as_ref()
+                .is_some_and(|(h, _)| !self.admission.may_overtake(*h))
+            {
+                break;
             }
         }
     }
