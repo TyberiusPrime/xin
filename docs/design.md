@@ -5670,6 +5670,11 @@ what to name. It runs nothing and builds nothing; without arguments it lists all
   graph has it (inputs by name: known before they are built, and the same when only data changes) and of its
   declared holes. `--run <job>@<grant>` runs it only if that is still its grant; else it waits, and
   xin says that it changed since. A plain id or glob takes the job as it is.
+- **A script from a file is in the grant by its content** (`script=xin.ingest("run.sh")`): editing it needs a
+  new decision, as editing one in the program does. If a job makes the file, there is no grant until
+  that is built, and the listing says so. Tools (`path`, `base`) and data stay in by name: an update of
+  a tool needs none. So a grant is no protection from a tool, or from code the script takes from
+  another input.
 - What a pattern comes to isn't in the grant: it differs between hosts, and is printed at each run.
 
 **Not named, and without a pin, it waits** (a new state): `waiting   gpu/hits  ih_…   impure: xin run
