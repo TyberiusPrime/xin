@@ -5656,6 +5656,22 @@ run's holes: `gpu/hits  runs with: /dev/nvidia0 /dev/nvidiactl … /run/opengl-d
   which doesn't cancel it: watch says that a run for older inputs is going on. If the graph
   wants another R at the end, `xin run` says that the job still waits.
 
+**`xin job impure [<job|glob>…]` says what they would do,** so that a person or a script can decide
+what to name. It runs nothing and builds nothing; without arguments it lists all of the graph's.
+- **For each:** its state (waiting, pinned, running), where the program declares it (the project's file, or
+  the library's), its script, `resources`, `host_env` (names, and which are set here), `network` and `info`;
+  each `host_paths` pattern and each of `devices` as declared, and what it comes to on this host, or
+  that nothing matches; when it last ran, where and for how long. A line per job, everything
+  with `-v`.
+- **`--json`** gives the same as JSON (`Value::pretty`, D-40), for a policy of one's own: "only `/dev/nvidia*`
+  and no network", say. xin has no policy language: the script picks the ids and passes them to `--run`.
+- **A decision holds for what was inspected.** The program may change between looking and running, and R
+  doesn't cover the holes (they are unhashed). So each job has a **grant**, the hash of its recipe as the
+  graph has it (inputs by name: known before they are built, and the same when only data changes) and of its
+  declared holes. `--run <job>@<grant>` runs it only if that is still its grant; else it waits, and
+  xin says that it changed since. A plain id or glob takes the job as it is.
+- What a pattern comes to isn't in the grant: it differs between hosts, and is printed at each run.
+
 **Not named, and without a pin, it waits** (a new state): `waiting   gpu/hits  ih_…   impure: xin run
 gpu/hits`. What needs it is skipped because of it, the rest goes on. It holds no CPUs, memory or
 task, and `xin watch` counts it as settled. The status line and the summary count it apart from failures.
@@ -5688,8 +5704,8 @@ task, and `xin watch` counts it as settled. The status line and the summary coun
 
   The lowest nonzero one that applies wins: a failure hides that something waits.
 - **Order of work:** (0) try the holes on a real GPU: `tools/gpu_holes.fish`, not done yet; (1) the node
-  kind, `waiting`, exit code 3, waking `xin watch`, `xin lock adopt`; (2) `--run` and `xin run`, with
-  `host_paths`, `host_env`, `network`, `info`; (3) `devices`; (4) `--prepare`; (5) `cuda` in xinkit.
+  kind, `waiting`, exit code 3, waking `xin watch`, `xin lock adopt`; (2) `--run`, `xin run` and `xin
+  job impure`, with `host_paths`, `host_env`, `network`, `info`; (3) `devices`; (4) `--prepare`; (5) `cuda` in xinkit.
 - **Known limit:** the host's driver may need a newer glibc than the job's tools bring (an old nixpkgs
   pin). No sandbox setting helps; a newer pin does.
 - **Rejected:** a netbuild that always fails, plus `adopt` (it works, but says "failed" and claims a
