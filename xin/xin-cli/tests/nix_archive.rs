@@ -575,6 +575,9 @@ fn a_forgotten_copy_comes_back() {
     fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(&file, "BROKEN").unwrap();
     let out = run(false, &verify);
+    // Where it is, to compare it with the original.
+    let at = out.lines().find_map(|l| l.strip_prefix("    the copy: "));
+    assert_eq!(fs::read_to_string(at.expect(&out)).unwrap(), "BROKEN");
     let forget = format!("  xin store forget {below}\n  xin store nix archive\n");
     assert!(out.contains(&forget) && !out.contains("--realise"), "{out}");
     let forget = ["store", "forget", below.as_str()];

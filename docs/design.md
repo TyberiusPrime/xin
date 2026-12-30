@@ -5693,6 +5693,9 @@ copies whatever is missing already, so all it took was a way to drop a copy by t
 - `verify` ends with the commands to run. For a path Nix doesn't have any more it says to try getting
   it first: `forget` can't know whether `archive` will find another, and part of a damaged source
   tree is better than none.
+- `verify` prints where a damaged copy is, for `diff -r` with the original. It doesn't name the
+  damaged file itself: Nix has one hash for the whole path. Our manifest has the tree, which would tell
+  even without an original; not used for that so far.
 - **An import record outlives its copy**, and builds must cope. Before, a node whose copy was gone kept
   its `copied` record and couldn't be used, even with the path in `/nix/store`. Now resolving it roots
   it again, and a job's whole runtime closure is looked at before it starts (`ensure_available`): what

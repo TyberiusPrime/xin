@@ -195,6 +195,16 @@ The new copy comes from this machine's `/nix/store`, or Nix downloads or builds 
 longer has the path, `verify` says so: then see first that Nix can still get it, since the damaged
 copy may be the only one left.
 
+To see which file of it is damaged, compare the copy with the original, if Nix still has it.
+`verify` prints where the copy is:
+
+```console
+$ diff -r --no-dereference /nix/store/…-source /home/me/project/.xin/store/o/3f/3f09…
+```
+
+If `diff` finds nothing, a file has lost or gained its executable bit: the hash covers it, and `diff`
+doesn't look at it.
+
 To check that the archive is also *enough* to build the tools again:
 
 ```console

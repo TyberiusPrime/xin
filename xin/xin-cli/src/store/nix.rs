@@ -334,6 +334,12 @@ fn verify(
                     _ => {}
                 }
                 println!("  {q}: {}", indented(&f.to_string()));
+                // To compare with the original: which file is it (D-196)?
+                if damaged.contains(q) {
+                    let copy = store.nix_mount_source(q).pass()?;
+                    let copy = std::path::absolute(copy).pass()?;
+                    println!("    the copy: {}", copy.display());
+                }
             }
         }
     }
