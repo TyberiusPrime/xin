@@ -119,6 +119,8 @@ impl Arg {
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
     #[error(transparent)]
+    Nix(#[from] Passed<crate::NixError>),
+    #[error(transparent)]
     Store(#[from] Passed<StoreError>),
     #[error(transparent)]
     Cgroup(#[from] Passed<CgroupError>),
@@ -812,6 +814,7 @@ pub(crate) fn prepare(
         nix_roots.extend(store.nix_refs(oh).pass()?);
     }
     let nix_closure = store.nix_closure(nix_roots).pass()?;
+    crate::nix::ensure_available(store, &nix_closure).pass()?;
     let scratch = dir_stage(store)?;
     let etc = dir_stage(store)?;
     for (name, content) in bwrap::etc_files() {

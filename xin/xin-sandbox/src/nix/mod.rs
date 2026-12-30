@@ -22,8 +22,8 @@ use fs_err as fs;
 use serde::{Deserialize, Serialize};
 
 use xin_store::{
-    ImportMode, LockError, LockFile, NixPath, Oh, Pass, Passed, Report, Store, StoreError, Value,
-    from_value, to_value,
+    LockError, LockFile, NixPath, Oh, Pass, Passed, Report, Store, StoreError, Value, from_value,
+    to_value,
 };
 
 use crate::exec::PLATFORM;
@@ -71,6 +71,11 @@ pub enum NixError {
         path: NixPath,
         drvs: Vec<NixPath>,
     },
+    #[error(
+        "{0} is neither in this store nor in Nix's; \
+         `xin store nix archive` has Nix get it again, and copies it"
+    )]
+    Gone(NixPath),
     #[error("input {name}: {why}")]
     Input { name: String, why: String },
     #[error("unexpected output from `{cmd}`: {why}")]
@@ -656,7 +661,8 @@ fn present(store: &Store, p: &NixPath) -> bool {
 
 /// Import Nix paths and their closures into `store` as `rooted` (D-14): one import
 /// record per path, one indirect Nix GC root per requested path (Nix keeps the rest
-/// of each closure alive). Paths already copied (D-106) are left as they are.
+/// of each closure alive). Paths already copied (D-106) are left as they are, unless their
+/// copy is gone (`xin store forget`, D-196): then they are rooted again.
 pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
     let paths: Vec<NixPath> = paths
         .iter()
@@ -676,10 +682,11 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
         }
     }
     // A path's closure never changes: once imported, it and its closure have their records
-    // (import records are never collected), and Nix needn't be asked again.
+    // (import records are never collected), and Nix needn't be asked again. But a record may
+    // name a copy that is gone.
     let mut new = Vec::new();
     for p in paths {
-        if store.nix_import(p).pass()?.is_none() {
+        if !store.nix_available(p) {
             new.push(p);
         }
     }
@@ -692,15 +699,28 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
     let infos = run::path_info(&mut cmd)?;
     for rec in infos {
         // An existing copied import stays copied.
-        if store
-            .nix_import(&rec.path)
-            .pass()?
-            .is_none_or(|old| old.mode == ImportMode::Rooted)
-        {
+        if store.nix_copy(&rec.path).is_none() {
             store.put_nix_import(&rec).pass()?;
         }
     }
     Ok(())
+}
+
+/// Make all of `closure`, which a job is to use, available: of a path whose copy is gone (D-196),
+/// the host's Nix may have the original.
+pub fn ensure_available<'a>(
+    store: &Store,
+    closure: impl IntoIterator<Item = &'a NixPath>,
+) -> Result<()> {
+    let gone: Vec<NixPath> = closure
+        .into_iter()
+        .filter(|p| !store.nix_available(p))
+        .cloned()
+        .collect();
+    if let Some(p) = gone.iter().find(|p| !p.as_path().exists()) {
+        return Err(Report::new(NixError::Gone(p.clone())));
+    }
+    import_rooted(store, &gone)
 }
 
 /// Where Nix keeps its indirect GC roots: one link per registered root link.

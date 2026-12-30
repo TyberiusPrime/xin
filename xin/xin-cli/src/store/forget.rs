@@ -9,14 +9,25 @@ use std::process::ExitCode;
 
 use fs_err as fs;
 use xin_graph::Node;
-use xin_store::{Ih, Oh, Pass, Snap, Store, Value};
+use xin_store::{Ih, ImportMode, NixPath, Oh, Pass, Snap, Store, Value};
 
 use crate::Res;
 use crate::format::snap8;
 use crate::log::{Target, find};
 use crate::snapshot::{jobs, parse_id};
 
-/// Each of `what`: an export (its jobs), a glob over job ids (`'align/*'`, `qc/**`): build jobs
+/// The object `p` was copied to (D-196).
+fn nix_object(store: &Store, p: &NixPath) -> Res<Oh> {
+    match store.nix_import(p).pass()?.map(|r| r.mode) {
+        Some(ImportMode::Copied(oh)) => Ok(oh),
+        Some(ImportMode::Rooted) => Err(err!(
+            "{p} is only in Nix's store: xin has no copy of it to forget"
+        )),
+        None => Err(err!("{p}: no job of this store uses it")),
+    }
+}
+
+/// Each of `what`: a Nix path (its copy); an export (its jobs), a glob over job ids (`'align/*'`, `qc/**`): build jobs
 /// only, in snapshot `snap` (default: the latest build with a result). Otherwise what `xin job log` takes: a
 /// job id (all its outputs), `job:output`, a path in the result view, a hash prefix.
 pub fn forget(
@@ -51,7 +62,13 @@ pub fn forget(
     // What to forget: object → the job (or name) it is for.
     let mut wanted: BTreeMap<Oh, String> = BTreeMap::new();
     let mut notes: Vec<String> = vec![];
+    let mut nix = false;
     for w in what {
+        if w.starts_with("/nix/store/") {
+            wanted.insert(nix_object(store, &NixPath::new(w).pass()?)?, w.clone());
+            nix = true;
+            continue;
+        }
         let named: Option<Vec<String>> = match &graph {
             Some(g) if g.exports.contains_key(w) => Some(g.exports[w].keys().cloned().collect()),
             Some(g) if xin_graph::glob::is_glob(w) => {
@@ -83,9 +100,8 @@ pub fn forget(
                 },
                 Target::Hosts(_) => return Err(err!("{w} is a fork host: it has no outputs")),
                 Target::Nix { path, .. } => {
-                    return Err(err!(
-                        "{w} is a nix node: its output {path} is in Nix's store, not xin's"
-                    ));
+                    wanted.insert(nix_object(store, &NixPath::new(&path).pass()?)?, w.clone());
+                    nix = true;
                 }
             }
             continue;
@@ -154,6 +170,9 @@ pub fn forget(
                 )
             );
         }
+    }
+    if nix && !dry_run {
+        println!("(`xin store nix archive` copies Nix paths again)");
     }
     if dry_run && let Some(s) = snap {
         println!(

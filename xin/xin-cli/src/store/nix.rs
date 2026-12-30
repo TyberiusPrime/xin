@@ -1,6 +1,7 @@
 //! `xin store nix archive` (D-106): the `nix` nodes' paths into the store, with what they were
 //! made from; `verify` (D-192): is all of it still there? `restore` (D-194): back into Nix.
 
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -8,7 +9,7 @@ use xin_sandbox::nix::archive as na;
 use xin_sandbox::nix::offline::Offline;
 use xin_sandbox::nix::rebuild::{Rebuilds, Rebuilt, Watch};
 use xin_sandbox::nix::restore::{Hindrance, Options};
-use xin_store::{LockFile, NixFault, Pass, Store};
+use xin_store::{LockFile, NixFault, NixPath, Pass, Store};
 
 use crate::context::{Ctx, LOCK};
 use crate::error::Context;
@@ -294,7 +295,7 @@ fn verify(
         interrupt::install();
     }
     let offline = (eval || rebuild).then(Offline::new).transpose().pass()?;
-    let (mut bad, mut again, mut damaged) = (0, false, false);
+    let (mut bad, mut again, mut damaged) = (0, false, BTreeSet::new());
     let mut to_build = Vec::new();
     for n in nodes {
         let found = na::verify(&store, n, &mut checked, offline.as_ref());
@@ -322,7 +323,9 @@ fn verify(
             println!("FAULTY  {}: {}", label(n), v.path);
             for (q, f) in &v.faults {
                 match f {
-                    NixFault::Damaged { .. } | NixFault::Unreadable(_) => damaged = true,
+                    NixFault::Damaged { .. } | NixFault::Unreadable(_) => {
+                        damaged.insert(q.clone());
+                    }
                     NixFault::NotArchived
                     | NixFault::NotImported
                     | NixFault::Rooted
@@ -345,14 +348,33 @@ fn verify(
     if again {
         eprintln!("xin: `xin store nix archive` copies what is missing");
     }
-    if damaged {
-        eprintln!("xin: a damaged copy is not replaced by archiving again");
+    if !damaged.is_empty() {
+        eprint!("{}", how_to_replace(&damaged));
     }
     Ok(if bad == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// What to do about damaged copies (D-196).
+fn how_to_replace(damaged: &BTreeSet<NixPath>) -> String {
+    let words = |ps: &mut dyn Iterator<Item = &NixPath>| {
+        ps.map(NixPath::as_str).collect::<Vec<_>>().join(" ")
+    };
+    let mut out = format!(
+        "xin: to replace the damaged copies:\n  xin store forget {}\n  xin store nix archive\n",
+        words(&mut damaged.iter())
+    );
+    let gone = words(&mut damaged.iter().filter(|p| !p.as_path().exists()));
+    if !gone.is_empty() {
+        out.push_str(&format!(
+            "But Nix doesn't have these any more, and must download or build them again. If it can't, \
+             the damaged copy is all there is, so try first:\n  nix-store --realise {gone}\n"
+        ));
+    }
+    out
 }
 
 fn fine(n: &na::Pinned, v: &na::Verified) -> String {

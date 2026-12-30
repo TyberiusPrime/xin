@@ -183,6 +183,18 @@ $ xin store nix verify tools/base  # only the pins these jobs use
 This reads every copy and compares it with the hash Nix recorded, without Nix or the network.
 `xin store nix archive` copies again what is missing.
 
+A damaged copy is named by its Nix path. To replace it, forget it and archive again, as the message
+says:
+
+```console
+$ xin store forget /nix/store/…-hello-2.12.3.tar.gz
+$ xin store nix archive
+```
+
+The new copy comes from this machine's `/nix/store`, or Nix downloads or builds it again. If Nix no
+longer has the path, `verify` says so: then see first that Nix can still get it, since the damaged
+copy may be the only one left.
+
 To check that the archive is also *enough* to build the tools again:
 
 ```console

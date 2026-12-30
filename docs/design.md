@@ -5602,7 +5602,7 @@ questions, each dearer than the one before:
 - **`archive` makes an incomplete archive anew.** Import and archive records outlive the objects a GC
   collects, so a pin whose tool had been dead for a while counted as archived with nothing there. It
   is archived only if every copy is here.
-- **Not yet:** replacing a damaged copy. The object is committed, so archiving again leaves it.
+- Replacing a damaged copy: D-196.
 
 **D-193. `xin store nix verify --eval`: a tool evaluates from its archive alone** (level 2 of D-192;
 implemented: `xin-sandbox/src/nix/offline.rs`, `verify_eval` in `archive.rs`; the tests
@@ -5684,3 +5684,17 @@ implemented: `xin-sandbox/src/nix/rebuild.rs`; the tests `verify_rebuild_builds_
 - **Tried on nixpkgs:** `minimal-bootstrap.tinycc-mes.compiler`, a C compiler from 6 downloads and
   a few hundred bytes of machine code: 163 builds, 10 minutes, identical. Not tried: a tool that needs
   the whole stdenv (`hello`: 442 builds, gcc among them).
+
+**D-196. A damaged copy of a Nix path is replaced by `xin store forget` and `xin store nix archive`**
+(refines D-92, D-106, D-192; the test `a_forgotten_copy_comes_back`). No `repair` command: archiving
+copies whatever is missing already, so all it took was a way to drop a copy by the name `verify` gives.
+- `forget` takes a path in `/nix/store` (the copy of just that path) and a nix node's job id (the
+  copy of its output). A path that is only rooted is an error: there is nothing of ours to remove.
+- `verify` ends with the commands to run. For a path Nix doesn't have any more it says to try getting
+  it first: `forget` can't know whether `archive` will find another, and part of a damaged source
+  tree is better than none.
+- **An import record outlives its copy**, and builds must cope. Before, a node whose copy was gone kept
+  its `copied` record and couldn't be used, even with the path in `/nix/store`. Now resolving it roots
+  it again, and a job's whole runtime closure is looked at before it starts (`ensure_available`): what
+  has no copy is rooted if the host has it, or else the error names the path and `archive`. Not on every
+  resolve: that would read the records of each tool's closure in each build, also if nothing runs.

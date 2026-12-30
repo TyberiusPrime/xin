@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 
 use common::{project, text, xin};
 use fs_err as fs;
-use xin_sandbox::nix::{ExprInput, ExprSpec, NixSpec, resolve, resolve_expr};
+use xin_sandbox::nix::{ExprInput, ExprSpec, NixSpec, ensure_available, resolve, resolve_expr};
 use xin_store::{ImportMode, LockFile, NixPath, Store, Value};
 
 /// A tool built from a download (a fixed-output derivation, which the tool doesn't
@@ -117,6 +117,14 @@ fn archive_copies_what_a_nix_node_was_made_from() {
         "{out}"
     );
     assert!(out.contains("  copied ") && !out.contains(", 0 B"), "{out}");
+
+    // By its job, too (D-196).
+    let o = xin(dir, &["store", "forget", "-n", "tool"]);
+    assert!(
+        o.status.success() && text(&o).contains("would go tool"),
+        "{}",
+        text(&o)
+    );
 
     let store = Store::open(&dir.join(".xin/store"), None).unwrap();
     let rec = store
@@ -518,6 +526,104 @@ fn verify_rebuild_builds_from_the_archive() {
     assert!(!child.wait().unwrap().success());
     assert!(rest.iter().any(|l| l.contains("interrupted")), "{rest:?}");
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "left behind");
+}
+
+/// D-196: a damaged copy is replaced as `verify` says, by forgetting it and archiving again; and
+/// what was forgotten is used from Nix's store again.
+#[test]
+fn a_forgotten_copy_comes_back() {
+    if nix_tests().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let store = Store::init(&dir.join(".xin/store"), Default::default()).unwrap();
+    fs::write(dir.join("xin.json"), r#"{"xin": 1, "nodes": {}}"#).unwrap();
+    let mut lock = LockFile::load(&dir.join("xin.lock")).unwrap();
+    // Both are named by what is in them, so only this test's: they are deleted below.
+    let text_ = format!(
+        r#"_: builtins.toFile "top" "${{builtins.toFile "below" "{}"}}""#,
+        dir.display()
+    );
+    let expr = ExprSpec {
+        expr: text_,
+        inputs: BTreeMap::new(),
+    };
+    let top = resolve_expr(&store, &mut lock, &expr, Some("top")).unwrap();
+    let top = top.paths[0].clone();
+    lock.save().unwrap();
+    let below = store.nix_import(&top).unwrap().unwrap().refs[0].clone();
+    let closure = store.nix_closure([top.clone()]).unwrap();
+    assert_eq!(closure, [below.clone(), top.clone()].into());
+    let run = |ok: bool, args: &[&str]| {
+        let o = xin(dir, args);
+        assert_eq!(o.status.success(), ok, "{args:?}: {}", common::text(&o));
+        common::text(&o)
+    };
+    let archive = ["store", "nix", "archive"];
+    let verify = ["store", "nix", "verify"];
+
+    let out = run(false, &["store", "forget", top.as_str()]);
+    assert!(out.contains("only in Nix's store"), "{out}");
+    let unknown = "/nix/store/00000000000000000000000000000000-x";
+    let out = run(false, &["store", "forget", unknown]);
+    assert!(out.contains("no job of this store uses it"), "{out}");
+    run(true, &archive);
+
+    let copy = |p: &NixPath| store.nix_copy(p);
+    let file = store.object_path(&copy(&below).unwrap());
+    fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&file, "BROKEN").unwrap();
+    let out = run(false, &verify);
+    let forget = format!("  xin store forget {below}\n  xin store nix archive\n");
+    assert!(out.contains(&forget) && !out.contains("--realise"), "{out}");
+    let forget = ["store", "forget", below.as_str()];
+    let out = run(true, &[&forget[..], &["-n"]].concat());
+    assert!(out.contains("would go") && copy(&below).is_some(), "{out}");
+    let out = run(true, &forget);
+    assert!(out.contains("copies Nix paths again"), "{out}");
+    run(true, &archive);
+    run(true, &verify);
+
+    // Without archiving again: a job's closure is completed from Nix's store.
+    run(true, &forget);
+    assert!(!store.nix_available(&below) && store.nix_available(&top));
+    ensure_available(&store, &closure).unwrap();
+    assert_eq!(
+        store.nix_import(&below).unwrap().unwrap().mode,
+        ImportMode::Rooted
+    );
+    assert!(store.has_nix_root(&below) && copy(&top).is_some());
+    // And the tool itself, by resolving its node.
+    run(true, &["store", "forget", top.as_str()]);
+    assert!(!store.nix_available(&top));
+    resolve_expr(&store, &mut lock, &expr, Some("top")).unwrap();
+    assert!(store.nix_available(&top) && store.has_nix_root(&top));
+
+    // Nix has collected both.
+    run(true, &archive);
+    fs::remove_file(store.nix_root_link(&below).unwrap()).unwrap();
+    let o = Command::new("nix-store")
+        .args(["--delete", top.as_str(), below.as_str()])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&file, "BROKEN").unwrap();
+    let out = run(false, &verify);
+    assert!(
+        out.contains(&format!("nix-store --realise {below}\n")),
+        "{out}"
+    );
+    run(true, &forget);
+    let e = ensure_available(&store, &closure).unwrap_err().to_string();
+    assert!(
+        e.contains(below.as_str()) && e.contains("`xin store nix archive`"),
+        "{e}"
+    );
+    run(true, &archive);
+    run(true, &verify);
+    ensure_available(&store, &closure).unwrap();
 }
 
 /// A project in `dir` with these archived attributes of the real nixpkgs, and `version`, which is

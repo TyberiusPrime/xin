@@ -1367,8 +1367,9 @@ them too (also of outputs already gone).
 Takes exports (their jobs, not what they need) and globs over job ids as `xin build` does
 (`'align/*'`, `'qc/**'`): build jobs only, from the latest build with a result (or --snap). And what
 `xin job log` takes: a job id (all its outputs), `job:output`, a path in the result view, a hash
-prefix. An object that another object staying in the store refers to is kept (that one would break);
-ones given together go together.
+prefix. And a path in `/nix/store`: the copy `xin store nix archive` made of it, which `archive`
+makes again. An object that another object staying in the store refers to is kept (that one would
+break); ones given together go together.
 
 Usage: xin store forget [OPTIONS] <WHAT>...
 
