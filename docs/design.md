@@ -5613,7 +5613,7 @@ its reads may use it. The program never sees `xin.lock`; a pin reaches it only t
   Else they are evaluated anew from the same graph.
 - After a failed run, any changed pin runs it (D-192).
 
-**D-194. `xin watch --extern <job>`: a tool's own watcher in place of a job, fed by the graph** (proposed;
+**D-194. Externs: in `xin watch`, a tool's own watcher in place of a job, fed by the graph** (proposed;
 builds on D-53, D-192). `typst watch` recompiles in milliseconds, because it keeps its state between
 compiles. A job can't: it starts from nothing, and what a process kept from earlier versions must not
 get into a claim (D-20). Yet its figures come from the graph, so it can't just run beside xin either.
@@ -5623,7 +5623,8 @@ get into a claim (D-20). Yet its figures come from the graph, so it can't just r
 - **Declared with the job:** `sh.build("paper", script=t"typst compile …", watch=t"typst watch …")`,
   `meta.watch` in the graph: unhashed (D-44), a script run by the job's shell with its environment,
   base and variables. It may name only inputs the job has: another would have to go into the recipe.
-  Build nodes only. `--extern` of a job without `watch` is an error; it may be given several times.
+  Build nodes only. Declaring it starts nothing: `xin build`, and `xin watch` until `e`, build the
+  job as any other.
 
 *Inputs*
 - **A mirror with stable paths.** An object's path holds its hash, so a changed input has another. An
@@ -5656,11 +5657,21 @@ get into a claim (D-20). Yet its figures come from the graph, so it can't just r
 - **Its outputs** are in `.xin/watch/<job, / as ->/<output>/`, printed as a link (D-81), the same
   path for as long as xin runs, also across restarts of the extern, so that a viewer can stay open.
 - **Its terminal is xin's:** stdin is empty; its lines are shown as `paper │ …`, without control
-  sequences. The status line says `extern: paper`.
-- **The key `e` ends it** (SIGTERM; its cgroup killed after 2 s), and the job is built from the
-  sources as they are. `e` again starts it again. If it ends by itself, whatever its exit code, that
-  counts as `e`: its last lines are shown, and the build says what is wrong. `q` (D-169) ends it, builds
-  the job and exits. Ctrl-C ends it without the build, and says that the job wasn't built.
+  sequences. The status line says `extern: paper`, or `extern: 2 jobs`.
+- **The key `e` starts and ends externs,** as often as wanted, without leaving `xin watch`. Those to
+  choose from are the current version's jobs with a `watch`:
+  - none: it says so, and how to declare one;
+  - one: `e` starts it, or ends it if it runs;
+  - several: a numbered list, those that run marked; the next key (`1` to `9`, then `a` to `z`)
+    starts or ends that one, `Esc` or any other does nothing. Several may run at once.
+- **Starting** cancels the job if it is being built just then; from there on it is held.
+- **Ending** (SIGTERM; the cgroup is killed after 2 s) builds the job from the sources as they are, and
+  what waited for it. From there on it is a job as any other, built for every change, until `e` again.
+- If an extern ends by itself, whatever its exit code, that counts as ending it: its last lines are
+  shown, and the build says what is wrong.
+- **A new version without the job, or its `watch`,** ends the extern, and says so.
+- **`q`** (D-169) ends all of them, builds their jobs and exits. **Ctrl-C** stops xin as ever: the
+  externs end, and it names the jobs that weren't built.
 - **Resources:** a cgroup of its own, with the job's memory limit counted against the budget (D-46),
   but no CPUs: it mostly waits. No timeout.
 
@@ -5668,8 +5679,11 @@ get into a claim (D-20). Yet its figures come from the graph, so it can't just r
 - Claiming the watcher's output: it depends on what the process saw before.
 - Binding the project's directory itself: single files break when an editor saves by renaming.
 - A command of its own (`xin job watch`): the inputs only change while `xin watch` evaluates.
+- An option (`xin watch --extern paper`): a second way to say what `e` says, needed only to spare the
+  one build of the job before the key is pressed. Without a terminal there are no externs.
+- Updating `results/` without the held job: it would hold results that don't belong together.
 
 *Open*
-- Watchers that serve a page (Vite, Quarto) need a port, and the sandbox has no network.
-- Whether `results/` should rather be updated without the held job than stay partial.
+- Watchers that serve a page (Vite, Quarto) need a port, and the sandbox has no network. Not in the
+  first version: it is for tools that write files, as Typst its PDF.
 - Whether tools other than Typst notice in-place writes, and cope with reading half a file.
