@@ -241,6 +241,7 @@ declaration, with its own record schema, identity rule and execution path:
 | `nix` | Nix's | a flake (+ attr or expr), or an expr over store objects (D-84) | the resulting store path(s) | Nix evaluates and builds; xin pins (D-23) and imports (D-14, D-35) |
 | `netbuild` | yes | store objects | its output's OH (D-83) | user code in the sandbox, with network |
 | `literal` | n/a | text in the graph | its OH | nothing runs: the files are written and committed (D-85) |
+| `external` (proposed) | the host's | store objects | its output's OH (D-192) | the user, on the host, outside the sandbox: never `xin build` |
 
 - Pinned and unpinned are two *states* of one `fetch` declaration. The lock file moves a fetch
   from one state to the other. Downstream jobs never notice, because they key on the OH.
@@ -5587,3 +5588,86 @@ got no answer until another client disconnected: `xin`, 60 s later, took the ser
 - **The copy is the published crate plus the fix,** each its own commit, and goes when a release has
   the fix. It is no workspace member, so nothing lints, formats or mutates it; the test is ours, in
   `xin-remote`.
+
+**D-192. `external`: a job the user runs outside the sandbox; no GPUs in build jobs** (proposed;
+refines D-2, D-30, D-31, D-83, D-108, D-159). Build jobs see no GPU: the sandbox has bwrap's minimal
+`/dev` and no driver. It stays so:
+- **Results vary.** Many GPU reductions add floats in the order threads arrive, and kernels are chosen
+  by GPU model. A result that differs blocks what needs it (D-22), and nothing can be declared
+  nondeterministic (D-93).
+- **The driver is ambient** (against D-16): CUDA's user-space library must match the host's kernel
+  module, and it contains a compiler.
+- **Allocation:** devices would need a queue of their own (the head of the queue isn't overtaken,
+  D-46) and a machine-wide lock (admission is per process); a cgroup can't limit NVIDIA's memory.
+- A tool that finds no GPU often falls back to the CPU without failing: the user docs should say so.
+
+What a build job can't do (a GPU, a cluster, a licensed host, an instrument) is an **`external`**
+node: the escape hatch, visible as such. xin guarantees which inputs a result was filed under, not
+that it can be made again.
+- **Declared like a netbuild:** `sh.external(id, script=…, inputs, path, env, salt)`, one output,
+  `out`. Unhashed, in `meta`: `host_env`, names of variables passed from the caller's environment;
+  `info`, a command whose output goes into the execution record. No `resources` (nothing enforces
+  them), no `ephemeral` (it can't be made again on demand), and no placement at first (as D-159).
+- **Identity: a netbuild's scheme** (D-83), with `kind: external`. R, the hash of the recipe with its
+  resolved inputs, is the lock key; the pin is `{oh}`; the IH is the hash of the expected output.
+  Changed inputs are another R without a pin, so an old result can't be used for them; undoing the
+  change finds the old pin.
+- **A result belongs to an R, never to a job id.** Under `xin watch` the graph changes while a run of
+  hours goes on. A run fixes its R when it starts and pins under it, whatever the graph says by then.
+
+**`xin build` and `xin watch` never start one.**
+- Without a pin, its state is **waiting** (new): `waiting   gpu/hits  ih_…   not run by xin: xin run
+  gpu/hits`. What needs it is skipped because of it, the rest goes on. It holds no CPUs, memory or
+  task, and `xin watch` counts it as settled. The status line and the summary count it apart from failures.
+- With a pin, it is looked up like a netbuild (stores, remotes). Pinned, but its bytes are nowhere: it
+  waits, and says that the pinned result is gone.
+- A read of one that waits (D-67) fails like the read of a failed job; the pin runs the program again.
+- **A first pin wakes `xin watch`.** New lock keys are ignored now (`lock_changes`, D-108), so that
+  xin's own pins don't wake it. A new key that is the R of a waiting external, or of a netbuild that
+  failed without a pin (the same gap for `xin lock adopt`), counts as a change. xin never pins
+  those itself.
+- `xin watch` doesn't cancel an `xin run`: it says that a run for older inputs is going on.
+
+**`xin run <job|glob>…`** builds what the jobs need, as `xin build` would, then runs those that wait,
+one after the other.
+- **On the host, outside the sandbox:** the only place xin runs a job's script so, and only by this
+  command. `build` and `netbuild` keep D-31. xin says it before each run.
+- **The work directory has the sandbox's layout,** `o/<sh>/<hex>` for the inputs and `o/_out/out` as the
+  cwd, so relative input paths (§5.2) are the same. The script runs with the base's shell. The output
+  is scanned for the work directory's path, as a build's for its root.
+- **The environment** is the job's: its `PATH`, its variables, and the `host_env` ones that are set.
+  Nothing else is inherited, or a run would depend on whose shell it was. The job's author names the
+  variables (often a library: xinkit knows CUDA's, xin knows no vendor), the caller sets them:
+  `CUDA_VISIBLE_DEVICES=1 xin run gpu/hits`. Their values are recorded, so they are not for secrets.
+  `info` runs with the caller's `PATH` (`nvidia-smi` is the driver's); if it fails, that is a warning.
+- **Afterwards** the output is taken as `xin lock adopt` takes one, but under the run's own R. The
+  record says `kind: external`, the host, the `host_env` values and `info`'s output. If the graph
+  wants another R by now, xin says that the job still waits.
+- One run per R at a time in a store: a second is refused.
+- **Again:** `--again` runs a pinned one. The same bytes: recorded. Others: reported, exit code 1, the
+  object is kept and the pin stays; `--take oh_…` pins it. It's no conflict (the IH is the
+  output's) and blocks nothing, so this is weaker than D-4, on purpose.
+- **Elsewhere:** `xin run <job> --prepare <dir>` writes the work directory with copies of the inputs,
+  `run.sh` and R, and lists the Nix paths needed there. After it ran, `xin lock adopt <job> <dir>`
+  reads R from it. `adopt` of a plain directory works as for netbuilds (D-159).
+
+**Elsewhere in xin:**
+- **`xin check`** never runs one. It lists them as `unverified`, which doesn't change its exit code.
+- **GC has no rule for them.** A result no snapshot reaches goes, also one for inputs the user has moved
+  on from, as with adopted data. Rejected: rooting what `xin.lock` pins; `gc` only runs when asked.
+- **Exit codes,** in a table in the user docs (only the dry run's are documented now):
+
+| Code | `xin build` | `xin build -n` | `xin check` | `xin run` |
+|---|---|---|---|---|
+| 0 | all built | nothing to do | all reproduced | ran and pinned |
+| 1 | something failed or is blocked, or an error | something would fail or is blocked, or an error | something differs or failed, or an error | the script failed, the result isn't the pin, or an error |
+| 2 | bad command line (clap's) | something would be done, or bad command line | bad command line | bad command line |
+| 3 | only waiting for externals | only waiting for externals | – | – |
+| 130 | interrupted, or stopped with `x` | – | interrupted, or stopped with `x` | interrupted |
+
+  The lowest nonzero one that applies wins: a failure hides that something waits.
+- **Order of work:** (1) the node kind, `waiting`, exit code 3, waking `xin watch`, and `xin lock adopt` for
+  externals; (2) `xin run`; (3) `--prepare`; (4) a `cuda` helper in xinkit.
+- **Rejected:** a netbuild that always fails, plus `adopt` (it works, but says "failed" and claims a
+  network it doesn't use); ingesting results made by hand (each project would have to write its own
+  check that they fit the inputs).
