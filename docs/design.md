@@ -5612,3 +5612,64 @@ its reads may use it. The program never sees `xin.lock`; a pin reaches it only t
   share) are filtered as changed sources are: if what the program read needs one of them, it runs.
   Else they are evaluated anew from the same graph.
 - After a failed run, any changed pin runs it (D-192).
+
+**D-194. `xin watch --extern <job>`: a tool's own watcher in place of a job, fed by the graph** (proposed;
+builds on D-53, D-192). `typst watch` recompiles in milliseconds, because it keeps its state between
+compiles. A job can't: it starts from nothing, and what a process kept from earlier versions must not
+get into a claim (D-20). Yet its figures come from the graph, so it can't just run beside xin either.
+- **An extern is no job.** It consumes the graph, as the result view does (D-60), and claims nothing:
+  no output of it enters the store, no execution record, no IH. So its inputs may change while it runs.
+  The job itself is built as ever once the extern ends; only that is a result.
+- **Declared with the job:** `sh.build("paper", script=t"typst compile …", watch=t"typst watch …")`,
+  `meta.watch` in the graph: unhashed (D-44), a script run by the job's shell with its environment,
+  base and variables. It may name only inputs the job has: another would have to go into the recipe.
+  Build nodes only. `--extern` of a job without `watch` is an error; it may be given several times.
+
+*Inputs*
+- **A mirror with stable paths.** An object's path holds its hash, so a changed input has another. An
+  extern sees `$in_<name>` as `../../_in/<name>` (lists and labels: `/<index>`, `/<label>`), a
+  directory in the project store's `tmp/`, bound read-only. The job's own paths differ, so a script
+  that writes out an input's path instead of using the variable works in neither.
+- **Changed files are written in place** (`write`, then `ftruncate`; no `O_TRUNC` first), only those
+  whose content differs; new ones are created, gone ones removed. Measured with Typst 0.15.1:
+  - a link pointed elsewhere is never noticed (0 of 10): inotify watches what it led to, and that,
+    an object, never changes;
+  - a rename over the file is lost if another came 110 to 250 ms before (0 of 45 seen): it ends the
+    watch on the old inode, and Typst watches the new one only after its compile;
+  - in place: all seen (60 of 60; through a read-only bind in bubblewrap 40 of 40, about 110 ms from
+    the write to the PDF, 100 of them Typst's own wait for quiet).
+
+  The price: a reader may find a file half-written. The last write wakes it again.
+- **The project's files go first.** An input that is an ingested file or directory is copied to the
+  mirror as soon as it has been quiet for 20 ms: before the 200 ms that make a version, before
+  `xinfile.py` and any job. So an edit of the text never waits for the graph.
+- **Built inputs follow as their jobs settle.** If one fails, the mirror keeps the last good one,
+  and xin says so.
+- **Not mirrored:** Nix paths, and objects over 256 MiB: bound as for a job; a change starts the
+  extern again. It also starts again when `watch`, the environment, the base, or the inputs' names or
+  shapes change. It first starts once all inputs are there.
+
+*In `xin watch`*
+- **The job is `held`:** it isn't built, nor is what needs it; the version is done without them. The
+  snapshot's result records them as `held`, and the view stays partial (`results-partial/`). A job
+  the graph program reads can't be an extern: the program would wait for it.
+- **Its outputs** are in `.xin/watch/<job, / as ->/<output>/`, printed as a link (D-81), the same
+  path for as long as xin runs, also across restarts of the extern, so that a viewer can stay open.
+- **Its terminal is xin's:** stdin is empty; its lines are shown as `paper │ …`, without control
+  sequences. The status line says `extern: paper`.
+- **The key `e` ends it** (SIGTERM; its cgroup killed after 2 s), and the job is built from the
+  sources as they are. `e` again starts it again. If it ends by itself, whatever its exit code, that
+  counts as `e`: its last lines are shown, and the build says what is wrong. `q` (D-169) ends it, builds
+  the job and exits. Ctrl-C ends it without the build, and says that the job wasn't built.
+- **Resources:** a cgroup of its own, with the job's memory limit counted against the budget (D-46),
+  but no CPUs: it mostly waits. No timeout.
+
+*Rejected*
+- Claiming the watcher's output: it depends on what the process saw before.
+- Binding the project's directory itself: single files break when an editor saves by renaming.
+- A command of its own (`xin job watch`): the inputs only change while `xin watch` evaluates.
+
+*Open*
+- Watchers that serve a page (Vite, Quarto) need a port, and the sandbox has no network.
+- Whether `results/` should rather be updated without the held job than stay partial.
+- Whether tools other than Typst notice in-place writes, and cope with reading half a file.
