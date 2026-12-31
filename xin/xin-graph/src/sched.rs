@@ -1,6 +1,7 @@
 //! Admission of build jobs to the machine (D-46): which CPUs a job gets, and whether its
-//! memory reservation fits. The evaluator asks in priority order and stops at the first
-//! job that doesn't fit, so big jobs are not starved by a stream of small ones.
+//! memory reservation fits. The evaluator asks in priority order. Behind the first job that
+//! doesn't fit, only those start that can't delay it, so big jobs are not starved by a stream
+//! of small ones (D-198).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -124,48 +125,84 @@ impl Admission {
     /// Memory: the reservations of running jobs plus this one must fit the budget, except
     /// when nothing runs (a job bigger than the budget still gets its turn, alone).
     pub fn try_admit(&mut self, req: Cpus, memory: u64) -> Option<(u64, Vec<usize>)> {
-        let all = self.budget.cpus.clone();
-        if self.running.values().any(|g| g.req == Cpus::Exclusive) {
+        let running: Vec<&Grant> = self.running.values().collect();
+        let grant = self.grant(req, memory, &running)?;
+        Some(self.start(grant))
+    }
+
+    /// [`Admission::try_admit`] for a job behind `head`, the first in the queue, which doesn't
+    /// fit now: only if it can't delay the head (see [`Admission::overtaking`]).
+    pub fn try_overtake(
+        &mut self,
+        req: Cpus,
+        memory: u64,
+        head: (Cpus, u64),
+    ) -> Option<(u64, Vec<usize>)> {
+        let grant = self.overtaking(req, memory, head)?;
+        Some(self.start(grant))
+    }
+
+    /// Could any job at all overtake `head` now? If not, there's no need to try each.
+    pub fn may_overtake(&self, head: (Cpus, u64)) -> bool {
+        self.overtaking(Cpus::Count(1), 0, head).is_some()
+    }
+
+    /// What a job overtaking `head` gets, if it fits now and can't delay the head (D-198).
+    /// Some running jobs block the head each by itself: it can't start before all of these
+    /// have ended. The job may start if the head then fits beside it and everything else that
+    /// runs now, so the head starts as soon as it would have without it.
+    fn overtaking(&self, req: Cpus, memory: u64, head: (Cpus, u64)) -> Option<Grant> {
+        let running: Vec<&Grant> = self.running.values().collect();
+        let grant = self.grant(req, memory, &running)?;
+        let mut beside: Vec<&Grant> = running
+            .into_iter()
+            .filter(|g| self.grant(head.0, head.1, &[g]).is_some())
+            .collect();
+        beside.push(&grant);
+        self.grant(head.0, head.1, &beside)?;
+        Some(grant)
+    }
+
+    /// What a job would get if `running` were the jobs that run ([`Admission::try_admit`]).
+    fn grant(&self, req: Cpus, memory: u64, running: &[&Grant]) -> Option<Grant> {
+        let all = &self.budget.cpus;
+        if running.iter().any(|g| g.req == Cpus::Exclusive) {
             return None;
         }
         let reserved: u64 =
-            self.running.values().map(|g| g.memory).sum::<u64>() + self.held.values().sum::<u64>();
-        if !self.running.is_empty() && reserved + memory > self.budget.memory_bytes {
+            running.iter().map(|g| g.memory).sum::<u64>() + self.held.values().sum::<u64>();
+        if !running.is_empty() && reserved + memory > self.budget.memory_bytes {
             return None;
         }
-        let all_running = self.running.values().any(|g| g.req == Cpus::All);
+        let all_running = running.iter().any(|g| g.req == Cpus::All);
         let cpus = match req {
-            Cpus::Exclusive => self.running.is_empty().then(|| all.clone())?,
+            Cpus::Exclusive => running.is_empty().then(|| all.clone())?,
             Cpus::All => {
-                let only_one_single = self.running.len() == 1
-                    && self.running.values().all(|g| g.req == Cpus::Count(1));
-                (self.running.is_empty() || only_one_single).then(|| all.clone())?
+                let only_one_single = running.len() == 1 && running[0].req == Cpus::Count(1);
+                (running.is_empty() || only_one_single).then(|| all.clone())?
             }
             Cpus::Count(n) if all_running => {
                 // Beside an `All` job: one single-CPU job.
-                (n == 1 && self.running.len() == 1).then(|| vec![all[0]])?
+                (n == 1 && running.len() == 1).then(|| vec![all[0]])?
             }
             Cpus::Count(n) => {
-                let used: BTreeSet<usize> = self
-                    .running
-                    .values()
+                let used: BTreeSet<usize> = running
+                    .iter()
                     .flat_map(|g| g.cpus.iter().copied())
                     .collect();
                 let free: Vec<usize> = all.iter().copied().filter(|c| !used.contains(c)).collect();
                 (free.len() >= n).then(|| free[..n].to_vec())?
             }
         };
+        Some(Grant { req, cpus, memory })
+    }
+
+    fn start(&mut self, grant: Grant) -> (u64, Vec<usize>) {
         let token = self.next;
         self.next += 1;
-        self.running.insert(
-            token,
-            Grant {
-                req,
-                cpus: cpus.clone(),
-                memory,
-            },
-        );
-        Some((token, cpus))
+        let cpus = grant.cpus.clone();
+        self.running.insert(token, grant);
+        (token, cpus)
     }
 
     pub fn release(&mut self, token: u64) {
@@ -236,6 +273,70 @@ mod tests {
         a.try_admit(Cpus::Count(1), 1).unwrap();
         a.try_admit(Cpus::Count(1), 1).unwrap();
         assert!(a.try_admit(Cpus::All, 1).is_none());
+    }
+
+    #[test]
+    fn a_single_job_overtakes_when_the_head_waits_for_a_big_one() {
+        for big in [Cpus::All, Cpus::Count(3)] {
+            let mut a = adm(4, 100);
+            let head = (big, 10);
+            let (running, _) = a.try_admit(big, 10).unwrap();
+            assert!(a.try_admit(head.0, head.1).is_none());
+            assert!(a.may_overtake(head));
+            assert!(a.try_overtake(Cpus::Count(2), 1, head).is_none(), "{big:?}");
+            a.try_overtake(Cpus::Count(1), 1, head).unwrap();
+            assert!(
+                !a.may_overtake(head),
+                "{big:?}: one is all there is room for"
+            );
+            a.release(running);
+            assert!(
+                a.try_admit(head.0, head.1).is_some(),
+                "{big:?}: not delayed"
+            );
+        }
+    }
+
+    /// Small jobs that end one by one make room for the head: nothing may take it.
+    #[test]
+    fn nothing_overtakes_a_head_that_waits_for_small_jobs() {
+        let mut a = adm(4, 100);
+        let head = (Cpus::Count(3), 1);
+        let (one, _) = a.try_admit(Cpus::Count(1), 1).unwrap();
+        a.try_admit(Cpus::Count(1), 1).unwrap();
+        assert!(!a.may_overtake(head));
+        assert!(a.try_overtake(Cpus::Count(1), 1, head).is_none());
+        a.release(one);
+        assert!(a.try_admit(head.0, head.1).is_some());
+        // Beside the job that blocks the head runs one that doesn't: it counts, too.
+        let mut a = adm(4, 100);
+        a.try_admit(Cpus::Count(2), 1).unwrap();
+        a.try_admit(Cpus::Count(1), 1).unwrap();
+        assert!(!a.may_overtake(head));
+    }
+
+    #[test]
+    fn nothing_overtakes_an_exclusive_head() {
+        let mut a = adm(4, 100);
+        a.try_admit(Cpus::Count(3), 1).unwrap();
+        assert!(!a.may_overtake((Cpus::Exclusive, 1)));
+    }
+
+    #[test]
+    fn overtaking_leaves_the_head_its_memory() {
+        let mut a = adm(4, 100);
+        a.try_admit(Cpus::Count(1), 60).unwrap();
+        let head = (Cpus::Count(1), 70);
+        assert!(a.try_overtake(Cpus::Count(1), 31, head).is_none());
+        let h = a.hold();
+        a.set_held(h, 10);
+        assert!(a.try_overtake(Cpus::Count(1), 21, head).is_none());
+        assert!(a.try_overtake(Cpus::Count(1), 20, head).is_some());
+        // One that reserves everything (an OOM retry, D-51) is not overtaken.
+        assert!(
+            a.try_overtake(Cpus::Count(1), 1, (Cpus::Count(1), 100))
+                .is_none()
+        );
     }
 
     #[test]

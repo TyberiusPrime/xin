@@ -108,6 +108,47 @@ fn the_result_does_not_depend_on_the_order_of_events() {
     }
 }
 
+/// D-198: while a job on every CPU runs and another is next, a single-CPU job behind them runs
+/// beside the first. Nothing overtakes an exclusive one.
+#[test]
+fn a_small_job_overtakes_only_where_it_delays_nothing() {
+    let first = |head: &str| -> Vec<String> {
+        let job = |id: &str, input: &str, cpus: &str| {
+            format!(
+                r#", "{id}": {{"kind": "build", "drv": {{"base": "base", "inputs": {{{input}}}, "script": "{id}"}}, "meta": {{"resources": {{"cpus": {cpus}}}}}}}"#
+            )
+        };
+        // What depends on them puts `x1` first and `x2` second.
+        let text = [
+            r#"{"xin": 1, "nodes": {"base": {"kind": "literal", "drv": {"files": {"f": "base"}}}"#,
+            &job("x1", "", "\"all\""),
+            &job("y1", r#""i": "x1""#, "1"),
+            &job("z1", r#""i": "y1""#, "1"),
+            &job("x2", "", head),
+            &job("y2", r#""i": "x2""#, "1"),
+            &job("small", "", "1"),
+            "}}",
+        ]
+        .concat();
+        let g = parse(&text).unwrap();
+        (0..20)
+            .map(|seed| {
+                let tmp = tempfile::tempdir().unwrap();
+                let w = World::new(tmp.path()).unwrap();
+                let out = w.run(&g, None, seed).unwrap();
+                assert_holds(&w, &out, 1);
+                w.builder.runs()[0].id.clone()
+            })
+            .collect()
+    };
+    // Which of the running jobs ends first is the seed's choice.
+    let ends = first("\"all\"");
+    assert!(ends.iter().any(|id| id == "small"), "{ends:?}");
+    assert!(ends.iter().all(|id| id != "x2"), "{ends:?}");
+    let ends = first("\"exclusive\"");
+    assert!(ends.iter().all(|id| id == "x1"), "{ends:?}");
+}
+
 /// D-50: a chain of remote hits resolves without bytes; only what the user wants (the end)
 /// is downloaded, with its closure.
 #[test]
