@@ -2324,7 +2324,7 @@ error cases become `xin-cli/tests/programs/`, its examples `examples/05-py-*` to
   searched upwards (for now). A program's graph is written to `<root>/xin.json`, with its
   `sources` (D-66), and only when it changed, so `xin watch` doesn't wake itself.
   `xin watch` re-runs the program when one of the files it was made from, or the source of an
-  ingest or reference node, changed.
+  ingest or reference node, changed (since D-206: a source the program depended on).
 - **`xin eval [-f xinfile.py]`** runs the program and writes `xin.json` without building it
   (what the program reads is still built). For checking a program, and for the tests
   (`xin-cli/tests/program.rs`: every mistake in `tests/programs/` and its message).
@@ -3562,7 +3562,7 @@ nothing, the jobs it was meant for stayed as they were until something else chan
   evaluator's own saves, an IFD round's pins), so xin doesn't wake itself. A new version's
   snapshot records the lock as it found it (`config_before`, D-53). With a graph program, such a
   change runs the program again first (`--- 16:07:04 xin.lock changed for dl: running
-  xinfile.py`): its IFD rounds may use those pins. A `xin.lock` that doesn't load is reported
+  xinfile.py`): its IFD rounds may use those pins (since D-207: only if they do). A `xin.lock` that doesn't load is reported
   once, like a graph file that doesn't parse, and nothing new starts until it does.
 - Not a lock on the lock file (`flock`): the writers are short read-merge-rename steps, and a
   lost race between two of them loses at most a pin made in the same instant, which the next
@@ -3756,8 +3756,8 @@ was the old one's, and the program never ran again for it.
   first seen (D-109). The watcher compares them as it does the program's code: a source that
   changed since is a change, the program runs again, and a run still going is stopped
   (D-110).
-- All the graph's sources, not only those a read needed: a source change runs the program
-  again anyway (D-74), so that costs no extra run.
+- ~~All the graph's sources, not only those a read needed~~: the graph sent with a read is what the
+  jobs read need, and since D-206 no other source runs the program.
 - After a run, a file the run was made from that changed already (in a directory not yet
   watched while it ran) is looked at at once, without waiting for another event.
 
@@ -6127,3 +6127,119 @@ How it is made:
 **Open** (D-201 to D-205):
 - Export names and job ids share a namespace on the command line (`xin build qc`; a job and an export `qc` are
   an error, D-61).
+
+**D-206. `xin watch` runs the program again only for sources it depended on** (refines D-74, D-110,
+D-117; implemented: `Relied` in `xin-py`, `Program::depends_on` in `xin-cli/src/watch.rs`; the tests
+`only_sources_the_program_read_run_it_again`, `what_the_program_relied_on`,
+`only_what_a_nested_program_read_runs_it_again`). Every edit of an ingested
+file ran `xinfile.py`, for the case that it had read the file. A manuscript that only a job uses waited
+for the program and its reads, which may take any time. The program can't open project files (D-75):
+all it learns of them it asks xin for, so xin knows.
+- **What it depended on:** the jobs it read (`xin.read…`, `xin.ls`, `xin.use`) and those of the editors'
+  environments (D-102; built with the program), with all they need in the graph, so also a local flake
+  behind a read; and whether each source declared is a file or a directory (D-181), or there at all
+  (D-137).
+- **Another source** makes a new version from the same graph, as with a graph file: `--- 16:07:04 the
+  sources of paper.typ changed: new version, snapshot <snap>`. Nor does it stop a run of the program
+  (D-110): the version after the run has it.
+- **While the program runs,** what the previous run depended on stands for what this one will. A
+  source it reads for the first time is compared once it is done (D-117).
+- **A nested project's program** (D-205) counts as part of ours: the jobs it read are in our graph
+  below its name, and its sources' kinds are compared too.
+- **When in doubt, it runs:** after a failed run, or when a job it read isn't in the graph, any source
+  counts, as before.
+- **Not yet:** a job it read that comes out the same after the change still runs the program.
+
+**D-207. A changed pin runs the program only if it read through it** (refines D-108, D-206;
+implemented: `FileWatch::rerun` in `xin-cli/src/watch.rs`; the test
+`only_pins_the_program_read_through_run_it_again`). Any pin that went or changed ran `xinfile.py`:
+its reads may use it. The program never sees `xin.lock`; a pin reaches it only through a job it reads.
+- **The jobs that use the pin** (`used_by`, which every use adds to, also of a pin that several jobs
+  share) are filtered as changed sources are: if what the program read needs one of them, it runs.
+  Else they are evaluated anew from the same graph.
+- After a failed run, any changed pin runs it (D-206).
+
+**D-208. Externs: in `xin watch`, a tool's own watcher in place of a job, fed by the graph** (implemented:
+`xin-cli/src/externs.rs`, `xin-sandbox/src/externs.rs`; builds on D-53, D-206). `typst watch` recompiles in milliseconds, because it keeps its state between
+compiles. A job can't: it starts from nothing, and what a process kept from earlier versions must not
+get into a claim (D-20). Yet its figures come from the graph, so it can't just run beside xin either.
+- **An extern is no job.** It consumes the graph, as the result view does (D-60), and claims nothing:
+  no output of it enters the store, no execution record, no IH. So its inputs may change while it runs.
+  The job itself is built as ever once the extern ends; only that is a result.
+- **Declared with the job:** `sh.build("paper", script=t"typst compile …", watch=t"typst watch …")`,
+  `meta.watch` in the graph: unhashed (D-44), a script run by the job's shell with its environment,
+  base and variables, but without its `args`. It may name only inputs the job has: another would have to go into the recipe.
+  Build nodes only. Declaring it starts nothing: `xin build`, and `xin watch` until `e`, build the
+  job as any other.
+
+*Inputs*
+- **A mirror with stable paths.** An object's path holds its hash, so a changed input has another. An
+  extern sees `$in_<name>` as `../../_in/<name>` (lists and labels: `<name>.<index>`, `<name>.<label>`),
+  a directory in the project store's `tmp/`, bound read-only. Entries are as deep as objects are in
+  `o/`, so that links between objects lead to them. The job's own paths differ, so a script
+  that writes out an input's path instead of using the variable works in neither.
+- **Changed files are written in place** (`write`, then `ftruncate`; no `O_TRUNC` first), only those
+  whose content differs; new ones are created, gone ones removed. Measured with Typst 0.15.1:
+  - a link pointed elsewhere is never noticed (0 of 10): inotify watches what it led to, and that,
+    an object, never changes;
+  - a rename over the file is lost if another came 110 to 250 ms before (0 of 45 seen): it ends the
+    watch on the old inode, and Typst watches the new one only after its compile;
+  - in place: all seen (60 of 60; through a read-only bind in bubblewrap 40 of 40, about 110 ms from
+    the write to the PDF, 100 of them Typst's own wait for quiet).
+
+  The price: a reader may find a file half-written. The last write wakes it again.
+- **The project's files go first.** An input that is an ingested file or directory is copied to the
+  mirror as soon as it has been quiet for 20 ms: before the 200 ms that make a version, before
+  `xinfile.py` and any job. So an edit of the text never waits for the graph.
+- **Built inputs follow as their jobs settle.** If one fails, the mirror keeps the last good one,
+  and xin says so.
+- **Not mirrored:** Nix paths, references, inputs on `PATH`, and those over 256 MiB (all of an input
+  or none of it): bound as for a job; a change starts the
+  extern again. It also starts again when `watch`, the environment, the base, the inputs' names or
+  shapes, or the objects a mirrored one links to change. It first starts once all inputs are there.
+
+*In `xin watch`*
+- **The job is `held`:** it isn't built, nor is what needs it; the version is done without them. The
+  snapshot's result records them as `held`, and the view stays partial (`results-partial/`). A job
+  the graph program reads can't be an extern: the program would wait for it.
+- **Its outputs** are in `.xin/watch/<job, / as ->/<output>/`, printed as a link (D-81), the same
+  path for as long as xin runs, also across restarts of the extern, so that a viewer can stay open.
+  Its first start in a run of `xin watch` empties them.
+- **Its terminal is xin's:** stdin is empty; its lines are shown as `paper │ …`, without control
+  sequences. The status line says `extern: paper`, or `extern: 2 jobs`.
+- **The key `e` starts and ends externs,** as often as wanted, without leaving `xin watch`. Those to
+  choose from are the current version's jobs with a `watch`:
+  - none: it says so, and how to declare one;
+  - one: `e` starts it, or ends it if it runs;
+  - several: a numbered list, those that run marked; the next key (`1` to `9`, then `a` to `z`)
+    starts or ends that one, `Esc` or any other does nothing. Several may run at once.
+- **Starting** cancels the job if it is being built just then; from there on it is held.
+- **Ending** (SIGTERM; the cgroup is killed after 2 s) builds the job from the sources as they are, and
+  what waited for it. From there on it is a job as any other, built for every change, until `e` again.
+- If an extern ends by itself, whatever its exit code, that counts as ending it: its last lines are
+  shown, and the build says what is wrong.
+- **A new version without the job, or its `watch`,** ends the extern, and says so.
+- **Another id of the same recipe** (D-201) isn't held: it is built as ever, and has its own line.
+- **`q`** (D-169) ends all of them, builds their jobs and exits. **Ctrl-C** stops xin as ever: the
+  externs end, and it names the jobs that weren't built.
+- **Resources:** a cgroup of its own, with the job's memory limit counted against the budget (D-46),
+  but no CPUs: it mostly waits. No timeout.
+
+*Rejected*
+- Claiming the watcher's output: it depends on what the process saw before.
+- Binding the project's directory itself: single files break when an editor saves by renaming.
+- A command of its own (`xin job watch`): the inputs only change while `xin watch` evaluates.
+- An option (`xin watch --extern paper`): a second way to say what `e` says, needed only to spare the
+  one build of the job before the key is pressed. Without a terminal there are no externs.
+- Updating `results/` without the held job: it would hold results that don't belong together.
+
+*Open*
+- Watchers that serve a page (Vite, Quarto) need a port, and the sandbox has no network. Not in the
+  first version: it is for tools that write files, as Typst its PDF.
+- Whether tools other than Typst notice in-place writes, and cope with reading half a file.
+
+*Tests:* `a_watcher_runs_in_place_of_its_job`, `e_chooses_among_watchers`,
+`an_extern_doesnt_hold_a_job_with_the_same_recipe`,
+`what_the_program_reads_is_no_extern` (`xin-cli/tests/keys.rs`), `an_extern_sees_its_inputs_change`
+(`xin-sandbox/tests/build.rs`), `extern.scn` (which jobs are held, and when they are built),
+`a_watch_script_uses_the_jobs_inputs` (the `xin` package).

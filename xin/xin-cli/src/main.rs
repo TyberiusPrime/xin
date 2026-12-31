@@ -7,6 +7,7 @@ mod check;
 mod complete;
 mod context;
 mod error;
+mod externs;
 mod failed;
 mod fence;
 mod format;

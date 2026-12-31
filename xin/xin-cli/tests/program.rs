@@ -4483,6 +4483,76 @@ xin.build("x", base=reads, script=t"echo \"$@\" > out.txt",
     }
 }
 
+/// `watch=` (D-208): shell in every builder, by the names the job has for its inputs; it is no
+/// part of the recipe and brings nothing into it.
+#[test]
+fn a_watch_script_uses_the_jobs_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("base/bin")).unwrap();
+    fs::write(dir.join("base/bin/python3"), "").unwrap();
+    fs::create_dir(dir.join("doc")).unwrap();
+    fs::write(dir.join("doc/a.typ"), "").unwrap();
+    let eval = |program: &str| {
+        let program = format!(
+            "import xin\n\nb = xin.ingest(\"b\", \"base\")\ndoc = xin.ingest(\"doc\", \"doc\")\n\
+             sh = xin.with_base(b)\nother = xin.ingest(\"other\", \"xinfile.py\")\n{program}"
+        );
+        fs::write(dir.join("xinfile.py"), program).unwrap();
+        let o = xin(dir, &["eval"]);
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap_or_default();
+        (o.status.success(), text(&o), graph)
+    };
+    let watch = |program: &str| {
+        let (ok, out, graph) = eval(program);
+        assert!(ok, "{out}");
+        let at = graph.rfind("\"watch\": ").expect(&graph) + 9; // the node, not `changes`
+        graph[at..].lines().next().unwrap().to_owned()
+    };
+    // The same node under another name: the job's name for it.
+    let py = r#"py = b.builder("bin/python3", base=b)
+same = doc
+py.build("x", script=t"print({doc})", watch=t"typst watch {same / 'a.typ'} $out_out/p {'q'}")
+"#;
+    assert_eq!(watch(py), r#""typst watch $in_doc/a.typ $out_out/p q\n""#);
+    let set = r#"sh.build("x", script=t"cat {doc}", inputs={"o": other})
+xin.tree["x"].set(watch=t"tail -f {other}")
+"#;
+    assert_eq!(watch(set), r#""tail -f $in_o\n""#);
+    // `replace` gives the input something else, under the name the script and this have for it.
+    let replaced = r#"sh.build("x", script=t"cat {doc}", watch=t"tail {doc}")
+xin.tree["x"].replace(doc, other)
+"#;
+    assert_eq!(watch(replaced), r#""tail $in_doc\n""#);
+    for (program, want) in [
+        (
+            r#"sh.build("x", script=t"cat {doc}", watch=t"tail {other}")"#,
+            "x: watch= uses 'other', which is no input of the job",
+        ),
+        (
+            r#"sh.build("x", script=t"cat {doc}", watch=t"tail {1:env}")"#,
+            "x: watch= has {1:env}, which the job's environment doesn't have",
+        ),
+        (
+            r#"sh.build("x", script=t"cat {doc}", watch=doc)"#,
+            "x: watch must be a t-string",
+        ),
+        (
+            "sh.build(\"x\", script=t\"cat {doc}\", watch=t\"cat {doc}\")\n\
+             xin.tree[\"x\"].set(script=t\"cat {other}\")",
+            "`$in_doc`: the job has no input \"doc\"",
+        ),
+        (
+            r#"sh.netbuild("x", script=t"cat {doc}", watch=t"cat {doc}")"#,
+            "watch",
+        ),
+    ] {
+        let (ok, out, _) = eval(program);
+        assert!(!ok && out.contains(want), "{program}\n{want}\n{out}");
+        assert!(out.contains("xinfile.py:7"), "{out}");
+    }
+}
+
 /// The arguments reach the script as given (D-134): no shell splits, globs or expands them, for
 /// an inline script and for a script file alike.
 #[test]

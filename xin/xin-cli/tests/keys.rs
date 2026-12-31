@@ -126,6 +126,18 @@ impl Terminal {
         }
     }
 
+    /// Wait for all of `these`, in any order, after what the last call found.
+    fn until_all(&mut self, these: &[&str]) {
+        let from = self.at;
+        let mut end = from;
+        for what in these {
+            self.at = from;
+            self.until(what);
+            end = end.max(self.at);
+        }
+        self.at = end;
+    }
+
     /// Whether the terminal echoes and hands over whole lines, as a shell expects.
     fn cooked(&self) -> bool {
         // SAFETY: termios is plain data, filled in by tcgetattr(3).
@@ -399,4 +411,282 @@ fn lines_are_wrapped_to_the_terminal() {
         block.iter().any(|l| l.trim_end().chars().count() > 50),
         "{block:?}"
     );
+}
+
+/// A graph for externs (D-208): `fig` is made from the file `data`, `page` from it and the
+/// directory `text`, `book` from `page`. `watch`: that of `page` and of `note`, if any.
+fn with_watchers(dir: &std::path::Path, page: Option<&str>, note: Option<&str>) {
+    project(dir, &[]);
+    if !dir.join("text").exists() {
+        fs::create_dir(dir.join("text")).unwrap();
+        fs::write(dir.join("text/main"), "one").unwrap();
+        fs::write(dir.join("data"), "1").unwrap();
+    }
+    let meta = |w: Option<&str>| {
+        let w = w.map(|w| format!(r#""watch":"{w}""#));
+        w.unwrap_or_default()
+    };
+    let graph = format!(
+        r#"{{"xin":1,"nodes":{{
+        "base":{{"kind":"ingest","drv":{{"path":"base"}}}},
+        "text":{{"kind":"ingest","drv":{{"path":"text"}}}},
+        "data":{{"kind":"ingest","drv":{{"path":"data","name":"d"}}}},
+        "fig":{{"kind":"build","drv":{{"base":"base","inputs":{{"d":"data"}},
+            "script":"read x < $in_d/d || true; [ $x != bad ]; echo fig $x > f"}}}},
+        "page":{{"kind":"build","drv":{{"base":"base","inputs":{{"doc":"text","fig":"fig:out/f"}},
+            "script":"cat $in_doc/main $in_fig > f"}},"meta":{{{}}}}},
+        "note":{{"kind":"build","drv":{{"base":"base","inputs":{{"doc":"text"}},
+            "script":"cat $in_doc/main > f"}},"meta":{{{}}}}},
+        "book":{{"kind":"build","drv":{{"base":"base","inputs":{{"page":"page"}},
+            "script":"cat $in_page/f > f"}}}}
+    }}}}"#,
+        meta(page),
+        meta(note)
+    );
+    fs::write(dir.join("xin.json"), graph).unwrap();
+}
+
+/// Rewrites its output every 20 ms, until the text says so.
+const WATCHER: &str = "printf '\\\\033[2Jup\\\\n'; \
+    while [ ! -e $in_doc/stop ]; do \
+    cat $in_doc/main $in_fig > live 2> /dev/null || true; sleep 0.02; done; \
+    echo last words; exit 5";
+
+fn wait_for(path: &std::path::Path, text: &str) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = fs::read_to_string(path).unwrap_or_default();
+        if now == text {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "{}: {now:?}, not {text:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// D-208, from `e` to `q`: the job's own watcher runs in its place and sees the text as it is
+/// saved, and the figure as its job makes it; the job is held, and built once the watcher ends.
+#[test]
+fn a_watcher_runs_in_place_of_its_job() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    with_watchers(dir, Some(WATCHER), None);
+    let result = |name: &str| fs::read_to_string(dir.join(name).join("book/f")).unwrap_or_default();
+    let mut t = Terminal::start(dir, &["watch"]);
+    t.until("--- graph done");
+    t.until("watching for changes");
+    assert_eq!(result("results"), "onefig 1\n");
+
+    t.press("e");
+    t.until("--- e: starting the extern page once its inputs are there");
+    t.until("the extern of page starts: new version");
+    t.until_all(&[
+        "page: its extern runs instead",
+        "book: an extern runs in place of page",
+        "2 held",
+        "extern page runs: its outputs are in ",
+        "page │",
+        " up",
+    ]);
+    assert!(
+        !t.seen.contains("\x1b[2Jup"),
+        "its control sequences stay away"
+    );
+    let live = dir.join(".xin/watch/page/out/live");
+    wait_for(&live, "onefig 1\n");
+    t.until("extern: page");
+
+    // The text goes straight to it, the figure once it is made. The results stay.
+    fs::write(dir.join("text/main"), "two").unwrap();
+    wait_for(&live, "twofig 1\n");
+    fs::write(dir.join("data"), "2").unwrap();
+    wait_for(&live, "twofig 2\n");
+    // Saved as many editors do.
+    fs::write(dir.join("text/.new"), "three").unwrap();
+    fs::rename(dir.join("text/.new"), dir.join("text/main")).unwrap();
+    wait_for(&live, "threefig 2\n");
+    fs::write(dir.join("data"), "bad").unwrap();
+    t.until("extern page: its input fig: failed; it keeps the last good one");
+    fs::write(dir.join("text/main"), "four").unwrap();
+    wait_for(&live, "fourfig 2\n");
+    fs::write(dir.join("data"), "3").unwrap();
+    wait_for(&live, "fourfig 3\n");
+    assert_eq!(result("results"), "onefig 1\n");
+    assert!(dir.join("results-partial").is_dir());
+
+    t.press("e");
+    t.until("--- e: ending the extern page, then building the job");
+    t.until("the extern of page ended: new version");
+    t.until("--- graph done");
+    t.until("watching for changes");
+    assert_eq!(result("results"), "fourfig 3\n");
+    assert!(!dir.join("results-partial").exists());
+    assert!(!t.seen.contains("last words"));
+
+    // Again; this time it ends by itself.
+    t.press("e");
+    t.until("extern page runs");
+    wait_for(&live, "fourfig 3\n");
+    fs::write(dir.join("text/stop"), "").unwrap();
+    t.until("last words");
+    t.until("extern page ended by itself (exit code 5): building the job");
+    fs::remove_file(dir.join("text/stop")).unwrap();
+    fs::write(dir.join("text/main"), "five").unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while result("results") != "fivefig 3\n" {
+        assert!(Instant::now() < end, "{}", t.seen);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // `q` builds what it held.
+    t.press("e");
+    t.until("extern page runs");
+    fs::write(dir.join("text/main"), "six").unwrap();
+    wait_for(&live, "sixfig 3\n");
+    t.press("q");
+    t.until("--- q: ending the extern of page, building what it held, then exiting");
+    assert_eq!(t.exit_code(), Some(0), "{}", t.seen);
+    assert_eq!(result("results"), "sixfig 3\n");
+    assert!(t.cooked());
+
+    // What happened is in the snapshots.
+    let o = Command::new(XIN)
+        .args(["snapshot", "list"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(list.contains("HELD"), "{list}");
+}
+
+/// One recipe under two ids (D-201), an extern in place of one: the other is a job as any other,
+/// and what becomes of it is said.
+#[test]
+fn an_extern_doesnt_hold_a_job_with_the_same_recipe() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let script = "read x < $in_r || true; [ $x != bad ]; echo $x > f";
+    project(dir, &[("a", "r1", script), ("z", "r1", script)]);
+    let file = dir.join("xin.json");
+    let graph = fs::read_to_string(&file).unwrap();
+    let watched = graph.replacen(
+        &format!(r#""script": "{script}"}}"#),
+        &format!(r#""script": "{script}"}}, "meta": {{"watch": "sleep 1000"}}"#),
+        1,
+    );
+    assert_ne!(graph, watched);
+    fs::write(&file, watched).unwrap();
+    let mut t = Terminal::start(dir, &["watch"]);
+    t.until("  (2 ids)");
+    t.until("watching for changes");
+    t.press("e");
+    t.until("a: its extern runs instead");
+    t.until("extern a runs");
+    fs::write(dir.join("r1"), "bad").unwrap();
+    t.until("the sources of r1 changed");
+    t.until_all(&["a: its extern runs instead", "FAILED"]);
+    t.until_all(&["1 failed", "1 held"]);
+    // One line for both only while both are built.
+    assert_eq!(t.seen.matches(" ids)").count(), 1, "{}", t.seen);
+    fs::write(dir.join("r1"), "two").unwrap();
+    wait_for(&dir.join("results-partial/z/f"), "two\n");
+    t.press("q");
+    assert_eq!(t.exit_code(), Some(0), "{}", t.seen);
+    assert_eq!(
+        fs::read_to_string(dir.join("results/a/f")).unwrap(),
+        "two\n"
+    );
+}
+
+/// With several jobs that have a watcher the next key says which; more than one runs at once. A
+/// version without it ends one, and so does Ctrl-C, which says what isn't built.
+#[test]
+fn e_chooses_among_watchers() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    with_watchers(dir, None, None);
+    let mut t = Terminal::start(dir, &["watch"]);
+    t.until("watching for changes");
+    t.until("--- graph done");
+    t.press("e");
+    t.until("--- e: no job of this version declares a watcher");
+
+    let note = "echo up; while :; do cat $in_doc/main > live; sleep 0.02; done";
+    with_watchers(dir, Some(WATCHER), Some(note));
+    t.until("--- graph done");
+    t.press("e");
+    t.until("--- e: start or end which job's watcher?");
+    t.until("1  note");
+    t.until("2  page");
+    t.press("\x1b");
+    t.until("--- e: none");
+    t.press("e1");
+    t.until("--- e: starting the extern note");
+    t.until("extern note runs");
+    t.press("e2");
+    t.until("1  note  (runs)");
+    t.until("--- e: starting the extern page");
+    t.until("extern page runs");
+    t.until("extern: 2 jobs");
+    let live = |id: &str| dir.join(format!(".xin/watch/{id}/out/live"));
+    wait_for(&live("page"), "onefig 1\n");
+    wait_for(&live("note"), "one");
+
+    // Another script: started again, in the same place. Without one, it ends.
+    let other = "echo up; while :; do echo other > live; sleep 0.02; done";
+    with_watchers(dir, Some(WATCHER), Some(other));
+    t.until("extern note started again");
+    wait_for(&live("note"), "other\n");
+    with_watchers(dir, None, Some(other));
+    t.until("extern page: its job has no watch= any more: ending it");
+    t.until("--- graph done");
+    assert!(dir.join("results/book/f").exists());
+
+    t.press("\x03");
+    t.until("not built: note (its own watcher ran instead)");
+    assert_eq!(t.exit_code(), Some(130), "{}", t.seen);
+}
+
+/// A job that `xinfile.py` reads can't be left to a watcher: the program would wait for it.
+#[test]
+fn what_the_program_reads_is_no_extern() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    fs::remove_file(dir.join("xin.json")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+r1 = xin.ingest("r1")
+x = sh.build("x", script=t"cat {r1} > f", watch=t"cat {r1}")
+
+
+async def main() -> None:
+    await xin.read(x)
+    sh.build("y", script=t"cat {x}/f > f", export=True)
+"#,
+    )
+    .unwrap();
+    let mut t = Terminal::start(dir, &["watch"]);
+    t.until("--- graph done");
+    t.press("e");
+    t.until("--- e: x can't be an extern: the graph program reads it");
 }

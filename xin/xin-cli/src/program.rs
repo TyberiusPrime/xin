@@ -435,6 +435,8 @@ pub(crate) struct Loaded {
     pub text: String,
     /// The files the program was made from (none for a graph file).
     pub made_from: xin_py::MadeFrom,
+    /// What the program's run depended on of the sources (D-206).
+    pub relied: xin_py::Relied,
     pub graph: xin_graph::Graph,
     pub target: xin_graph::Target,
 }
@@ -486,19 +488,24 @@ pub(crate) fn load(
             error,
             watch: watch.clone(),
         };
-    let (file, text, made_from) = match program {
+    let (file, text, made_from, relied) = match program {
         Some(p) => {
             let (r, loaded) = run_program_loaded(p, store, None, rounds, profile);
             let ev = r.map_err(|e| fail(passed(e), &loaded))?;
             let file = fs::canonicalize(p)
                 .map_err(|e| fail(passed(e), &loaded))?
                 .with_file_name("xin.json");
-            (file, ev.text, ev.made_from)
+            (file, ev.text, ev.made_from, ev.relied)
         }
         None => {
             let read = xin_py::MadeFrom::from([(file.to_owned(), xin_py::fingerprint(file))]);
             let text = fs::read_to_string(file).map_err(|e| fail(passed(e), &read))?;
-            (file.to_owned(), text, xin_py::MadeFrom::new())
+            (
+                file.to_owned(),
+                text,
+                xin_py::MadeFrom::new(),
+                xin_py::Relied::default(),
+            )
         }
     };
     let watch = if made_from.is_empty() {
@@ -516,6 +523,7 @@ pub(crate) fn load(
         file,
         text,
         made_from,
+        relied,
         graph,
         target,
     })

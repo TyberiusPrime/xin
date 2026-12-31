@@ -118,6 +118,7 @@ fn dry_run(
         changed: Default::default(),
         targets: Some(target.jobs.clone()),
         linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+        held: Default::default(),
         starts_nothing: false,
     };
     let mut eval = None;

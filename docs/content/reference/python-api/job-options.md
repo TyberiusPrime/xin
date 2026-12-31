@@ -56,11 +56,12 @@ How the job is scheduled and where its outputs are kept. Changing them never reb
 
 ## Only for `build`
 
-Changing it rebuilds the job.
+
 
 | Option | Default | |
 |---|---|---|
 | [`outputs`](#outputs) | `["out"]` | The names of the outputs. |
+| [`watch`](#watch) | – | A shell script that `xin watch` can run in place of the job, when you press `e`: a tool's own watcher, `watch=t"typst watch {src}/main.typ $out_out/paper.pdf"`. |
 
 ## Only for `netbuild`
 
@@ -254,9 +255,21 @@ outputs: Sequence[str]
 ```
 
 The names of the outputs. Each is a directory, `$out_<name>` in the script; the job runs
-in the first. `node.out("pdf")` refers to one.
+in the first. `node.out("pdf")` refers to one. Changing them rebuilds the job.
 
 Default: `["out"]`.
+
+### `watch` {#watch}
+
+```python
+watch: Template | str
+```
+
+A shell script that `xin watch` can run in place of the job, when you press `e`: a tool's own
+watcher, `watch=t"typst watch {src}/main.typ $out_out/paper.pdf"`. It keeps running, and sees
+its inputs change. It gets the job's environment, but not its `args`, and may name only nodes
+that are inputs of the job. Nothing it writes is a result: when you end it, xin builds the
+job. Changing it never rebuilds.
 
 ### `oh` {#oh}
 

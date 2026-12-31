@@ -33,6 +33,7 @@ In their examples, `sh` is a builder with a base bound, as the
 - [Give jobs CPUs and memory](resources/)
 - [Speed up many small Python jobs](fork-hosts/)
 - [Pass thousands of inputs to one job](many-inputs/)
+- [Preview while you write (Typst and other watchers)](own-watcher/)
 - [Keep the program from waiting on reads: async/await best practices](waiting-for-reads/)
 
 **When things go wrong**

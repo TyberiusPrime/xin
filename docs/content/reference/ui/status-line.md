@@ -37,6 +37,7 @@ the counts read:
 | `x: finishing` (yellow) | After `x`: the running jobs finish, nothing new starts. |
 | `q: then exit` (yellow) | `xin watch`, after `q`: xin exits once this version is done. |
 | `xinfile.py failed` (yellow) | `xin watch`: the latest change didn't load. The counts are still those of the previous version, whose jobs keep running. |
+| `extern: paper`, `extern: 2 jobs` | `xin watch`: a job's own watcher runs in its place, or starts once its inputs are there. |
 | `✔ done`, `✘ done` | Everything has finished: green when nothing failed or was skipped. |
 | `stopped (x)` | After `x`, once the running jobs have ended. |
 
@@ -49,6 +50,7 @@ These count the nodes of the version being built now.
 | `✔25` (green) | Nodes that finished well: built, found in a store, or cached. |
 | `✘1` (red; dim at 0) | Nodes that failed. Press `f` for which. |
 | `+3` (yellow) | Nodes skipped because an input failed. Only shown when there are any. |
+| `‖2` (yellow) | Nodes held: a job whose own watcher runs in its place, and what needs it. Only shown when there are any. |
 | `∑40` | All the nodes in the graph. |
 
 ## What goes on now: `▸3 ↓5 ⋯2 ∘22`
@@ -128,6 +130,7 @@ key acts as soon as it's pressed.
 | Enter | Prints the status line's groups in words, then the jobs running now, each with how long it has run, longest first, and `▸` or `↓`. |
 | `f` | Lists this version's jobs that failed. |
 | `x` | Finishes the jobs running now and starts no new ones; then `xin build` and `xin check` end, `xin watch` waits for the next change. Press it again to carry on, unless the version has stopped already. |
+| `e` | `xin watch` only: starts or ends a job's own watcher (its `watch=`) in place of the job. With several such jobs, it lists them, and the next key chooses one. See [Preview while you write](../../../how-to/own-watcher/). |
 | `q` | `xin watch` only: finishes this version, then exits instead of waiting for the next change. With `x` on, exits once the running jobs end. Press it again to keep watching. |
 | `?` or `h` | Shows these keys, and what the status line's marks mean. |
 | Ctrl-C | Stops: running jobs are stopped cleanly. A second Ctrl-C kills them. |

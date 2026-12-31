@@ -288,6 +288,7 @@ pub fn job_entry(st: &Status) -> Value {
         }
         Status::Superseded { ih } => m.push(("ih", ih.map_or(Value::Null, Value::id))),
         Status::Skipped { because } => m.push(("why", Value::str(because))),
+        Status::Held { by } => m.push(("by", Value::Array(by.iter().map(Value::str).collect()))),
     }
     // Where the outputs went (or were found): an attached store's name, null for the
     // project store (D-43).

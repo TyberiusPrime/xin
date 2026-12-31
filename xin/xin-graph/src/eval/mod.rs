@@ -36,7 +36,7 @@ use xin_store::{
     Store, StoreError,
 };
 
-pub use build::{describe_failure, netbuild_key, netbuild_pin, netbuild_pin_value};
+pub use build::{describe_failure, job_with, netbuild_key, netbuild_pin, netbuild_pin_value};
 pub use check::{CHECKED_COLD, Check, CheckJob};
 pub use plan::{Plan, Source};
 
@@ -161,6 +161,12 @@ pub enum Status {
     Skipped {
         because: String,
     },
+    /// Not built: in `xin watch` an extern, the job's own watcher, runs in its place (D-208), or
+    /// in that of a job it needs. `by`: the jobs with an extern. No success, but nothing went
+    /// wrong either.
+    Held {
+        by: BTreeSet<String>,
+    },
     /// Not finished when a new version of the graph was taken (D-53): cancelled, or
     /// finished into the new version. `ih` if it had one.
     Superseded {
@@ -186,6 +192,12 @@ impl Status {
                     | Status::Placed { .. }
             ),
         }
+    }
+
+    /// Did it go wrong, or was it left out because something else did? Not [`Status::Held`]:
+    /// that is as asked.
+    pub fn wrong(&self) -> bool {
+        !self.ok() && !matches!(self, Status::Held { .. })
     }
 
     /// The store a successful job's outputs are in: an attached one by name, or `None` for
@@ -221,6 +233,7 @@ impl Status {
             Status::Blocked { .. } => "blocked",
             Status::Differs { .. } => "differs",
             Status::Skipped { .. } => "skipped",
+            Status::Held { .. } => "held",
             Status::Superseded { .. } => "superseded",
             Status::Planned { what, .. } => what.state(),
             Status::Unknown { .. } => "unknown",
@@ -405,6 +418,8 @@ pub struct Load {
     pub failed: usize,
     /// …of them skipped because an input went wrong.
     pub skipped: usize,
+    /// …of them held: an extern runs in place of the job, or of one it needs (D-208).
+    pub held: usize,
     /// Builds, ingests and Nix evaluations running: tasks that don't use the network.
     pub running: usize,
     /// Waiting for CPUs or memory (netbuilds too, until they start).
@@ -464,6 +479,9 @@ pub struct Version {
     /// The jobs the result view links (D-115): an ephemeral one among them is made even when
     /// no job needs it.
     pub linked: BTreeSet<String>,
+    /// Builds an extern runs in place of (D-208): they, and what needs them, are
+    /// [`Status::Held`]. What they need is made, with its bytes here.
+    pub held: BTreeSet<String>,
     /// Start nothing for this version: the running jobs it keeps finish (the others are
     /// cancelled, as by any version), then the evaluation ends, unless a newer version comes
     /// first. It isn't reported to `done`. For a graph that needs another [`Context`]: other
@@ -479,6 +497,7 @@ impl Version {
             changed: BTreeSet::new(),
             targets,
             linked: BTreeSet::new(),
+            held: BTreeSet::new(),
             starts_nothing: false,
         }
     }

@@ -95,6 +95,40 @@ pub fn fingerprint(p: &Path) -> Option<xin_store::Digest> {
     xin_store::ingest::fingerprint(p).ok()
 }
 
+/// What the program's run depended on of the project's data (D-206). A change of another source
+/// gives the same graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relied {
+    /// The jobs it read (`xin.read…`, `xin.ls`, `xin.use`), and those of the editors'
+    /// environments: with what they need, their sources.
+    pub jobs: BTreeSet<String>,
+    /// Each source declared, by its path as declared (absolute): whether it was a file (else a
+    /// directory), which the program is told (D-181). `None`: it isn't there.
+    pub kinds: BTreeMap<PathBuf, Option<bool>>,
+}
+
+impl Relied {
+    /// The first source declared that isn't the kind it was (or is gone).
+    pub fn changed(&self) -> Option<&Path> {
+        self.kinds
+            .iter()
+            .find(|(p, was)| kind(p) != **was)
+            .map(|(p, _)| p.as_path())
+    }
+
+    /// The sources as they are now, before the program runs again.
+    pub fn refresh(&mut self) {
+        for (p, was) in &mut self.kinds {
+            *was = kind(p);
+        }
+    }
+}
+
+/// Whether `p` is a file (links followed), if it is there.
+fn kind(p: &Path) -> Option<bool> {
+    fs::metadata(p).ok().map(|m| m.is_file())
+}
+
 /// What an evaluation produced.
 pub struct Evaluation {
     /// The graph, as written to `<root>/xin.json`.
@@ -102,6 +136,7 @@ pub struct Evaluation {
     /// The files the graph was made from: the program, what it loaded, and the sources it
     /// read (D-117), each fingerprinted before it was read.
     pub made_from: MadeFrom,
+    pub relied: Relied,
 }
 
 /// Whether a message is an error or a warning.
@@ -198,6 +233,8 @@ pub fn evaluate(
     for (f, fp) in ran.read {
         ev.made_from.entry(f).or_insert(fp);
     }
+    ev.relied = ran.relied;
+    ev.relied.jobs.extend(editors.iter().map(|e| e.job.clone()));
     editor::update(&root, &graph, &editors, host)?;
     Ok(ev)
 }
@@ -210,6 +247,8 @@ pub struct Nested {
     pub served: MadeFrom,
     /// The sources it read, and those of what is nested in it.
     pub read: MadeFrom,
+    /// What it depended on of its sources (D-206), by its own job ids.
+    pub relied: Relied,
     /// The locks of the projects nested in it.
     pub locks: BTreeSet<PathBuf>,
     /// Its own store, if it has one that isn't the outer project's.
@@ -223,6 +262,7 @@ impl Nested {
             nodes: Err(why),
             served: MadeFrom::new(),
             read: MadeFrom::new(),
+            relied: Relied::default(),
             locks: BTreeSet::new(),
             store: None,
         }
@@ -258,6 +298,7 @@ pub fn evaluate_nested(
         nodes,
         served,
         read: ran.read,
+        relied: ran.relied,
         locks: ran.locks,
         store: None,
     }
@@ -276,6 +317,7 @@ struct Ran {
     done: Result<Value>,
     served: MadeFrom,
     read: MadeFrom,
+    relied: Relied,
     locks: BTreeSet<PathBuf>,
 }
 
@@ -342,6 +384,7 @@ fn run(
         host,
         served: MadeFrom::new(),
         read: MadeFrom::new(),
+        relied: Relied::default(),
         reported: false,
         reads: Reads::default(),
         shown: nested.unwrap_or_default().into(),
@@ -402,6 +445,7 @@ fn run(
         done,
         served: parent.served,
         read: parent.read,
+        relied: parent.relied,
         locks: parent.locks,
     })
 }
@@ -500,7 +544,15 @@ fn finish(
     py_tree(root, &modules, stubs.as_ref()).pass()?;
     let mut made_from = served;
     made_from.entry(program.to_owned()).or_insert(program_fp);
-    Ok((Evaluation { text, made_from }, graph))
+    let relied = Relied::default();
+    Ok((
+        Evaluation {
+            text,
+            made_from,
+            relied,
+        },
+        graph,
+    ))
 }
 
 /// What the child or the IFD build said (D-139).
@@ -574,6 +626,8 @@ struct Parent<'a> {
     /// The sources of the graph as the program read them (D-117): what it was made from too,
     /// but data, not code (not the graph's `sources`, D-66).
     read: MadeFrom,
+    /// What the graph depends on of the sources (D-206).
+    relied: Relied,
     /// An error message was shown.
     reported: bool,
     reads: Reads,
@@ -581,8 +635,9 @@ struct Parent<'a> {
     shown: PathBuf,
     /// The locks of nested projects.
     locks: BTreeSet<PathBuf>,
-    /// The nested projects that ran, by program: a folder nested twice runs once.
-    nested: BTreeMap<PathBuf, Value>,
+    /// The nested projects that ran, by program, with the jobs they read (their ids there): a
+    /// folder nested twice runs once.
+    nested: BTreeMap<PathBuf, (Value, BTreeSet<String>)>,
 }
 
 impl Parent<'_> {
@@ -887,6 +942,7 @@ impl Parent<'_> {
         let mut wanted = Vec::new();
         for r in reqs {
             let a = Asked::from(r)?;
+            self.relied.jobs.insert(a.job.clone());
             if let Some((_, _, src)) = self.leaf(graph, &a.job) {
                 let v = answer(&a, &src);
                 self.reads.answers.push(with_id(&a.id, v));
@@ -957,7 +1013,12 @@ impl Parent<'_> {
                 });
             }
         };
-        if let Some(known) = self.nested.get(&canonical) {
+        // What it read is in our graph too, below `id`.
+        let ours = |jobs: &BTreeSet<String>| -> Vec<String> {
+            jobs.iter().map(|job| format!("{id}/{job}")).collect()
+        };
+        if let Some((known, jobs)) = self.nested.get(&canonical) {
+            self.relied.jobs.extend(ours(jobs));
             return known.clone();
         }
         let root = root_of(&canonical);
@@ -973,6 +1034,10 @@ impl Parent<'_> {
         }
         for (f, fp) in &n.read {
             self.read.entry(here(f)).or_insert(*fp);
+        }
+        self.relied.jobs.extend(ours(&n.relied.jobs));
+        for (p, was) in &n.relied.kinds {
+            self.relied.kinds.insert(here(p), *was);
         }
         self.locks.extend(n.locks.iter().map(|p| here(p)));
         self.locks.insert(at.join("xin.lock"));
@@ -993,7 +1058,8 @@ impl Parent<'_> {
             ("root", Value::str(root.to_string_lossy())),
             ("store", store),
         ]);
-        self.nested.insert(canonical, reply.clone());
+        self.nested
+            .insert(canonical, (reply.clone(), n.relied.jobs));
         reply
     }
 
@@ -1005,7 +1071,10 @@ impl Parent<'_> {
         let p = lexical(&self.root.join(path));
         match fs::metadata(&p) {
             // A file is ingested under its name (D-181).
-            Ok(m) => Value::object([("file", Value::Bool(m.is_file()))]),
+            Ok(m) => {
+                self.relied.kinds.insert(p, Some(m.is_file()));
+                Value::object([("file", Value::Bool(m.is_file()))])
+            }
             Err(e) => {
                 self.read.entry(p.clone()).or_insert(None);
                 err(if e.kind() == io::ErrorKind::NotFound {
@@ -1025,6 +1094,7 @@ impl Parent<'_> {
     /// build that stopped), or `None`: it waits for its job in the build (D-139).
     fn use_(&mut self, msg: &Value, versions: &mpsc::Sender<String>) -> Result<Option<Value>> {
         let (job, out) = (str_field(msg, "job")?, str_field(msg, "output")?);
+        self.relied.jobs.insert(job.to_owned());
         let graph = field(msg, "graph")?;
         self.sources(graph);
         // An ingest or reference is the project's file: served from there, as `xin.use("lib/x.py")`
@@ -2038,6 +2108,7 @@ mod tests {
                 host,
                 served: MadeFrom::new(),
                 read: MadeFrom::new(),
+                relied: Relied::default(),
                 reported: false,
                 reads: Reads::default(),
                 shown: PathBuf::new(),
@@ -2167,6 +2238,41 @@ mod tests {
         p.settled("f", Err("failed too".into()));
         assert_eq!(p.parent.reads.stopped.as_deref(), Some("x failed"));
         assert_eq!(said.0, ["asked j", "asked f"]);
+    }
+
+    /// D-206: what the program depended on: the jobs it read or used, and whether each source
+    /// it declared was a file.
+    #[test]
+    fn what_the_program_relied_on() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        fs::write(d.join("f"), "x").unwrap();
+        fs::create_dir(d.join("d")).unwrap();
+        let mut said = Said::default();
+        let mut p = Asker::new(d, &mut said);
+        for path in ["f", "d", "none"] {
+            p.send(&format!(r#"{{"t":"source","path":"{path}"}}"#));
+        }
+        p.send(
+            r#"{"t":"read","graph":{"nodes":{"unread":{"kind":"build"}}},"reqs":[{"id":1,"job":"a","output":"out","path":"","ls":false,"real":false}]}"#,
+        );
+        p.send(r#"{"t":"use","graph":{"nodes":{}},"job":"lib","output":"out"}"#);
+        let mut relied = p.parent.relied;
+        assert_eq!(relied.jobs, ["a", "lib"].map(String::from).into());
+        // The missing one is among the files it was made from (D-137).
+        assert_eq!(
+            relied.kinds,
+            [(d.join("f"), Some(true)), (d.join("d"), Some(false))].into()
+        );
+        assert_eq!(relied.changed(), None);
+        fs::write(d.join("f"), "y").unwrap();
+        assert_eq!(relied.changed(), None, "its content isn't its kind");
+        fs::remove_file(d.join("f")).unwrap();
+        assert_eq!(relied.changed(), Some(d.join("f").as_path()));
+        fs::create_dir(d.join("f")).unwrap();
+        assert_eq!(relied.changed(), Some(d.join("f").as_path()));
+        relied.refresh();
+        assert_eq!(relied.changed(), None);
     }
 
     /// The job that failed is named to its own readers as such.

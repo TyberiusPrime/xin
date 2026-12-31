@@ -373,6 +373,222 @@ async def main():
     w.until_result(&dir.join("results/seen/seen"), "b1", 60);
 }
 
+/// D-206: a source the program didn't depend on makes a new version without running it. What it
+/// read, what a job it read needs, and a file that becomes a directory do run it.
+#[test]
+fn only_sources_the_program_read_run_it_again() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    for f in ["doc", "read", "needed", "kind"] {
+        fs::write(dir.join(f), "0").unwrap();
+    }
+    let program = r#"import xin
+sh = xin.with_base(xin.ingest("base"))
+made = sh.build("made", script=t"cat {xin.ingest("needed")} > out.txt")
+
+async def main():
+    a = await xin.read_text(xin.ingest("read"))
+    b = await xin.read_text(made, "out.txt")
+    xin.literal("seen", a + b, filename="seen", export=True)
+    sh.build("paper", script=t"cat {xin.ingest("doc")} > paper.txt", export=True)
+    sh.build("other", script=t"echo {xin.ingest("kind")} > other.txt", export=True)
+"#;
+    fs::write(dir.join("xinfile.py"), program).unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    let ran = |w: &Watching, from: usize| w.seen[from..].iter().any(|l| l.contains("running"));
+
+    // Neither read: a version, and no run.
+    let from = w.seen.len();
+    fs::write(dir.join("doc"), "1").unwrap();
+    let line = w.until("new version", 10);
+    assert!(line.contains("the sources of doc changed"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/paper/paper.txt"), "1", 10);
+    assert!(!ran(&w, from), "{}", w.seen[from..].join("\n"));
+
+    // Read by the program.
+    fs::write(dir.join("read"), "1").unwrap();
+    w.until("running xinfile.py", 10);
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/seen/seen"), "10", 10);
+
+    // Needed by a job it read. With it, a source that isn't.
+    fs::write(dir.join("doc"), "2").unwrap();
+    fs::write(dir.join("needed"), "1").unwrap();
+    let line = w.until("running xinfile.py", 10);
+    assert!(line.contains("needed changed"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/seen/seen"), "11", 10);
+    w.until_result(&dir.join("results/paper/paper.txt"), "2", 10);
+
+    // The program is told whether a source is a file.
+    fs::remove_file(dir.join("kind")).unwrap();
+    fs::create_dir(dir.join("kind")).unwrap();
+    w.until("kind changed: running xinfile.py", 10);
+    w.until("watching for changes", 60);
+
+    // After a failed run, any source runs it again.
+    fs::write(
+        dir.join("xinfile.py"),
+        format!("{program}    raise ValueError\n"),
+    )
+    .unwrap();
+    w.until("xinfile.py failed", 30);
+    // That look is still to take the sources as they are.
+    w.quiet(500);
+    fs::write(dir.join("doc"), "3").unwrap();
+    w.until("running xinfile.py", 10);
+    w.until("xinfile.py failed", 30);
+}
+
+/// D-207: a changed pin runs the program only if a job it read uses it, also one that several
+/// jobs share. The others' jobs are evaluated anew from the same graph.
+#[test]
+fn only_pins_the_program_read_through_run_it_again() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (tool, sheet) = (dir.join("tool.txt"), dir.join("sheet.txt"));
+    fs::write(&tool, "t0").unwrap();
+    fs::write(&sheet, "s0").unwrap();
+    // `copy` and `sheet` share a pin; the program reads `sheet`.
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r#"import xin
+
+async def main():
+    xin.fetch("tool", url="file://{}", export=True)
+    xin.fetch("copy", url="file://{sheet}", export=True)
+    sheet = xin.fetch("sheet", url="file://{sheet}")
+    text = await xin.read_text(sheet, "sheet.txt")
+    xin.literal("seen", text, filename="seen", export=True)
+"#,
+            tool.display(),
+            sheet = sheet.display()
+        ),
+    )
+    .unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+
+    // The watcher is still to see the pins this version made.
+    w.quiet(1500);
+    let from = w.seen.len();
+    fs::write(&tool, "t1").unwrap();
+    assert!(xin(dir, &["lock", "update", "tool"]).status.success());
+    let line = w.until("new version", 10);
+    assert!(line.contains("xin.lock changed for tool"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/tool/tool.txt"), "t1", 10);
+    let lines = &w.seen[from..];
+    assert!(
+        !lines.iter().any(|l| l.contains("running")),
+        "{}",
+        lines.join("\n")
+    );
+
+    fs::write(&sheet, "s1").unwrap();
+    assert!(xin(dir, &["lock", "update", "copy"]).status.success());
+    let line = w.until("running xinfile.py", 10);
+    assert!(line.contains("xin.lock changed for sheet"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/seen/seen"), "s1", 10);
+}
+
+/// D-206 and D-207 for a nested project (D-205): what its program read, and through which pin,
+/// runs the programs again; its other sources and pins don't.
+#[test]
+fn only_what_a_nested_program_read_runs_it_again() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let run = dir.join("run");
+    fs::create_dir(&run).unwrap();
+    for f in ["doc", "read", "kind"] {
+        fs::write(run.join(f), "0").unwrap();
+    }
+    let (tool, sheet) = (dir.join("tool.txt"), dir.join("sheet.txt"));
+    fs::write(&tool, "t0").unwrap();
+    fs::write(&sheet, "s0").unwrap();
+    fs::write(
+        run.join("xinfile.py"),
+        format!(
+            r#"import xin
+
+async def main():
+    xin.fetch("tool", url="file://{}", export=True)
+    sheet = xin.fetch("sheet", url="file://{}")
+    text = await xin.read_text(sheet, "sheet.txt") + await xin.read_text(xin.ingest("read"))
+    xin.literal("seen", text, filename="seen", export=True)
+    xin.ingest("doc", "doc", export=True)
+    xin.ingest("kind", "kind", export=True)
+"#,
+            tool.display(),
+            sheet.display()
+        ),
+    )
+    .unwrap();
+    // Twice: its program runs once for both.
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nfor n in ('one', 'two'):\n    xin.nest(n, 'run', export=True)\n",
+    )
+    .unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    // The watcher is still to see the pins this version made.
+    w.quiet(1500);
+    let seen = |n: &str| dir.join(format!("results/{n}/seen/seen"));
+
+    let from = w.seen.len();
+    fs::write(run.join("doc"), "1").unwrap();
+    let line = w.until("new version", 10);
+    assert!(line.contains("doc changed"), "{line}");
+    w.until("watching for changes", 60);
+    fs::write(&tool, "t1").unwrap();
+    assert!(xin(&run, &["lock", "update", "tool"]).status.success());
+    let line = w.until("new version", 10);
+    assert!(line.contains("xin.lock changed for"), "{line}");
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/two/tool/tool.txt"), "t1", 10);
+    let lines = &w.seen[from..];
+    assert!(
+        !lines.iter().any(|l| l.contains("running")),
+        "{}",
+        lines.join("\n")
+    );
+
+    fs::write(run.join("read"), "1").unwrap();
+    w.until("running xinfile.py", 10);
+    w.until("watching for changes", 60);
+    w.until_result(&seen("one"), "s01", 10);
+
+    fs::write(&sheet, "s1").unwrap();
+    assert!(xin(&run, &["lock", "update", "sheet"]).status.success());
+    let line = w.until("running xinfile.py", 10);
+    assert!(
+        line.contains("xin.lock changed for one/sheet, two/sheet"),
+        "{line}"
+    );
+    w.until("watching for changes", 60);
+    w.until_result(&seen("two"), "s11", 10);
+
+    fs::remove_file(run.join("kind")).unwrap();
+    fs::create_dir(run.join("kind")).unwrap();
+    w.until("run/kind changed: running xinfile.py", 10);
+    w.until("watching for changes", 60);
+}
+
 /// D-151 under `xin watch`: each version removes an ephemeral download once what uses it is
 /// done, and the next version that needs it downloads it again rather than carrying over a
 /// path that is gone.

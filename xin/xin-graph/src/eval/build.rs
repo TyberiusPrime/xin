@@ -143,6 +143,22 @@ pub(super) fn resolve_ref(r: &RefExpr, values: &HashMap<String, BTreeMap<String,
     }
 }
 
+/// The job of a build as it is with the outputs in `values` (by node, then output); `None` if
+/// one it needs isn't there. For an extern (D-208), whose inputs come one by one.
+pub fn job_with(
+    b: &BuildNode,
+    values: &HashMap<String, BTreeMap<String, Ref>>,
+) -> Option<BuildJob> {
+    let here = |r: &RefExpr| match r {
+        RefExpr::Node { id, output, .. } => values.get(id).is_some_and(|v| v.contains_key(output)),
+        RefExpr::Object(_) | RefExpr::Nix(_) => true,
+    };
+    let refs = b.inputs.values().flat_map(InputExpr::refs);
+    refs.chain([&b.base])
+        .all(here)
+        .then(|| build_job(b, values))
+}
+
 pub(super) fn build_job(
     b: &BuildNode,
     values: &HashMap<String, BTreeMap<String, Ref>>,
