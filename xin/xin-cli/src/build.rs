@@ -2,6 +2,7 @@
 //! graph program, evaluate its graph, and say what each job did.
 
 use crate::format::{Block, duration, human, outs, short, status};
+use crate::impure::{Allowed, waiting_line};
 use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,6 +67,43 @@ pub(crate) struct BuildArgs {
     /// 3: only impure jobs wait for their result.
     #[arg(short = 'n', long)]
     dry_run: bool,
+    #[command(flatten)]
+    allow: AllowArgs,
+}
+
+/// The impure jobs a build may run.
+#[derive(clap::Args)]
+struct AllowArgs {
+    /// Run this impure job (an id or a quoted glob; repeatable): without it, one that has no result
+    /// waits. `<job>@<grant>`: only if the job is still what `xin job impure` showed with
+    /// that grant.
+    #[arg(long, value_name = "JOB", add = ArgValueCompleter::new(complete::jobs))]
+    run: Vec<String>,
+}
+
+/// `xin run`'s arguments.
+#[derive(clap::Args)]
+pub(crate) struct RunArgs {
+    /// Impure jobs, as ids or quoted globs. `<job>@<grant>`: only if the job is still what `xin job
+    /// impure` showed with that grant.
+    #[arg(required = true, add = ArgValueCompleter::new(complete::jobs))]
+    jobs: Vec<String>,
+    /// The graph program or graph file, as for `build`.
+    #[arg(short, long)]
+    file: Option<PathBuf>,
+    /// Use at most this many CPUs for builds (default: all this process may use).
+    #[arg(short = 'j', long)]
+    cores: Option<usize>,
+    /// Reserve at most this much memory for builds, e.g. `16G` (default: 90% of what
+    /// is available now).
+    #[arg(long, value_parser = parse_memory)]
+    memory: Option<u64>,
+    /// Show only the jobs that did something or went wrong, as for `build`.
+    #[arg(short, long)]
+    quiet: bool,
+    /// Only say what would be done, as for `build`.
+    #[arg(short = 'n', long)]
+    dry_run: bool,
 }
 
 /// `xin watch`'s arguments.
@@ -84,13 +122,17 @@ pub(crate) struct WatchArgs {
     /// is available now).
     #[arg(long, value_parser = parse_memory)]
     memory: Option<u64>,
+    #[command(flatten)]
+    allow: AllowArgs,
 }
 
 /// `xin build`.
 pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool) -> Res<ExitCode> {
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
+    let allowed = Allowed::new(&a.allow.run)?;
     if a.dry_run {
-        return crate::plan::plan(cx, a.file.as_deref(), &a.targets, budget, a.quiet);
+        let file = a.file.as_deref();
+        return crate::plan::plan(cx, file, &a.targets, budget, a.quiet, &allowed);
     }
     let how = How {
         watching: false,
@@ -98,7 +140,29 @@ pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool) -> Res<ExitCode> 
         show_status,
         profile: a.profile,
     };
-    run(cx, a.file.as_deref(), &a.targets, budget, how)
+    run(cx, a.file.as_deref(), &a.targets, budget, how, &allowed)
+}
+
+/// `xin run` (D-197).
+pub(crate) fn run_impure(cx: &Ctx, a: RunArgs, show_status: bool) -> Res<ExitCode> {
+    let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
+    let allowed = Allowed::new(&a.jobs)?;
+    let targets = allowed.jobs();
+    let file = a.file.as_deref();
+    if a.dry_run {
+        return crate::plan::plan(cx, file, &targets, budget, a.quiet, &allowed);
+    }
+    let how = How {
+        watching: false,
+        quiet: a.quiet,
+        show_status,
+        profile: false,
+    };
+    let code = run(cx, file, &targets, budget, how, &allowed)?;
+    if let Ok(store) = cx.open_to_read() {
+        allowed.outdated(&store)?;
+    }
+    Ok(code)
 }
 
 /// `xin watch`.
@@ -110,7 +174,8 @@ pub(crate) fn watch(cx: &Ctx, a: WatchArgs, show_status: bool) -> Res<ExitCode> 
         show_status,
         profile: false,
     };
-    run(cx, a.file.as_deref(), &a.targets, budget, how)
+    let allowed = Allowed::new(&a.allow.run)?;
+    run(cx, a.file.as_deref(), &a.targets, budget, how, &allowed)
 }
 
 /// `xin eval`: run the program, write its graph. `profile`: under Python's profiler (D-131).
@@ -233,16 +298,6 @@ impl<'a> Rounds<'a> {
             let used = ours.lock_used.entry(format!("{id}/{job}")).or_default();
             used.extend(keys);
         }
-    }
-
-    /// The lock keys a pin of which gives a job built for the program the result it had none for,
-    /// with the job: see [`statusbar::Status::unpinned`].
-    pub(crate) fn unpinned(&self) -> Vec<(xin_store::Lock, String)> {
-        let built = guard(&self.built);
-        let nodes = built.nodes.iter();
-        nodes
-            .filter_map(|(id, st)| Some((unpinned_key(st)?, id.clone())))
-            .collect()
     }
 
     /// The graph the program wrote has snapshot `snap`: what was built for the program is
@@ -447,6 +502,8 @@ impl<'a> Rounds<'a> {
             drain: None,
             exit: None,
             plan: None,
+            // The program reads nothing that comes from one (D-197).
+            impure: None,
         };
         let first = version_of(g, export)?;
         // A status of its own: the build's line keeps counting the build's jobs.
@@ -592,6 +649,7 @@ fn run(
     targets: &[String],
     budget: xin_graph::Budget,
     how: How,
+    allowed: &Allowed,
 ) -> Res<ExitCode> {
     let watching = how.watching;
     // D-74: the program if there is one, else the graph file.
@@ -698,7 +756,7 @@ fn run(
                 if !std::mem::replace(&mut header_shown, true) {
                     watch_header();
                 }
-                match watch::until_loaded(e.watch, &lock_path, &status, &mut || {
+                match watch::until_loaded(e.watch, &status, &mut || {
                     rounds.forget_builds();
                     load_open(false)
                 })
@@ -728,8 +786,12 @@ fn run(
                 );
             }
         }
+        allowed.check(&graph)?;
         let open = graph.open_remotes(&xin_remote::default_marks_dir());
         let remotes = xin_graph::world::tiers(&open);
+        let may = |g: &Graph, id: &str| allowed.may(&root, g, id);
+        let on = |id: &str, e: xin_graph::eval::ImpureEvent| allowed.told(id, e);
+        let impure = xin_graph::eval::Impure { may: &may, on: &on };
         let ecx = xin_graph::Context {
             store: &store,
             sup: &*sup,
@@ -744,6 +806,7 @@ fn run(
             drain: Some(&interrupt::DRAIN),
             exit: Some(&interrupt::EXIT),
             plan: None,
+            impure: Some(&impure),
         };
         // The snapshot first: every job then started knows where it comes from (D-53).
         let (snap, _) = xin_graph::snapshot::begin(
@@ -1493,21 +1556,15 @@ impl Progress<'_> {
                 let why: Vec<String> = waiting.into_iter().chain(theirs).collect();
                 status("held", &format!("{id}: {}", why.join("; ")))
             }
-            Status::Waiting { ih, gone } => {
-                // No graph has it yet when the program reads it: named by its ih.
-                let what = match self.for_program {
-                    false => xin_graph::shell_word(id),
-                    true if self.home == self.root => format!("ih_{}", short(ih)),
-                    true => {
-                        // A nested project's (D-205): pinned in its own lock.
-                        let lock = self.root.join(crate::context::LOCK);
-                        let lock = lock.strip_prefix(self.home).unwrap_or(&lock);
-                        let lock = xin_graph::shell_word(&lock.display().to_string());
-                        format!("--lock {lock} ih_{}", short(ih))
-                    }
-                };
-                status("waiting", &waiting_line(id, ih, gone.as_ref(), &what))
-            }
+            Status::Waiting { ih, gone } => status(
+                "waiting",
+                &waiting_line(
+                    &self.store.running().unwrap_or_default(),
+                    id,
+                    ih,
+                    gone.as_ref(),
+                ),
+            ),
             Status::Superseded { .. } => return None,
             // Only a dry run (`xin build -n`, D-147) has these; it says them itself.
             Status::Planned { .. } | Status::Unknown { .. } => status(st.state(), id),
@@ -1540,19 +1597,6 @@ impl Progress<'_> {
             .map(|d| format!(" ({d})"))
             .unwrap_or_default()
     }
-}
-
-/// The line of an impure job a build leaves (D-197): why, and what gives it a result.
-/// `what`: the argument for `xin lock adopt`.
-pub(crate) fn waiting_line(id: &str, ih: &Ih, gone: Option<&Oh>, what: &str) -> String {
-    let why = match gone {
-        None => "impure, not run by a build".to_owned(),
-        Some(oh) => format!("impure, and its pinned result oh_{} is gone", short(oh)),
-    };
-    format!(
-        "{id}  (ih_{})  {why}: \"xin lock adopt {what} <dir>\" gives it its result",
-        short(ih),
-    )
 }
 
 /// The `FAILED` block of a job, as a build prints it and `xin snapshot failed` (D-174): the

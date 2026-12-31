@@ -55,6 +55,7 @@ is removed.
 ├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)
 ├── cache/reference/<hash of path>.json  …and for referenced data
 ├── cache/fetch/<hash of fetch>          an object with this fetched file, whatever its name
+├── cache/running/<recipe>.json          an impure job's run going on: job, pid, start (locked while it runs)
 ├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates
 ├── cache/job-estimates/<hash of job>.json  a job's last run, read when it is queued
 ├── tmp/<rand>/…                         staging areas, one per lease
@@ -185,7 +186,9 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   x86-64 level the job saw, the CPU it was shown in place of the machine's (`"zen3"`), if any, and
   the machine's), log ids, outputs, the
   `failed/` location, and captured
-  absolute paths (up to 100 with excerpts, plus a total). `snapshot` names the build it was started
+  absolute paths (up to 100 with excerpts, plus a total). An impure job's has `holes`: `declared`, as
+  the job declares them, and what they came to: `paths` (`{path, device, nix}`), `env` (names and
+  values) and `info` (`{status, output}`). `snapshot` names the build it was started
   for, `check` the `xin check` session that ran it again, else `null`. A result's
   reproducibility is read from these: the successful runs whose outputs are the canonical claim's,
   and those (or `mismatch` records) that gave others. A placed job's records are in the project
@@ -310,7 +313,7 @@ execution records.
   `{"v":2,"path":…,"oh":…,"files":[["rel/path","<stat>","blob_…"],…]}`. A file whose stat
   differs is read again; the others keep their hash. A changed object is staged from the
   previous one: its unchanged files are hard links of the previous object's files. `cache/reference/`
-  is the same for references. Deleting `cache/` is always safe: everything is read once
+  is the same for references. Deleting `cache/` is always safe while no impure job runs: everything is read once
   (and a fetched file given another name is downloaded again).
 
 The project around the store holds `xin.json` (the graph), `xin.lock` (pins) and

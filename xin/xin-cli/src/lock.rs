@@ -51,8 +51,8 @@ pub(crate) enum LockCmd {
     },
     /// Take a directory as the output of a netbuild or an impure job, without running it.
     ///
-    /// An impure job's result comes this way: run what it says yourself, where it can run, and
-    /// adopt what that wrote. For a netbuild: data a source served damaged and that you repaired
+    /// For an impure job whose result was made elsewhere, not by `xin run`: run what it says
+    /// yourself, where it can run, and adopt what that wrote. For a netbuild: data a source served damaged and that you repaired
     /// yourself, while the source can't give it again. The directory holds the output as the job
     /// would have left it, file names included (`xin job show <job>` names the old output, to
     /// compare). The data is copied into the store (a reflink where the file system can), becomes
@@ -64,24 +64,20 @@ pub(crate) enum LockCmd {
     /// `oh=`.
     Adopt {
         /// The job id of the netbuild or impure job, or `ih_…` from its `waiting` or `FAILED`
-        /// line: for a job whose result the graph program reads, which is in no graph until
-        /// the program has it, or to be sure for which inputs the result is.
+        /// line, to be sure for which inputs the result is: the program may have changed since.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// A directory: the output as the job would have left it, with the same file
         /// names (its script writes into its output directory). A single file is refused: put
         /// it into a directory under the name the job gives it.
         path: PathBuf,
-        /// With `ih_…`: the lock to pin it in, that of a nested project if the job is of one.
-        #[arg(long)]
-        lock: Option<PathBuf>,
     },
 }
 
 /// `xin lock …`.
 pub(crate) fn run(cx: &Ctx, cmd: LockCmd) -> Res<ExitCode> {
     let lock = match &cmd {
-        LockCmd::Adopt { job, path, lock } => return adopt(cx, job, path, lock.as_deref()),
+        LockCmd::Adopt { job, path } => return adopt(cx, job, path),
         LockCmd::List { lock } | LockCmd::Show { lock, .. } | LockCmd::Update { lock, .. } => lock,
     };
     let elsewhere = match &cmd {
@@ -160,7 +156,7 @@ pub(crate) fn run(cx: &Ctx, cmd: LockCmd) -> Res<ExitCode> {
 
 /// The lock with the pins of `job`, and its id there: those of a nested project's jobs are in its
 /// own (D-205), says the graph next to `lock`.
-fn home(lock: &Path, job: &str) -> (PathBuf, String) {
+pub(crate) fn home(lock: &Path, job: &str) -> (PathBuf, String) {
     let root = lock.parent().unwrap_or(Path::new(""));
     let graph = fs::read_to_string(root.join("xin.json")).ok();
     match graph
@@ -225,9 +221,9 @@ fn adoptee(cx: &Ctx, job: &str) -> Res<Adoptee> {
     })
 }
 
-/// The netbuild or impure job whose recipe hash starts with `hex` (D-197): a build for the
-/// program's reads is in no graph or snapshot, but its recipe is in the store.
-fn adoptee_by_recipe(cx: &Ctx, store: &Store, hex: &str, lock: Option<&Path>) -> Res<Adoptee> {
+/// The netbuild or impure job whose recipe hash starts with `hex` (D-197): the graph may have
+/// moved on since, but the recipe is in the store.
+fn adoptee_by_recipe(cx: &Ctx, store: &Store, hex: &str) -> Res<Adoptee> {
     let hex = hex.to_ascii_lowercase();
     if hex.len() < 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(err!("ih_{hex}: not a hash (at least 4 hex characters)"));
@@ -270,15 +266,12 @@ fn adoptee_by_recipe(cx: &Ctx, store: &Store, hex: &str, lock: Option<&Path>) ->
             ));
         }
     };
-    let outer = match lock {
-        Some(l) => l.to_owned(),
-        None => cx.lock().with_context(|| {
-            format!(
-                "{}: not a project store (<project>/.xin/store): name the lock (--lock)",
-                cx.store_path.display()
-            )
-        })?,
-    };
+    let outer = cx.lock().with_context(|| {
+        format!(
+            "{}: not a project store (<project>/.xin/store), so it has no xin.lock to pin it in",
+            cx.store_path.display()
+        )
+    })?;
     // The latest build's jobs with it, for the pin's name and its lock.
     let ours = Value::id(ih);
     let id = match store.history().pass()?.last() {
@@ -290,11 +283,11 @@ fn adoptee_by_recipe(cx: &Ctx, store: &Store, hex: &str, lock: Option<&Path>) ->
         None => None,
     };
     let (lock, id) = match id {
-        Some(id) if lock.is_none() => {
+        Some(id) => {
             let (lock, theirs) = home(&outer, &id);
             (lock, Some(theirs))
         }
-        _ => (outer, None),
+        None => (outer, None),
     };
     Ok(Adoptee {
         kind,
@@ -320,17 +313,14 @@ fn unpinned(store: &Store, ih: &Ih) -> Res<Option<JobKind>> {
 }
 
 /// `xin lock adopt <job> <path>` (D-159, D-197).
-fn adopt(cx: &Ctx, job: &str, path: &Path, lock: Option<&Path>) -> Res<ExitCode> {
+fn adopt(cx: &Ctx, job: &str, path: &Path) -> Res<ExitCode> {
     let store;
     let b = match job.strip_prefix("ih_") {
         Some(hex) => {
             store = cx.open()?;
-            adoptee_by_recipe(cx, &store, hex, lock)?
+            adoptee_by_recipe(cx, &store, hex)?
         }
         None => {
-            if lock.is_some() {
-                return Err(err!("--lock is for ih_…: a job of the graph has its lock"));
-            }
             let b = adoptee(cx, job)?;
             store = cx.open()?;
             b

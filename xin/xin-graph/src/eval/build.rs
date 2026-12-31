@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use xin_sandbox::{BuildJob, Hints, Input, JobKind, Limits, Ref, Status as BuildStatus};
-use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed_as};
+use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed, passed_as};
 
 use super::estimates::Learned;
-use super::{Context, NodeResult, Settled, Status, check, failed_ih};
+use super::{Context, ImpureEvent, NodeResult, Settled, Status, check, failed_ih};
 use crate::format::{BuildNode, InputExpr, RefExpr};
 
 /// A build node whose inputs are known: its job and IH.
@@ -86,6 +86,60 @@ pub(super) struct Built {
     pub(super) pin: Option<(Value, Oh)>,
     /// An ephemeral job run again (D-115): the outputs it was to make, and for whom.
     pub(super) remake: Option<(BTreeMap<String, Oh>, String)>,
+    /// An impure job's right to run (D-197), given up once its result is pinned.
+    pub(super) alone: Option<xin_store::Alone>,
+}
+
+impl Built {
+    /// A build that ended as `result` without a run.
+    pub(super) fn not_run(
+        result: NodeResult,
+        remake: Option<(BTreeMap<String, Oh>, String)>,
+    ) -> Self {
+        Built {
+            result,
+            oom: None,
+            used: None,
+            pin: None,
+            remake,
+            alone: None,
+        }
+    }
+}
+
+/// Before a build runs: of an impure job (D-197), the right to be its recipe's only run in the
+/// store, held as long as it runs; or how it ends without one, as another process runs it, or
+/// did since it was looked up and pinned the result in `lock`.
+pub(super) fn before_run(
+    cx: &Context,
+    r: &Ready,
+    lock: &Path,
+) -> Result<Option<xin_store::Alone>, Box<NodeResult>> {
+    if r.job.kind != JobKind::Impure {
+        return Ok(None);
+    }
+    let recipe = r.job.recipe().encode_with_id::<Ih>().1;
+    let waiting = |gone| Box::new(Ok((Status::Waiting { ih: recipe, gone }, None)));
+    let alone = match cx.store.run_alone(&recipe, &r.id) {
+        Ok(Ok(a)) => a,
+        Ok(Err(_)) => return Err(waiting(None)),
+        Err(e) => return Err(Box::new(Err(passed(e)))),
+    };
+    let pins = LockFile::load(lock).map_err(|e| Box::new(Err(passed(e))))?;
+    let Some(oh) = output_pin(&pins, r.job.kind, &recipe) else {
+        return Ok(Some(alone));
+    };
+    if !cx.store.available(&oh) {
+        return Err(waiting(Some(oh)));
+    }
+    let cached = Status::Cached {
+        ih: r.job.kind.ih(&oh),
+        outputs: [("out".to_owned(), oh)].into(),
+        from: None,
+        into: None,
+    };
+    let value = [("out".to_owned(), Ref::Object(oh))].into();
+    Err(Box::new(Ok((cached, Some(value)))))
 }
 
 /// Run a build that missed, pinned to `cpus` (on a task's thread).
@@ -115,6 +169,7 @@ pub(super) fn build_task(
         used,
         pin,
         remake,
+        alone: None,
     }
 }
 
@@ -230,6 +285,7 @@ fn run_build_node(
         expected: r.expected,
         check: check::session(cx, &r.id),
         cpu: check::cpu(cx, &r.id),
+        holes: None,
     };
     // A host still running its prelude: wait for it (or run cold if the job is cancelled).
     if let Some(h) = r.fork.as_ref().and_then(|f| f.host.as_ref()) {
@@ -275,6 +331,19 @@ fn run_build_inner(
     used: &std::cell::Cell<Option<Learned>>,
 ) -> NodeResult {
     let ih = r.ih;
+    let mut hints = hints;
+    let on = cx.impure.map(|i| i.on);
+    if b.kind == JobKind::Impure {
+        match b.holes.open() {
+            Ok(opened) => {
+                if let Some(on) = on {
+                    on(&r.id, ImpureEvent::Runs(&opened));
+                }
+                hints.holes = Some(Arc::new(opened));
+            }
+            Err(why) => return failed_ih(Some(ih), why),
+        }
+    }
     // Placement (D-43): the outputs go to an attached store.
     let target = match cx.target(b.store.as_deref()) {
         Ok(s) => s,
@@ -294,6 +363,9 @@ fn run_build_inner(
             return failed_ih(Some(ih), why);
         }
     };
+    if let (Some(on), Some(info)) = (on, o.info.as_ref().filter(|i| !i.ok())) {
+        on(&r.id, ImpureEvent::InfoFailed(info));
+    }
     Ok(match o.status {
         BuildStatus::Built { outputs, claim } => {
             // A forked run used less than a cold one (the prelude is the host's): estimates

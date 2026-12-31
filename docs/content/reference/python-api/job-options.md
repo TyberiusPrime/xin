@@ -80,6 +80,17 @@ Where the job's outputs are kept, and what else a run records. Not for an impure
 | [`hosts`](#hosts) | – | The servers the job downloads from: `"example.org"`, or a list. |
 | [`secrets`](#secrets) | – | The secrets the job reads ([`xin.secret`](jobs.md#secret)), each a read-only file `/run/secrets/<name>`. |
 
+## Only for `impure`
+
+What the job gets of the machine it runs on. The rest of its sandbox is a build's. Changing them never runs the job again; each run records what they came to.
+
+| Option | Default | |
+|---|---|---|
+| [`host_paths`](#host_paths) | – | Files, directories and devices of the machine, at their own places: absolute paths, or globs, `["/dev/nvidia*", "/run/opengl-driver"]`. |
+| [`host_env`](#host_env) | – | Variables passed on from the environment xin was started in, if they are set there: `["CUDA_VISIBLE_DEVICES"]`. |
+| [`network`](#network) | `False` | The machine's network, as a `netbuild` has it: for a license server, say. |
+| [`info`](#info) | – | A shell command run in the same sandbox before the script, whose output is recorded: `"cat /proc/driver/nvidia/version"`. |
+
 ## Each option
 
 ### `script` {#script}
@@ -319,3 +330,43 @@ secrets: Secret | str | Sequence[Secret | str]
 The secrets the job reads ([`xin.secret`](jobs.md#secret)), each a read-only file `/run/secrets/<name>`. Those
 written into the script (`{token}`) need not be named here. Their names are part of the
 recipe, their values aren't.
+
+### `host_paths` {#host_paths}
+
+```python
+host_paths: str | Sequence[str]
+```
+
+Files, directories and devices of the machine, at their own places: absolute paths, or
+globs, `["/dev/nvidia*", "/run/opengl-driver"]`. Devices can be used, everything else is read-only. What a
+path into `/nix/store` needs comes along. A pattern that matches nothing when the job starts is an
+error; so is a path that would hide the sandbox's own (`/etc`, `/tmp`, `/proc`, …).
+
+### `host_env` {#host_env}
+
+```python
+host_env: str | Sequence[str]
+```
+
+Variables passed on from the environment xin was started in, if they are set there:
+`["CUDA_VISIBLE_DEVICES"]`. Their values are recorded, so none that are secret. What
+should change the result belongs in `env`.
+
+### `network` {#network}
+
+```python
+network: bool
+```
+
+The machine's network, as a `netbuild` has it: for a license server, say.
+
+Default: `False`.
+
+### `info` {#info}
+
+```python
+info: str
+```
+
+A shell command run in the same sandbox before the script, whose output is recorded:
+`"cat /proc/driver/nvidia/version"`. It may take a minute; if it fails, that is a warning.

@@ -102,6 +102,7 @@ impl Project {
             drain: None,
             exit: None,
             plan: None,
+            impure: None,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let t = g.target(&targets).unwrap();
@@ -1357,6 +1358,7 @@ fn independent_jobs_run_in_parallel() {
             drain: None,
             exit: None,
             plan: None,
+            impure: None,
         };
         let t = std::time::Instant::now();
         let mut finished = vec![];
@@ -1430,6 +1432,7 @@ fn independent_jobs_run_in_parallel() {
         drain: None,
         exit: None,
         plan: None,
+        impure: None,
     };
     let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
     assert!(
@@ -1769,6 +1772,7 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         drain: None,
         exit: None,
         plan: None,
+        impure: None,
     };
     let (feed, versions) = std::sync::mpsc::channel();
     let (events, seen) = std::sync::mpsc::channel::<String>();
@@ -2316,6 +2320,7 @@ fn jobs_with_a_prelude_share_a_host() {
         drain: None,
         exit: None,
         plan: None,
+        impure: None,
     };
     let budget = Budget {
         cpus: vec![0, 1],
@@ -2497,6 +2502,7 @@ fn an_interrupt_cancels_what_runs_and_reports_the_version() {
         drain: None,
         exit: None,
         plan: None,
+        impure: None,
     };
     let (_feed, versions) = std::sync::mpsc::channel();
     let mut watch = Feed(std::sync::Mutex::new(versions));
@@ -2569,6 +2575,7 @@ fn a_drain_finishes_what_runs_and_starts_nothing() {
         drain: Some(&drain),
         exit: None,
         plan: None,
+        impure: None,
     };
     let snapshot = |n: &[u8]| Some(Snap::new(xin_store::Digest::of(n)));
     let (feed, versions) = std::sync::mpsc::channel();
@@ -2664,6 +2671,7 @@ fn a_lifted_drain_carries_on_and_exit_ends_a_watch() {
         drain: Some(&drain),
         exit: Some(&exit),
         plan: None,
+        impure: None,
     };
     let (_feed, versions) = std::sync::mpsc::channel();
     let mut watch = Feed(std::sync::Mutex::new(versions));
@@ -2830,6 +2838,7 @@ fn work_done_again_is_shown_as_running() {
         drain: None,
         exit: None,
         plan: None,
+        impure: None,
     };
     let e = evaluate_with(&cx, &g, &[], Budget::detect(), &mut |_, _| {}).unwrap();
     assert!(e.ok(), "{:?}", e.nodes);

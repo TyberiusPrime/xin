@@ -14,7 +14,7 @@ use xin_remote::{FetchError, Fetched};
 use xin_sandbox::{JobKind, Ref};
 use xin_store::{ClaimOutcome, Forbidden, Ih, Oh, Pass, Report, StoreError, passed};
 
-use super::build::{Built, Ready, build_task, job_objects, output_pin_value};
+use super::build::{Built, Ready, before_run, build_task, job_objects, output_pin_value};
 use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_outputs, put_recipe};
@@ -556,10 +556,13 @@ impl<'a, 'f> Engine<'a, 'f> {
         task
     }
 
-    /// The servers a queued fetch or netbuild asks (D-121).
+    /// The servers a queued fetch or netbuild asks (D-121). Impure jobs run one at a time, as if
+    /// they all asked one: what they share of the host (a GPU) isn't accounted for (D-197).
     fn hosts_of(&self, id: &str) -> BTreeSet<String> {
         match &self.run.graph().nodes[id] {
             Node::Fetch { spec, .. } => spec.hosts(),
+            // No server's name.
+            Node::Build(b) if b.kind == JobKind::Impure => [" impure".to_owned()].into(),
             Node::Build(b) => b.hosts.clone(),
             _ => BTreeSet::new(),
         }
@@ -625,11 +628,17 @@ impl<'a, 'f> Engine<'a, 'f> {
     }
 
     fn finish(&mut self, id: String, s: Status, v: Option<BTreeMap<String, Ref>>) {
+        let unnamed = matches!(s, Status::Waiting { .. }) && !self.may_run(&id);
         for twin in self.twins.done(&id) {
             match twin {
                 // Its result is found, or its pin. With other resources, a job that failed is
                 // tried again: more memory may be all it lacked.
-                Twin::Build(r) if s.ok() || self.other_resources(&id, &r.id) => {
+                // An impure job may run under one name and not under the other (D-197).
+                Twin::Build(r)
+                    if s.ok()
+                        || self.other_resources(&id, &r.id)
+                        || (unnamed && self.may_run(&r.id)) =>
+                {
                     self.run.sched.lookups.push(*r);
                 }
                 Twin::Leaf(id) if s.ok() => {
@@ -666,9 +675,15 @@ impl<'a, 'f> Engine<'a, 'f> {
     fn other_resources(&self, a: &str, b: &str) -> bool {
         let nodes = &self.run.graph().nodes;
         match (&nodes[a], &nodes[b]) {
-            (Node::Build(a), Node::Build(b)) => a.resources != b.resources,
+            (Node::Build(a), Node::Build(b)) => a.resources != b.resources || a.holes != b.holes,
             _ => false,
         }
+    }
+
+    /// Does the command line name the impure job `id` (D-197)?
+    fn may_run(&self, id: &str) -> bool {
+        let graph = self.run.graph();
+        self.cx.impure.is_some_and(|i| (i.may)(graph, id))
     }
 
     /// Whether the ready leaf `id` starts now: not while another one like it is under way (D-201).
@@ -987,8 +1002,11 @@ impl<'a, 'f> Engine<'a, 'f> {
     fn decided(&mut self, mut ready: Ready, hit: Hit) {
         let cx = self.cx;
         let Some((s, v)) = hit else {
-            // An impure job doesn't run (D-197).
-            if ready.job.kind == JobKind::Impure {
+            // An impure job runs only where it is named (D-197), and never in place of a pinned
+            // result that is gone: another run would give another.
+            if ready.job.kind == JobKind::Impure
+                && (ready.expected.is_some() || !self.may_run(&ready.id))
+            {
                 let ih = ready.job.recipe().encode_with_id::<Ih>().1;
                 let gone = ready.expected;
                 self.finish(ready.id, Status::Waiting { ih, gone }, None);
@@ -1256,10 +1274,17 @@ impl<'a, 'f> Engine<'a, 'f> {
             self.run.tasks.insert(task, r.id.clone());
         }
         let snapshot = self.run.version.snapshot;
+        let lock = super::pins::path_of(cx, self.run.graph(), &r.id);
         let tx = self.tx.clone();
         self.spawn(scope, move || {
             let id = r.id.clone();
-            let built = build_task(cx, forbidden, r, &b, cpus, snapshot, cancel);
+            let built = match before_run(cx, &r, &lock) {
+                Ok(alone) => Built {
+                    alone,
+                    ..build_task(cx, forbidden, r, &b, cpus, snapshot, cancel)
+                },
+                Err(result) => Built::not_run(*result, r.remake.clone()),
+            };
             let _ = tx.send(Done::Build {
                 task,
                 id,
@@ -1571,11 +1596,19 @@ impl<'a, 'f> Engine<'a, 'f> {
             used,
             pin,
             remake,
+            alone,
         } = built;
         // Pinned whether or not this version still wants it (as for leaves).
         if let Some((key, oh)) = pin {
             self.pins
                 .pin(&self.run.version.graph, id, &key, output_pin_value(&oh));
+            // An impure job's run may have taken a day (D-197): written now, and before
+            // another process may run it.
+            if alone.is_some()
+                && let Err(e) = self.pins.save()
+            {
+                self.fatal.get_or_insert(e);
+            }
         }
         if let Some(l) = used
             && let Some(Node::Build(b)) = self.run.graph().nodes.get(id)

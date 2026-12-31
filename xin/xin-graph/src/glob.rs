@@ -2,6 +2,8 @@
 //! within a segment, `?` one character, `**` as a whole segment zero or more segments
 //! (`a/**/b` matches `a/b`; a trailing `/**` everything below, not the node itself).
 
+pub use globset::GlobMatcher;
+
 /// Does `s` contain glob characters (so it is a pattern, not a job id)?
 pub fn is_glob(s: &str) -> bool {
     s.contains(['*', '?'])

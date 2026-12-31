@@ -32,6 +32,14 @@ fn lock_of(cx: &Context, project: &str) -> PathBuf {
     }
 }
 
+/// The lock file with the pins of node `id`.
+pub(super) fn path_of(cx: &Context, graph: &Graph, id: &str) -> PathBuf {
+    match graph.nested.get(id) {
+        Some(n) => lock_of(cx, &n.project),
+        None => cx.lock.to_owned(),
+    }
+}
+
 impl Pins {
     pub(super) fn load(cx: &Context, graph: &Graph) -> Result<Self, Report<EvalError>> {
         let mut pins = Pins {

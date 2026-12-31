@@ -55,7 +55,7 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
   with the same spec share one. A changed URL or expression is a new key.
 - `kind` and `pin`: `fetch` (`sha256`, or `commit` for git), `nix` (the flake's locked
   reference and the store paths), `reference` (the data's hash, `oh`), `netbuild` (the
-  output's hash, `oh`; keyed by its recipe), `impure` (the same, of what `xin lock adopt` took).
+  output's hash, `oh`; keyed by its recipe), `impure` (the same, of its run or of what `xin lock adopt` took).
 - `used_by` lists the job ids that used the pin. It's a note for people, not part of the key.
 
 `xin lock list` shows the pins; `xin lock update <jobs>` or `--all` forgets them. Builds never
@@ -132,7 +132,7 @@ How a job ended, in a build's output, in snapshots and in `xin job history`:
 | `failed` | the job failed |
 | `skipped` | something it needs didn't succeed |
 | `held` | `xin watch` ran the job's own watcher in its place (`watch=`), or that of a job it needs, or it needs an impure job that is `waiting`: not built, and not wrong |
-| `waiting` | an [impure job](../../how-to/impure-jobs/) without a result: no build runs it, `xin lock adopt` gives it one. Not wrong |
+| `waiting` | an [impure job](../../how-to/impure-jobs/) without a result: `xin run` runs it, `xin lock adopt` takes a result made elsewhere. Not wrong |
 | `blocked` | its result has conflicting outputs from different runs: jobs that use it wait |
 | `differs` | a check downloaded again or reran a netbuild, and got something other than the pin |
 | `superseded` | `xin watch` took a newer version of the graph before it finished |
@@ -140,7 +140,7 @@ How a job ended, in a build's output, in snapshots and in `xin job history`:
 
 ## Exit codes
 
-| Code | `xin build` | `xin build -n` | `xin check` |
+| Code | `xin build`, `xin run` | `xin build -n`, `xin run -n` | `xin check` |
 |---|---|---|---|
 | 0 | all built | nothing to do | all reproduced |
 | 1 | something failed or is blocked, or an error | something would fail or is blocked, or an error | something differs or failed, or an error |
@@ -149,9 +149,8 @@ How a job ended, in a build's output, in snapshots and in `xin job history`:
 | 130 | interrupted, or stopped with `x` | | interrupted, or stopped with `x` |
 
 A stopped build or check ends with 130 whatever else happened. Of the others the lowest that applies
-is used: a failure hides that something waits. A program that stops because it
-reads an impure job without a result is an error (1): there is no graph to build. Other commands end
-with 0 or 1, or 2 for a bad command line, unless their page says otherwise.
+is used: a failure hides that something waits. Other commands end with 0 or 1, or 2 for a bad command
+line, unless their page says otherwise.
 
 ## Environment variables
 

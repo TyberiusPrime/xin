@@ -17,7 +17,7 @@ use serde_json::Value as J;
 use serde_path_to_error::Segment;
 use xin_sandbox::cpu::Model;
 use xin_sandbox::fork::{Fork, Part};
-use xin_sandbox::{Arg, ArgPart, FetchSpec, JobKind, Select, Unpack, split_script};
+use xin_sandbox::{Arg, ArgPart, FetchSpec, Holes, JobKind, Select, Unpack, split_script};
 use xin_store::{Digest, NixPath, Oh, Value};
 
 pub const FORMAT_VERSION: u64 = 1;
@@ -371,6 +371,12 @@ pub struct BuildNode {
     /// `meta.watch` (D-208): a script that `xin watch` can run in the job's place, a tool's own
     /// watcher. Not hashed.
     pub watch: Option<String>,
+    /// An impure job's `meta.host_paths`, `host_env`, `network` and `info` (D-197): what its
+    /// sandbox has of the host. Not hashed.
+    pub holes: Holes,
+    /// Of an impure job, the hash of its `drv` as the graph has it (inputs by name), for its
+    /// grant (D-197).
+    pub written: Option<Digest>,
     /// `drv.args` (D-134): the arguments after the script or command, resolved into the
     /// recipe's argv when the inputs are known. With a `script`, `argv` already ends in `$0`.
     pub args: Vec<Arg>,
@@ -750,6 +756,7 @@ impl Node {
                 b.resources = Resources::default();
                 (b.store, b.group, b.fork, b.watch) = (None, None, None, None);
                 (b.trace, b.ephemeral) = (false, false);
+                (b.holes, b.written) = (Holes::default(), None);
                 b.hosts.clear();
             }
             Node::Fetch {
@@ -1132,6 +1139,27 @@ struct BuildMeta {
     hosts: Vec<String>,
     /// Only a build's (D-208).
     watch: Option<String>,
+    /// Only an impure job's, and the next three (D-197).
+    #[serde(default)]
+    host_paths: Vec<String>,
+    #[serde(default)]
+    host_env: Vec<String>,
+    #[serde(default)]
+    network: bool,
+    info: Option<String>,
+}
+
+impl BuildMeta {
+    /// The first field only an impure job has, if any is given.
+    fn hole(&self) -> Option<&'static str> {
+        let given = [
+            !self.host_paths.is_empty(),
+            !self.host_env.is_empty(),
+            self.network,
+            self.info.is_some(),
+        ];
+        HOLES.into_iter().zip(given).find(|h| h.1).map(|h| h.0)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1219,6 +1247,9 @@ pub const KINDS: [&str; 8] = [
 const IMPURE_NOT_DRV: [&str; 3] = ["outputs", "oh", "secrets"];
 const IMPURE_NOT_META: [&str; 6] = ["store", "trace", "fork", "ephemeral", "hosts", "watch"];
 
+/// What only an impure job has (D-197): the holes in its sandbox.
+const HOLES: [&str; 4] = ["host_paths", "host_env", "network", "info"];
+
 /// The fields of `kind`'s `drv` and `meta`; `None` for an unknown kind. A build has no `oh`
 /// or `secrets`,
 /// a netbuild no `outputs` or `fork`, a build no `hosts`, an impure job none of these
@@ -1234,11 +1265,14 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
     let (drv, meta) = match kind {
         "build" => (
             without(fields_of::<BuildDrv>(), &["oh", "secrets"]),
-            without(fields_of::<BuildMeta>(), &["hosts"]),
+            without(fields_of::<BuildMeta>(), &[&["hosts"], &HOLES[..]].concat()),
         ),
         "netbuild" => (
             without(fields_of::<BuildDrv>(), &["outputs"]),
-            without(fields_of::<BuildMeta>(), &["fork", "watch"]),
+            without(
+                fields_of::<BuildMeta>(),
+                &[&["fork", "watch"], &HOLES[..]].concat(),
+            ),
         ),
         "impure" => (
             without(fields_of::<BuildDrv>(), &IMPURE_NOT_DRV),
@@ -1871,6 +1905,7 @@ fn parse_node(
                     "only for a netbuild: a build has no network",
                 );
             }
+            no_holes(id, &m)?;
             Node::Build(Box::new(parse_build(id, d, m, defaults, stores, remotes)?))
         }
         "literal" => {
@@ -1884,6 +1919,7 @@ fn parse_node(
             if d.outputs.is_some() {
                 return invalid(at("outputs"), "a netbuild has one output, `out`");
             }
+            no_holes(id, &m)?;
             let expect = match &d.oh {
                 None => None,
                 Some(s) => match Oh::parse(s) {
@@ -1911,6 +1947,10 @@ fn parse_node(
             }))
         }
         "impure" => {
+            let written: Value = xin_store::to_value(&drv).map_err(|e| FormatError::Invalid {
+                at: format!("{id}.drv"),
+                why: e.to_string(),
+            })?;
             let (d, m): (BuildDrv, BuildMeta) = node_parts(id, drv, raw.meta)?;
             if d.outputs.is_some() {
                 return invalid(at("outputs"), "an impure job has one output, `out`");
@@ -1931,9 +1971,18 @@ fn parse_node(
             if let Some(k) = first(&meta_has) {
                 return invalid(format!("{id}.meta.{k}"), "not for an impure job");
             }
+            let holes = parse_holes(&|k| format!("{id}.meta.{k}"), &m)?;
             let b = parse_build(id, d, m, defaults, stores, remotes)?;
+            if let Some(k) = holes.host_env.iter().find(|k| b.env.contains_key(*k)) {
+                return invalid(
+                    format!("{id}.meta.host_env"),
+                    format!("{k:?} is in `env` too"),
+                );
+            }
             Node::Build(Box::new(BuildNode {
                 kind: JobKind::Impure,
+                holes,
+                written: Some(Digest::of(&written.encode())),
                 // Its result is adopted into the project store, whatever the default is.
                 store: None,
                 ..b
@@ -1945,6 +1994,33 @@ fn parse_node(
                 format!("unknown kind {other:?} ({})", KINDS.join(", ")),
             );
         }
+    })
+}
+
+/// A build or netbuild has no holes in its sandbox (D-197).
+fn no_holes(id: &str, m: &BuildMeta) -> Result<()> {
+    match m.hole() {
+        None => Ok(()),
+        Some(k) => invalid(format!("{id}.meta.{k}"), "only for an impure job"),
+    }
+}
+
+/// An impure job's holes (D-197).
+fn parse_holes(at: &dyn Fn(&str) -> String, m: &BuildMeta) -> Result<Holes> {
+    let set = |k: &str, given: &[String], check: fn(&str) -> Result<(), String>| {
+        for g in given {
+            check(g).or_else(|why| invalid(at(k), why))?;
+        }
+        Ok::<_, FormatError>(given.iter().cloned().collect::<BTreeSet<String>>())
+    };
+    if m.info.as_ref().is_some_and(|i| i.trim().is_empty()) {
+        return invalid(at("info"), "an empty command");
+    }
+    Ok(Holes {
+        host_paths: set("host_paths", &m.host_paths, xin_sandbox::holes::check_path)?,
+        host_env: set("host_env", &m.host_env, xin_sandbox::holes::check_env)?,
+        network: m.network,
+        info: m.info.clone(),
     })
 }
 
@@ -2354,6 +2430,8 @@ fn parse_build(
         secrets,
         fork,
         watch: m.watch,
+        holes: Holes::default(),
+        written: None,
         args,
     })
 }
@@ -2901,6 +2979,61 @@ mod tests {
         }
     }
 
+    /// D-197: what its sandbox has of the host is no part of its recipe, and of no other job.
+    #[test]
+    fn an_impure_job_has_holes() {
+        let graph = |kind: &str, meta: &str| {
+            parse(&format!(
+                r#"{{"xin":1,"nodes":{{"a":{{"kind":"ingest","drv":{{"path":"x"}}}},
+                "b":{{"kind":"{kind}","drv":{{"base":"a","script":"true","env":{{"K":"v"}}}},"meta":{{{meta}}}}}
+                }}}}"#
+            ))
+        };
+        let of = |meta: &str| match graph("impure", meta).unwrap().nodes["b"].clone() {
+            Node::Build(b) => *b,
+            _ => unreachable!(),
+        };
+        let meta = r#""host_paths":["/dev/nvidia*","/run/x"],"host_env":["GPU"],"network":true,"info":"smi""#;
+        let (with, without) = (of(meta), of(""));
+        assert!(without.holes.is_empty());
+        assert!(with.holes.network && with.holes.host_paths.contains("/dev/nvidia*"));
+        assert_eq!(with.holes.info.as_deref(), Some("smi"));
+        assert!(with.same_recipe(&without));
+        for kind in ["build", "netbuild"] {
+            for m in meta.split_inclusive("]").chain([r#""info":"x""#]) {
+                let m = m
+                    .trim_start_matches(',')
+                    .split(r#","info""#)
+                    .next()
+                    .unwrap();
+                let e = graph(kind, m).unwrap_err().to_string();
+                assert!(e.ends_with(": only for an impure job"), "{e}");
+            }
+        }
+        for (m, why) in [
+            (
+                r#""host_paths":["/etc"]"#,
+                "b.meta.host_paths: /etc: it would hide",
+            ),
+            (
+                r#""host_paths":["dev"]"#,
+                "b.meta.host_paths: \"dev\": expected an absolute",
+            ),
+            (
+                r#""host_env":["PATH"]"#,
+                "b.meta.host_env: \"PATH\": the sandbox sets",
+            ),
+            (
+                r#""host_env":["K"]"#,
+                "b.meta.host_env: \"K\" is in `env` too",
+            ),
+            (r#""info":" ""#, "b.meta.info: an empty command"),
+        ] {
+            let e = graph("impure", m).unwrap_err().to_string();
+            assert!(e.starts_with(why), "{e}");
+        }
+    }
+
     #[test]
     fn field_tables() {
         let table: Vec<String> = KINDS
@@ -2913,7 +3046,7 @@ mod tests {
         insta::assert_snapshot!(table.join("\n"), @r"
         build: drv script argv args base inputs path outputs env salt list_env cpu | meta resources store group trace fork ephemeral watch
         fetch: drv url git sha256 unpack strip name rev submodules user_agent headers | meta store ephemeral
-        impure: drv script argv args base inputs path env salt list_env cpu | meta resources group
+        impure: drv script argv args base inputs path env salt list_env cpu | meta resources group host_paths host_env network info
         ingest: drv path name | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv args base inputs path oh env salt list_env cpu secrets | meta resources store group trace ephemeral hosts
@@ -3326,7 +3459,7 @@ mod tests {
         l.drv.files.a: invalid type: integer `1`, expected a string
         l.drv.executable: "b" is not one of the files
         a.drv: unknown field `resources`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `cpu`, `secrets`
-        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`, `watch`
+        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`, `watch`, `host_paths`, `host_env`, `network`, `info`
         a.drv.list_env: invalid type: string "no", expected a boolean
         a.drv.cpu: no CPU "zen9" (known: nehalem, haswell, zen3)
         a.drv.cpu: invalid type: integer `4`, expected a string

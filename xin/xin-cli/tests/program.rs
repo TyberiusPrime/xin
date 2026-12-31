@@ -577,6 +577,51 @@ for kind, td in [("build", _core.BuildFields), ("netbuild", _core.NetbuildFields
     assert!(o.status.success(), "{}", text(&o));
 }
 
+/// D-197: the program can't read what comes from an impure job, at any distance, nor import
+/// it; other reads go on.
+#[test]
+fn a_program_reads_nothing_from_impure_jobs() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import asyncio
+import xin
+
+sh = xin.with_base(xin.ingest("base"))
+hits = sh.impure("gpu/hits", script=t"search > hits.tsv")
+table = sh.build("table", script=t"cat {hits}/hits.tsv > t")
+note = xin.literal("note", "fine", filename="note")
+
+async def main():
+    got = await asyncio.gather(*(xin.read_text(n) for n in (hits, table, note)), return_exceptions=True)
+    for g in got:
+        print("GOT", g)
+    try:
+        xin.use(hits)
+    except xin.XinError as e:
+        print("USE", e)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for want in [
+        "GOT gpu/hits is an impure job: the program can't read its output, as no build runs the job.",
+        "GOT gpu/hits is an impure job: the program can't read what table makes from its output,",
+        "GOT fine",
+        "USE gpu/hits is an impure job",
+        "xinfile.py:5",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+}
+
 /// `xin.netbuild` and a builder's `netbuild` (D-83): kind `netbuild`, one output, `oh` in `drv`.
 #[test]
 fn netbuild_nodes() {

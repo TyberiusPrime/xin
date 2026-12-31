@@ -242,7 +242,7 @@ declaration, with its own record schema, identity rule and execution path:
 | `nix` | Nix's | a flake (+ attr or expr), or an expr over store objects (D-84) | the resulting store path(s) | Nix evaluates and builds; xin pins (D-23) and imports (D-14, D-35) |
 | `netbuild` | yes | store objects | its output's OH (D-83) | user code in the sandbox, with network |
 | `literal` | n/a | text in the graph | its OH | nothing runs: the files are written and committed (D-85) |
-| `impure` (declared and adopted; running it is proposed) | if declared | store objects, and declared paths and devices of the host | its output's OH (D-197) | user code in the sandbox with the declared holes, only when the command line says so |
+| `impure` | if declared | store objects, and declared paths and devices of the host | its output's OH (D-197) | user code in the sandbox with the declared holes, only when the command line says so |
 
 - Pinned and unpinned are two *states* of one `fetch` declaration. The lock file moves a fetch
   from one state to the other. Downstream jobs never notice, because they key on the OH.
@@ -5725,7 +5725,7 @@ copies whatever is missing already, so all it took was a way to drop a copy by t
   resolve: that would read the records of each tool's closure in each build, also if nothing runs.
 
 **D-197. `impure`: a job with declared holes in its sandbox, run only when asked; no GPUs in
-build jobs** (step 1 of the order of work below is implemented, the rest proposed; refines D-2, D-30, D-83,
+build jobs** (steps 1 and 2 of the order of work below are implemented, the rest proposed; refines D-2, D-30, D-83,
 D-108, D-159). Build jobs see no GPU: the sandbox
 has bwrap's minimal `/dev` and no driver. It stays so:
 - **Results vary.** Many GPU reductions add floats in the order threads arrive, and kernels are chosen
@@ -5784,9 +5784,10 @@ job's author declares it, often a library: xinkit knows CUDA, xin knows no vendo
 **When it runs: only if the command line names it.** `xin build --run <glob>` and `xin watch --run
 <glob>` (repeatable). A program can't ask for it, nor can a setting: a library's job could
 declare `/home`, a run may take hours, and xin doesn't know who else uses the GPU. xin prints each
-run's holes: `gpu/hits  runs with: /dev/nvidia0 /dev/nvidiactl … /run/opengl-driver`.
+run's holes: `runs  gpu/hits  with: /dev/nvidia0 /dev/nvidiactl … /run/opengl-driver`.
 - One impure job at a time per xin, beside builds: its `resources` count for admission as a build's
-  do. One run per R in a store: a second is refused.
+  do. One run per R in a store (a lock in `cache/running/`): for a second xin the job waits, and it says which
+  process runs it.
 - **Under `xin watch`**, a change of its inputs cancels it, like any job (D-53).
 - **`xin run <job|glob>…`** is `xin build <those> --run <those>`, for a run beside an `xin watch`,
   which doesn't cancel it: watch says that a run for older inputs is going on. If the graph
@@ -5807,30 +5808,31 @@ what to name. It runs nothing and builds nothing; without arguments it lists all
   declared holes. `--run <job>@<grant>` runs it only if that is still its grant; else it waits, and
   xin says that it changed since. A plain id or glob takes the job as it is.
 - **A script from a file is in the grant by its content** (`script=xin.ingest("run.sh")`): editing it needs a
-  new decision, as editing one in the program does. If a job makes the file, there is no grant until
-  that is built, and the listing says so. Tools (`path`, `base`) and data stay in by name: an update of
+  new decision, as editing one in the program does. If a job, fetch or Nix node makes the file, there is no
+  grant, and the listing says so (built or not: its content isn't the project's to look at). Tools (`path`, `base`) and data stay in by name: an update of
   a tool needs none. So a grant is no protection from a tool, or from code the script takes from
   another input.
 - What a pattern comes to isn't in the grant: it differs between hosts, and is printed at each run.
 
-**Not named, and without a pin, it waits** (a new state): `waiting   gpu/hits  ih_…   impure: xin run
-gpu/hits` (until there is an `xin run`, the line names `xin lock adopt`). What needs it is `held`, as behind
+**Not named, and without a pin, it waits** (a new state): `waiting   gpu/hits  (ih_…)  impure: "xin run
+'gpu/hits'" runs it here, "xin lock adopt …" takes a result made elsewhere`. What needs it is `held`, as behind
 an extern (D-208), not `skipped`, which counts as something wrong; if another input failed, it is skipped. The rest goes on. It holds no CPUs, memory or
 task, and `xin watch` counts it as settled. The status line and the summary count it apart from failures.
 - With a pin, it is looked up like a netbuild (stores, remotes). Pinned, but its bytes are nowhere: that
   matters only once a job that runs needs them. Until then it is `known`, like any result; then it
-  waits, and says that the pinned result is gone. The same if an ephemeral job has to be made again from it.
-- A read of one that waits (D-67) fails like the read of a failed job, exit code 1: there is no graph to
-  build. The pin runs the program again, also when `xin watch` started with it (`until_loaded` looks at the lock).
-- **`xin lock adopt ih_…`** (also a prefix) adopts for a recipe hash: a job only the program's reads
-  built is in no graph or snapshot, so its id says nothing, but its recipe is in `d/`. Its `waiting` line
-  gives the command, with `--lock` for a nested project's (D-205). It also says for which inputs a
-  result is when the graph has moved on, which an id can't: `adopt <job>` takes the latest build's R.
+  waits, and says that the pinned result is gone. Naming it doesn't run it then, since another run may give
+  other bytes than the pin: `xin lock update`, then `xin run`. The same if an ephemeral job has to be made again from it.
+- **The program can't read one** (revised: step 1 let it, once there was a pin). A read (D-67) or `xin.use`
+  of an impure job, or of anything built from one, is an error, pinned or not. Else there would be no graph until
+  somebody ran the job, and nothing in it to name, inspect or grant; it needed its own ways to
+  adopt, to wake `xin watch` and to end a build, for little use. A job reads the result instead.
+- **`xin lock adopt ih_…`** (also a prefix) says for which inputs a result is when the graph has moved on, which
+  an id can't: `adopt <job>` takes the latest build's R. A nested project's job is adopted by its id (D-205).
 - **A first pin wakes `xin watch`.** New lock keys are ignored now (`lock_changes`, D-108), so that
   xin's own pins don't wake it. A new key that is the R of a waiting job, or of a netbuild that failed
   without a pin (the same gap for `xin lock adopt`), counts as a change.
 
-**Again, and elsewhere:**
+**Again, and elsewhere** (`--again`, `--take` and `--prepare` are not implemented):
 - `xin run --again` runs a pinned one. The same bytes: recorded. Others: reported, exit code 1, the
   object is kept and the pin stays; `--take oh_…` pins it. It's no conflict (the IH is the output's)
   and blocks nothing, so this is weaker than D-4, on purpose.
@@ -5853,7 +5855,7 @@ task, and `xin watch` counts it as settled. The status line and the summary coun
   130 wins; else the lowest nonzero one that applies: a failure hides that something waits.
 - **Order of work:** (0) try the holes on a real GPU: `tools/gpu_holes.fish`, done (below); (1) the node
   kind, `waiting`, exit code 3, waking `xin watch`, `xin lock adopt`: implemented (below); (2) `--run`, `xin run` and `xin
-  job impure`, with `host_paths`, `host_env`, `network`, `info`; (3) `devices`; (4) `--prepare`; (5) `cuda` in xinkit.
+  job impure`, with `host_paths`, `host_env`, `network`, `info`: implemented (below); (3) `devices`; (4) `--prepare`; (5) `cuda` in xinkit.
 - **Step 0's result** (NixOS, RTX 3090, driver 620.73.04 with the open kernel module): in a build's sandbox
   `libcuda` isn't found; with `/dev/nvidia*` bound as devices and `/run/opengl-driver` with its closure, it
   loads, finds the GPU and reports CUDA 13050. The CDI file `/run/cdi/nvidia-container-toolkit.json` is there.
@@ -5862,8 +5864,16 @@ task, and `xin watch` counts it as settled. The status line and the summary coun
   identified by their output), `Status::Waiting` in `xin-graph/src/eval`, `Transfers::by_hand` (outputs no run can
   make again), `ONLY_WAITING` in `xin-cli/src/build.rs`, `FileWatch::first_pins` in `watch.rs`, `adoptee_by_recipe` in
   `lock.rs`; tests: `an_impure_job_waits_…` and `a_collected_impure_result_…` in `xin-graph/tests/sim.rs`,
-  `an_adopted_result_…` in `xin-cli/tests/watch.rs`, `a_result_is_adopted_for_a_recipe_hash` in `lock.rs`. A node with
-  `host_paths`, `host_env`, `devices`, `network` or `info` is refused as unknown fields until step 2.
+  `an_adopted_result_…` in `xin-cli/tests/watch.rs`, `a_result_is_adopted_for_a_recipe_hash` in `lock.rs`.
+- **Step 2 as implemented:** `xin-sandbox/src/holes.rs` (the holes, what they come to, what is refused),
+  `Hints::holes` and `run_info` in `exec.rs`, `running.rs` in `xin-store` (the lock per R), `Impure` in
+  `xin-graph/src/eval` (`before_run` in `build.rs` reads `xin.lock` again under the lock), `xin-cli/src/impure.rs`
+  (`--run`, grants, the listing). A run's pin is saved when it ends, not with the build's others: a build stopped
+  later doesn't lose it. Tests: `impure_jobs_get_what_they_declare` in `xin-sandbox/tests/build.rs`,
+  `an_impure_job_runs_…` in `xin-graph/tests/sim.rs`, `xin-cli/tests/impure.rs`,
+  `a_program_reads_nothing_from_impure_jobs` in `program.rs`.
+- **Known limit:** an output that names the host's driver by its store path isn't tracked: the driver is no input,
+  so nothing keeps that path for it.
 - **Known limit:** the host's driver may need a newer glibc than the job's tools bring (an old nixpkgs
   pin). No sandbox setting helps; a newer pin does.
 - **Rejected:** a netbuild that always fails, plus `adopt` (it works, but says "failed" and claims a

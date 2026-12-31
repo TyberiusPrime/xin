@@ -161,7 +161,7 @@ pub enum Status {
     Skipped {
         because: String,
     },
-    /// An impure job without a result (D-197): a build doesn't run it. `ih`: its recipe, which
+    /// An impure job without a result (D-197): it runs only where the command line names it. `ih`: its recipe, which
     /// a result is pinned for. `gone`: its pinned output, whose bytes are nowhere. No
     /// success, but nothing went wrong either.
     Waiting {
@@ -376,6 +376,21 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Which impure jobs an evaluation runs (D-197); without, they wait for a result.
+pub struct Impure<'a> {
+    /// May this impure job of this graph run?
+    pub may: &'a (dyn Fn(&Graph, &str) -> bool + Sync),
+    /// Told about their runs, from the threads they run on.
+    pub on: &'a (dyn Fn(&str, ImpureEvent) + Sync),
+}
+
+pub enum ImpureEvent<'a> {
+    /// It runs, with this of the host.
+    Runs(&'a xin_sandbox::Opened),
+    /// Its `info` command went wrong; the job runs all the same.
+    InfoFailed(&'a xin_sandbox::Info),
+}
+
 pub struct Context<'a> {
     pub store: &'a Store,
     /// Runs builds: the sandbox's [`xin_sandbox::Supervisor`], or a simulator's.
@@ -411,6 +426,8 @@ pub struct Context<'a> {
     /// A dry run (D-147): nothing runs and nothing is written; what would be brought is noted
     /// here.
     pub plan: Option<&'a Plan>,
+    /// The impure jobs that run (D-197).
+    pub impure: Option<&'a Impure<'a>>,
 }
 
 /// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current

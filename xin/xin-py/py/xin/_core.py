@@ -852,8 +852,8 @@ class Builder:
         return _build(id, given, export, self if self.program is not None else None, kind="netbuild")
 
     def impure(self, id: str, *, export: Export = False, **fields: Unpack[ImpureFields]) -> Node:
-        """`xin.impure` with this builder's language and base: a job no build runs, whose result you
-        give it."""
+        """`xin.impure` with this builder's language and base: a job that needs something of the
+        machine, run only where you name it."""
         check_kwargs("Builder.impure", fields, ImpureFields.__optional_keys__)
         given: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
         if "base" not in given and self.base is not None:
@@ -1227,6 +1227,27 @@ class NetbuildOnlyFields(TypedDict, total=False):
     recipe, their values aren't."""
 
 
+class ImpureOnlyFields(TypedDict, total=False):
+    """Only for `impure`: what the job gets of the machine it runs on. The rest of its sandbox is a
+    build's. Changing them never runs the job again; each run records what they came to."""
+
+    host_paths: str | Sequence[str]
+    """Files, directories and devices of the machine, at their own places: absolute paths, or
+    globs, `["/dev/nvidia*", "/run/opengl-driver"]`. Devices can be used, everything else is read-only. What a
+    path into `/nix/store` needs comes along. A pattern that matches nothing when the job starts is an
+    error; so is a path that would hide the sandbox's own (`/etc`, `/tmp`, `/proc`, …)."""
+    host_env: str | Sequence[str]
+    """Variables passed on from the environment xin was started in, if they are set there:
+    `["CUDA_VISIBLE_DEVICES"]`. Their values are recorded, so none that are secret. What
+    should change the result belongs in `env`."""
+    network: bool
+    """The machine's network, as a `netbuild` has it: for a license server, say.
+    Default: `False`."""
+    info: str
+    """A shell command run in the same sandbox before the script, whose output is recorded:
+    `"cat /proc/driver/nvidia/version"`. It may take a minute; if it fails, that is a warning."""
+
+
 class BuildFields(RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, total=False):
     """The keyword arguments of `xin.build` and `Builder.build`."""
 
@@ -1235,21 +1256,25 @@ class NetbuildFields(RecipeFields, LimitFields, ScheduleFields, StorageFields, N
     """The keyword arguments of `xin.netbuild` and `Builder.netbuild`."""
 
 
-class ImpureFields(RecipeFields, LimitFields, ScheduleFields, total=False):
+class ImpureFields(RecipeFields, LimitFields, ScheduleFields, ImpureOnlyFields, total=False):
     """The keyword arguments of `xin.impure` and `Builder.impure`."""
 
 
-class Fields(RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
-    """The fields `set` can change: those of `build` and `netbuild`."""
+class Fields(
+    RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, NetbuildOnlyFields, ImpureOnlyFields, total=False
+):
+    """The fields `set` can change: those of `build`, `netbuild` and `impure`."""
 
 
-class UnderFields(RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
+class UnderFields(
+    RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, NetbuildOnlyFields, ImpureOnlyFields, total=False
+):
     """What `under` changes for all jobs declared inside: `Fields` without `NOT_UNDER`."""
 
 
 NOT_UNDER = ("script", "args")
 """What one job computes: no `under` gives it to several (D-203)."""
-JOB_FIELDS = frozenset((*RecipeFields.__optional_keys__, *BuildOnlyFields.__optional_keys__, *NetbuildOnlyFields.__optional_keys__))
+JOB_FIELDS = frozenset(k for f in (RecipeFields, BuildOnlyFields, NetbuildOnlyFields, ImpureOnlyFields) for k in f.__optional_keys__)
 """Options of builds; another kind's field of the same name (an ingest's `path`) is another thing."""
 
 
@@ -2537,6 +2562,11 @@ def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
         hosts = [meta["hosts"]] if isinstance(meta["hosts"], str) else meta["hosts"]
         if isinstance(hosts, (list, tuple)):  # anything else: the format says what it expects
             meta["hosts"] = sorted({h.lower() if isinstance(h, str) else h for h in hosts}, key=str)
+    for k in ("host_paths", "host_env"):  # D-197: the same
+        if k in meta:
+            given = [meta[k]] if isinstance(meta[k], (str, os.PathLike)) else meta[k]
+            if isinstance(given, (list, tuple)):
+                meta[k] = [os.fspath(p) if isinstance(p, os.PathLike) else p for p in given]
     res = {k: vals[k] for k in RESOURCES if k in vals}
     if res:
         meta["resources"] = res

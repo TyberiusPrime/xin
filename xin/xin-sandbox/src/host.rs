@@ -361,7 +361,8 @@ impl Host {
         for m in spec.mounts() {
             let (kind, from, at) = match m {
                 Mount::Ro(p, at) => ("ro", p, at),
-                Mount::Rw(p, at) => ("rw", p, at),
+                // No job with a prelude has a device: impure jobs have none (D-197).
+                Mount::Rw(p, at) | Mount::Dev(p, at) => ("rw", p, at),
                 Mount::Symlink(to, at) => {
                     mounts.push(Value::object([
                         ("kind", Value::str("symlink")),

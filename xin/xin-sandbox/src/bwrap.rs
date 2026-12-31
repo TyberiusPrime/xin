@@ -58,6 +58,9 @@ pub struct SandboxSpec {
     /// A fork host (D-91): the host directories its children bind from, each at
     /// `<root>/.host/<i>` (read-write if `true`).
     pub fork_host: Option<Vec<(PathBuf, bool)>>,
+    /// An impure job's paths of the host (D-197), each at its own place; `true`: with the devices
+    /// in it, and writable. One in `/etc` has its mount point in `etc`.
+    pub host_paths: Vec<(PathBuf, bool)>,
     /// What the job sees as `/proc/cpuinfo`, if part of the CPU is hidden from it (D-209).
     pub cpuinfo: Option<PathBuf>,
 }
@@ -70,6 +73,8 @@ pub enum Mount {
     Ro(PathBuf, String),
     /// Read-write bind.
     Rw(PathBuf, String),
+    /// Read-write bind of a device, or of a directory with devices, which work there.
+    Dev(PathBuf, String),
     /// A symlink: target, path in the sandbox.
     Symlink(String, String),
 }
@@ -115,6 +120,13 @@ impl SandboxSpec {
         }
         if let Some(mirror) = &self.mirror {
             m.push(Mount::Ro(mirror.clone(), format!("{root}/o/{MIRROR}")));
+        }
+        for (path, device) in &self.host_paths {
+            let at = path.to_string_lossy().into_owned();
+            m.push(match device {
+                true => Mount::Dev(path.clone(), at),
+                false => Mount::Ro(path.clone(), at),
+            });
         }
         if let Some(host) = &self.cpuinfo {
             m.push(Mount::Ro(host.clone(), "/proc/cpuinfo".into()));
@@ -263,6 +275,7 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
         match m {
             Mount::Ro(host, at) => a.extend([s("--ro-bind"), p(&host), s(&at)]),
             Mount::Rw(host, at) => a.extend([s("--bind"), p(&host), s(&at)]),
+            Mount::Dev(host, at) => a.extend([s("--dev-bind"), p(&host), s(&at)]),
             Mount::Symlink(to, at) => a.extend([s("--symlink"), s(&to), s(&at)]),
         }
     }
@@ -335,6 +348,7 @@ mod tests {
             net: false,
             secrets: vec![],
             fork_host: None,
+            host_paths: vec![],
             cpuinfo: None,
         }
     }
@@ -404,6 +418,23 @@ mod tests {
             "{a}"
         );
         assert!(a.contains("--chdir /xin-abc/o/_out/_host"), "{a}");
+    }
+
+    #[test]
+    fn holes_are_bound_at_their_own_places() {
+        let a = joined(&args(&SandboxSpec {
+            host_paths: vec![
+                ("/dev/nvidia0".into(), true),
+                ("/run/opengl-driver".into(), false),
+            ],
+            ..spec()
+        }));
+        assert!(
+            a.contains("--dev-bind /dev/nvidia0 /dev/nvidia0\n--ro-bind /run/opengl-driver /run/opengl-driver"),
+            "{a}"
+        );
+        assert!(a.find("--dev /dev") < a.find("--dev-bind"), "{a}");
+        assert!(a.find("--ro-bind /run/") < a.find("--remount-ro"), "{a}");
     }
 
     #[test]

@@ -274,14 +274,25 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | `oh` | optional | the expected output, `oh_<64 hex>`: the pin in the graph instead of the lock |
 | `secrets` | optional | the secrets it reads, by name: `["globus"]` (`[A-Za-z0-9._-]`, not starting with `.`; not for a build). Each is the read-only file `/run/secrets/<name>` in the sandbox, its value from the user's configuration when the job runs. The names are part of the recipe, the values never |
 
-### `impure`: a computation xin doesn't run
+### `impure`: a computation with holes in its sandbox
 ```json
 {"kind": "impure", "drv": {"base": "tools/base", "inputs": {"db": "db", "search": "tools/search"}, "path": ["search"],
-                           "script": "search --db $in_db --out hits.tsv"}}
+                           "script": "search --db $in_db --out hits.tsv"},
+ "meta": {"host_paths": ["/dev/nvidia*", "/run/opengl-driver"], "host_env": ["CUDA_VISIBLE_DEVICES"], "info": "cat /proc/driver/nvidia/version"}}
 ```
-For what can't run in the sandbox: a GPU, a cluster, an instrument. Its `drv` is a `build`'s, without
-`outputs`: it has one output, `out`. Its `meta` can have `resources` and `group`.
-- **No build runs it.** `xin lock adopt <job> <dir>` gives it its result.
+For what needs something of the machine, such as a GPU. Its `drv` is a `build`'s, without
+`outputs`: it has one output, `out`. Its `meta` can have `resources`, `group` and the holes, none of which is part
+of its identity:
+
+| Field | |
+|---|---|
+| `host_paths` | paths of the machine, absolute, or globs per path segment (`*` leaves out hidden names, no `**`). Expanded when the job starts; no match is an error. Devices, and all of a directory in `/dev`, are bound with access to the devices; everything else read-only. A path that leads into `/nix/store` brings its closure. Refused: what would hide the sandbox's own |
+| `host_env` | names of variables passed on from xin's environment, if set |
+| `network` | `true`: the machine's network, as for a `netbuild` |
+| `info` | a shell command run in the same sandbox before the job, for the execution record |
+
+- **It runs only where the command line names it** (`xin run <job>`, `xin build --run <job>`), one such job at a
+  time. `xin lock adopt <job> <dir>` takes a result made elsewhere.
 - **Identity is the output,** as a netbuild's: its OH is pinned in `xin.lock`, keyed by the recipe.
 - **Without a pin it is `waiting`,** and what needs it `held`. The same if a job needs the pinned
   output's bytes and no store or server has them.

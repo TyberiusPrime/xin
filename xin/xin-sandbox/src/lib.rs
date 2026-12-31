@@ -11,6 +11,7 @@ pub mod exec;
 pub mod externs;
 pub mod fetch;
 pub mod fork;
+pub mod holes;
 pub mod host;
 pub mod nix;
 pub mod place;
@@ -25,6 +26,7 @@ pub use exec::{
 pub use fetch::{
     Download, FetchError, FetchSpec, Fetched, Http, Unpack, fetch, fetch_from, url_host,
 };
+pub use holes::{Holes, HostPath, Info, Opened};
 pub use nix::{
     ExprInput, ExprSpec, How, NixError, NixSpec, Resolved, Select, resolve, resolve_expr,
 };

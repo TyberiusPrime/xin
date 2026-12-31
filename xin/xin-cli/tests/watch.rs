@@ -1342,61 +1342,6 @@ fn an_adopted_result_wakes_a_watch() {
     );
 }
 
-/// Adopt `made` for the job named in the last line that says how.
-fn adopt_as_told(dir: &std::path::Path, seen: &[String]) {
-    let told = seen.iter().rev().find_map(|l| {
-        let (_, rest) = l.split_once("xin lock adopt ")?;
-        rest.split_once(" <dir>").map(|(job, _)| job.to_owned())
-    });
-    let told = told.expect("how to adopt");
-    assert!(told.starts_with("ih_"), "{told}");
-    let o = xin(dir, &["lock", "adopt", &told, "made"]);
-    assert!(o.status.success(), "{}", text(&o));
-}
-
-/// D-197: a program that reads what an impure job is to give fails until it has its result, which
-/// runs it again: also if `xin watch` started that way, and with another job later.
-#[test]
-fn an_adopted_result_runs_a_program_that_reads_it() {
-    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    impure_jobs(dir);
-    fs::remove_file(dir.join("xin.json")).unwrap();
-    let program = |script: &str| {
-        let text = format!(
-            r#"import xin
-
-sh = xin.with_base(xin.ingest("base"))
-
-async def main():
-    hits = sh.impure("hits", script="{script}")
-    text = await xin.read_text(hits, "hits.tsv")
-    xin.literal("seen", text + "{script}", filename="seen", export=True)
-"#
-        );
-        fs::write(dir.join("xinfile.py"), text).unwrap();
-    };
-    program("one");
-    let mut w = Watching::start(dir);
-    w.until("nothing runs: watching for changes", 60);
-    // No graph or snapshot has the job.
-    adopt_as_told(dir, &w.seen);
-    w.until("xin.lock changed: trying again", 10);
-    w.until("watching for changes", 60);
-    w.until_result(&dir.join("results/seen/seen"), "hitone", 10);
-
-    program("two");
-    w.until("xinfile.py failed", 60);
-    w.quiet(500);
-    adopt_as_told(dir, &w.seen);
-    let line = w.until("running xinfile.py", 10);
-    assert!(line.contains("xin.lock changed for hits"), "{line}");
-    w.until_result(&dir.join("results/seen/seen"), "hittwo", 20);
-}
-
 /// D-197: the same for a netbuild that failed without a pin.
 #[test]
 fn a_result_adopted_for_a_failed_netbuild_wakes_a_watch() {

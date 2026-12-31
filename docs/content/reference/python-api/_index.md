@@ -19,12 +19,12 @@ Scripts run in the sandbox, and the builders that run them.
 |---|---|
 | [`xin.build`](jobs.md#build) | A job: a script run in the sandbox, with its inputs read-only and no network. |
 | [`xin.netbuild`](jobs.md#netbuild) | A job with network: for what xin's fetchers can't download, such as other version control systems or a resolution that looks things up. |
-| [`xin.impure`](jobs.md#impure) | A job that can't run in xin's sandbox (it needs a GPU, a cluster, an instrument): you run it yourself, and give xin the result. |
+| [`xin.impure`](jobs.md#impure) | A job that needs something of the machine it runs on, such as a GPU: it runs only where you name it. |
 | [`xin.with_base`](jobs.md#with_base) | A builder for shell scripts with `base` bound. |
 | [`xin.Builder`](jobs.md#Builder) | Runs scripts with a bound interpreter and base. |
 | [`xin.secret`](jobs.md#secret) | A secret a netbuild reads, by name: a token or a password. |
 
-**[Job options](job-options.md)**, the keyword arguments of a job: [`script`](job-options.md#script), [`args`](job-options.md#args), [`argv`](job-options.md#argv), [`inputs`](job-options.md#inputs), [`path`](job-options.md#path), [`env`](job-options.md#env), [`base`](job-options.md#base), [`salt`](job-options.md#salt), [`cpu`](job-options.md#cpu), [`list_env`](job-options.md#list_env), [`memory`](job-options.md#memory), [`pids`](job-options.md#pids), [`timeout`](job-options.md#timeout), [`cpus`](job-options.md#cpus), [`group`](job-options.md#group), [`store`](job-options.md#store), [`ephemeral`](job-options.md#ephemeral), [`trace`](job-options.md#trace), [`outputs`](job-options.md#outputs), [`watch`](job-options.md#watch), [`oh`](job-options.md#oh), [`hosts`](job-options.md#hosts), [`secrets`](job-options.md#secrets).
+**[Job options](job-options.md)**, the keyword arguments of a job: [`script`](job-options.md#script), [`args`](job-options.md#args), [`argv`](job-options.md#argv), [`inputs`](job-options.md#inputs), [`path`](job-options.md#path), [`env`](job-options.md#env), [`base`](job-options.md#base), [`salt`](job-options.md#salt), [`cpu`](job-options.md#cpu), [`list_env`](job-options.md#list_env), [`memory`](job-options.md#memory), [`pids`](job-options.md#pids), [`timeout`](job-options.md#timeout), [`cpus`](job-options.md#cpus), [`group`](job-options.md#group), [`store`](job-options.md#store), [`ephemeral`](job-options.md#ephemeral), [`trace`](job-options.md#trace), [`outputs`](job-options.md#outputs), [`watch`](job-options.md#watch), [`oh`](job-options.md#oh), [`hosts`](job-options.md#hosts), [`secrets`](job-options.md#secrets), [`host_paths`](job-options.md#host_paths), [`host_env`](job-options.md#host_env), [`network`](job-options.md#network), [`info`](job-options.md#info).
 
 ## [Data and downloads](data.md)
 

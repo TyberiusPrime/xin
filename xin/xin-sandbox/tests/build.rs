@@ -460,6 +460,83 @@ fn enter_built_with_copies() {
     assert_eq!(tmp(), before);
 }
 
+/// D-197: an impure job sees what it declares of the host, and nothing else; the run's record has
+/// what that came to, and its sandbox can be entered again with it.
+#[test]
+fn impure_jobs_get_what_they_declare() {
+    if !scoped("impure_jobs_get_what_they_declare") {
+        return;
+    }
+    let e = env();
+    // SAFETY: the scoped test runs alone in its process.
+    unsafe { std::env::set_var("XIN_TEST_GPU", "gpu 1") };
+    unsafe { std::env::set_var("TEST_GPU", "gpu 1") };
+    let open = |info: &str| Holes {
+        host_paths: ["/dev/kms?", "/etc/os-release", "/sys/kernel"]
+            .map(String::from)
+            .into(),
+        host_env: ["TEST_GPU", "TEST_NOT_SET"].map(String::from).into(),
+        network: true,
+        info: Some(info.to_owned()),
+    };
+    let look = r#"[ -c /dev/kmsg ]; [ -s /etc/os-release ]; [ -d /sys/kernel ]; [ "$TEST_GPU" = "gpu 1" ]
+        [ -z "${TEST_NOT_SET+x}${XIN_TEST_GPU+x}" ]; grep -q nobody /etc/passwd"#;
+    let mut job = sh(
+        &e,
+        &format!("{look}; echo no > /etc/os-release && exit 9; echo ran > f; ls > g; ls /tmp >> g"),
+        &[],
+        &["out"],
+    );
+    job.kind = JobKind::Impure;
+    let hints = |info: &str| Hints {
+        holes: Some(open(info).open().unwrap().into()),
+        ..Default::default()
+    };
+    // `info` leaves nothing behind.
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &job,
+        &hints("cat /etc/os-release > left; echo left > /tmp/left; echo version 5"),
+    )
+    .unwrap();
+    let outputs = built(&o).0.clone();
+    assert_eq!(read_out(&e, &outputs["out"], "g"), "f\ng\n");
+    assert_eq!(o.ih, JobKind::Impure.ih(&outputs["out"]));
+    let info = Info {
+        status: "ok".into(),
+        output: "version 5\n".into(),
+    };
+    assert_eq!(o.info, Some(info));
+    let records = e.store.exec_records(&o.ih).unwrap();
+    let text = String::from_utf8(records[0].1.pretty()).unwrap();
+    for want in ["/dev/kms?", "\"/dev/kmsg\"", "gpu 1", "version 5"] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    let argv = ["/bin/sh", "-ec", look].map(Into::into).to_vec();
+    let st = enter_built(&e.store, &e.sup, &o.ih, &outputs, Some(argv)).unwrap();
+    assert!(st.success(), "{st}");
+
+    // Failing, it doesn't fail the job.
+    let o = run_build(&e.store, &e.sup, &job, &hints("echo no driver; exit 3")).unwrap();
+    built(&o);
+    let info = o.info.unwrap();
+    assert_eq!(
+        (info.status.as_str(), info.output.as_str()),
+        ("exit code 3", "no driver\n")
+    );
+
+    // Without them there is nothing.
+    let none = "[ ! -e /dev/kmsg ]; [ ! -e /etc/os-release ]; [ ! -e /sys ]; [ -z \"$TEST_GPU\" ]";
+    let mut job = sh(&e, none, &[], &["out"]);
+    job.kind = JobKind::Impure;
+    let hints = Hints {
+        holes: Some(Holes::default().open().unwrap().into()),
+        ..Default::default()
+    };
+    built(&run_build(&e.store, &e.sup, &job, &hints).unwrap());
+}
+
 #[test]
 fn enter_failed_attempt_and_gc() {
     if !scoped("enter_failed_attempt_and_gc") {

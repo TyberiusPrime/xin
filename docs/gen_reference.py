@@ -326,10 +326,10 @@ def groups(fields: str) -> list[str]:
 
 def options_note(fields: str) -> str:
     page = f"{OPTIONS}.md"
-    only = [o.name for g in groups(fields) if g in ("BuildOnlyFields", "NetbuildOnlyFields") for o in options(g)]
+    only = [o.name for g in groups(fields) if g.endswith("OnlyFields") for o in options(g)]
     extra = f", with {', '.join(f'[`{n}`]({page}#{n})' for n in only)}" if fields not in ("Fields", "UnderFields") else ""
     if fields == "ImpureFields":
-        extra = ", but for those of storage"
+        extra += ", but for those of storage"
     if fields == "UnderFields":
         extra = ", but for `script` and `args`; each may be a function of the old value"
     return f"`**options`: the [job options]({page}){extra}.\n"

@@ -366,17 +366,8 @@ fn adopting_finds_the_recipe() {
     assert_eq!(used(), "one");
 }
 
-/// The hash after `ih_` that the last `waiting` line in `out` gives for `xin lock adopt`, and
-/// what stands before it.
-fn told(out: &str) -> (String, String) {
-    let (_, rest) = out.rsplit_once("xin lock adopt ").expect(out);
-    let (what, _) = rest.split_once(" <dir>").expect(out);
-    let (before, ih) = what.rsplit_once("ih_").expect(out);
-    (before.to_owned(), ih.to_owned())
-}
-
-/// D-197: a job the program reads is in no graph until it has its result: adopted for by the hash
-/// its line gives, in the lock of the project it is of.
+/// D-197: the graph may have moved on since a job waited: adopted for by the hash its line gave,
+/// the result is that of the recipe it was made for, in the lock of the project it is of.
 #[test]
 fn a_result_is_adopted_for_a_recipe_hash() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
@@ -385,21 +376,20 @@ fn a_result_is_adopted_for_a_recipe_hash() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let sub = dir.join("sub");
-    for d in [dir, &sub] {
-        fs::create_dir_all(d.join("base")).unwrap();
-        fs::write(d.join("base/b"), d.display().to_string()).unwrap();
-        fs::create_dir_all(d.join("made")).unwrap();
-        fs::write(d.join("made/hits.tsv"), "hit").unwrap();
-    }
-    let reads = r#"
-    hits = xin.impure("hits", base=xin.ingest("base"), script="search")
-    xin.literal("seen", await xin.read_text(hits, "hits.tsv"), filename="seen", export=True)
-"#;
-    let program = |nested: &str| format!("import xin\n\nasync def main():{reads}{nested}");
-    fs::write(sub.join("xinfile.py"), program("")).unwrap();
+    fs::create_dir_all(sub.join("base")).unwrap();
+    fs::write(sub.join("base/b"), "b").unwrap();
+    fs::create_dir_all(dir.join("made")).unwrap();
+    fs::write(dir.join("made/hits.tsv"), "hit").unwrap();
+    let write = |script: &str| {
+        let text = format!(
+            "import xin\n\nxin.impure(\"hits\", base=xin.ingest(\"base\"), script=\"{script}\", export=True)\n"
+        );
+        fs::write(sub.join("xinfile.py"), text).unwrap();
+    };
+    write("one");
     fs::write(
         dir.join("xinfile.py"),
-        program("    xin.nest(\"s\", \"sub\")\n"),
+        "import xin\n\nxin.nest(\"s\", \"sub\", export=True)\n",
     )
     .unwrap();
 
@@ -407,13 +397,18 @@ fn a_result_is_adopted_for_a_recipe_hash() {
         let o = xin(dir, &[&["lock", "adopt"], args].concat());
         (o.status.success(), text(&o))
     };
-    // The program didn't get far enough for a graph: that is an error, not only waiting.
-    let o = xin(dir, &["build"]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    let (before, ih) = told(&text(&o));
-    assert_eq!(before, "");
-    let (ok, out) = adopt(&["hits", "made"]);
-    assert!(!ok && out.contains("no graph yet"), "{out}");
+    // The hash its `waiting` line gives.
+    let waits = || {
+        let o = xin(dir, &["build"]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(3), "{out}");
+        let (_, rest) = out.split_once("(ih_").expect(&out);
+        rest.split_once(')').expect(&out).0.to_owned()
+    };
+    let one = waits();
+    write("two");
+    let two = waits();
+    assert_ne!(one, two);
     for (what, why) in [
         ("ih_00000000", "has this hash in the store"),
         ("ih_12", "at least 4"),
@@ -422,26 +417,20 @@ fn a_result_is_adopted_for_a_recipe_hash() {
         let (ok, out) = adopt(&[what, "made"]);
         assert!(!ok && out.contains(why), "{out}");
     }
-    let (ok, out) = adopt(&[&format!("ih_{ih}"), "made"]);
+    let (ok, out) = adopt(&[&format!("ih_{two}"), "made"]);
     assert!(ok, "{out}");
     let oh = oh_after(&out, "pinned ");
-
-    // Now the nested project's program waits: its lock is another.
-    let o = xin(dir, &["build"]);
-    let (before, ih) = told(&text(&o));
-    assert_eq!(before, "--lock 'sub/xin.lock' ", "{}", text(&o));
-    let (ok, out) = adopt(&["--lock", "sub/xin.lock", &format!("ih_{ih}"), "sub/made"]);
-    assert!(ok, "{out}");
+    let pins = fs::read_to_string(sub.join("xin.lock")).unwrap();
+    assert!(pins.contains(&oh), "{pins}");
     let o = xin(dir, &["build"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 
-    // The graph has the job now: its id will do, and another lock would be wrong.
-    let (ok, out) = adopt(&["hits", "made"]);
-    assert!(ok && out.contains("nothing to do"), "{out}");
-    let (ok, out) = adopt(&["--lock", "sub/xin.lock", "hits", "made"]);
-    assert!(!ok && out.contains("--lock is for ih_"), "{out}");
+    write("one");
+    assert_eq!(waits(), one);
+    write("two");
+    assert_eq!(xin(dir, &["build"]).status.code(), Some(0));
     // The result's own hash is no recipe's.
-    let shown = text(&xin(dir, &["job", "show", "hits"]));
+    let shown = text(&xin(dir, &["job", "show", "s/hits"]));
     let result = shown.lines().find_map(|l| l.strip_prefix("ih ")).unwrap();
     let (ok, out) = adopt(&[result.trim(), "made"]);
     assert!(!ok && out.contains("without a result"), "{out}");

@@ -326,7 +326,7 @@ pub(crate) fn flock(f: &fs::File, path: &Path, op: libc::c_int) -> io::Result<bo
 
 /// Whether the open file `f` is the one at `path` now: a lock on one that was removed, or
 /// replaced, meanwhile keeps nobody out.
-fn is_at(f: &fs::File, path: &Path) -> io::Result<bool> {
+pub(crate) fn is_at(f: &fs::File, path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let ours = f.metadata()?;
     match fs::symlink_metadata(path) {

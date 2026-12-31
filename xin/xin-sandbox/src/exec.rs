@@ -31,6 +31,7 @@ use crate::cgroup::{CgroupError, CoresMethod, JobCgroup, Limits, Supervisor, Usa
 use crate::cpu;
 use crate::deadlock;
 use crate::fork::{Fork, HostSpec};
+use crate::holes::{Holes, Info, Opened};
 use crate::host::{self, Event, Host, Phase};
 use crate::secrets::{self, Redactor, Secret, SecretError};
 use crate::trace::{self, Seen, TraceError, Tracer};
@@ -702,6 +703,8 @@ pub struct Hints {
     pub check: Option<String>,
     /// Show it another CPU (D-209), unless it names its own (D-210). The job runs cold.
     pub cpu: Option<cpu::Shown>,
+    /// An impure job's holes (D-197), as they are on this host.
+    pub holes: Option<std::sync::Arc<Opened>>,
 }
 
 /// A job with a prelude (D-91): what `meta.fork` says, and the fork host to run it in. Without
@@ -764,6 +767,8 @@ pub struct Outcome {
     pub captures_total: u64,
     /// A job with a prelude (D-91): `forked`, or `cold: <why>`.
     pub fork: Option<String>,
+    /// What an impure job's `info` did (D-197).
+    pub info: Option<Info>,
 }
 
 /// How a job's process ended.
@@ -803,6 +808,45 @@ impl Prepared {
         fs::write(&p, shown.cpuinfo(&text)).pass()?;
         self.spec.cpuinfo = Some(p);
         self._cpuinfo = Some(st);
+        Ok(())
+    }
+
+    /// Open an impure job's holes (D-197).
+    fn open(&mut self, holes: &Opened) -> Result<()> {
+        if holes.holes.network {
+            self.spec.net = true;
+            let env = host_network(&self.spec.etc)?;
+            self.spec.env.extend(env);
+        }
+        let env = holes.env.iter();
+        self.spec
+            .env
+            .extend(env.map(|(k, v)| (k.into(), v.clone())));
+        // From the host's store as it is: Nix keeps what the host uses.
+        let roots: BTreeSet<&NixPath> = holes.paths.iter().filter_map(|p| p.nix.as_ref()).collect();
+        for p in crate::nix::host_closure(&roots).pass()? {
+            if !self.nix_closure.contains(&p) {
+                let at = p.as_str().to_owned();
+                self.spec.nix.push((p.as_path().to_owned(), at));
+            }
+        }
+        for p in &holes.paths {
+            // The closure has it.
+            if p.at.starts_with("/nix/store") {
+                continue;
+            }
+            // `/etc` is read-only when bwrap would make the place in it.
+            if let Ok(rel) = p.at.strip_prefix("/etc") {
+                let at = self.spec.etc.join(rel);
+                if p.at.is_dir() {
+                    fs::create_dir_all(&at).pass()?;
+                } else {
+                    fs::create_dir_all(at.parent().expect("a file in /etc")).pass()?;
+                    fs::write(&at, "").pass()?;
+                }
+            }
+            self.spec.host_paths.push((p.at.clone(), p.device));
+        }
         Ok(())
     }
 }
@@ -936,26 +980,10 @@ pub(crate) fn prepare_mirrored(
     }
     let xin_etc = etc.payload().join("xin");
     fs::create_dir(&xin_etc).pass()?;
-    let mut env: Vec<(OsString, OsString)> = Vec::new();
-    if job.kind == JobKind::Netbuild {
-        // D-83: name resolution and certificates of the host; its proxies.
-        if let Ok(r) = fs::read("/etc/resolv.conf") {
-            fs::write(etc.payload().join("resolv.conf"), r).pass()?;
-        }
-        if let Some(ca) = bwrap::host_ca_bundle() {
-            let at = etc
-                .payload()
-                .join(bwrap::CA_BUNDLE.trim_start_matches("/etc/"));
-            fs::create_dir_all(at.parent().expect("a file in a directory")).pass()?;
-            fs::copy(&ca, &at).pass()?;
-            env.push(("SSL_CERT_FILE".into(), bwrap::CA_BUNDLE.into()));
-        }
-        for k in bwrap::PROXY_VARS {
-            if let Some(v) = std::env::var_os(k) {
-                env.push((k.into(), v));
-            }
-        }
-    }
+    let mut env = match job.kind {
+        JobKind::Netbuild => host_network(&etc.payload())?,
+        _ => Vec::new(),
+    };
 
     let mut described: BTreeMap<String, DescribedInput> = BTreeMap::new();
     for (name, input) in &job.inputs {
@@ -1057,6 +1085,7 @@ pub(crate) fn prepare_mirrored(
         net: job.kind == JobKind::Netbuild,
         secrets: vec![],
         fork_host: None,
+        host_paths: vec![],
         cpuinfo: None,
     };
     Ok(Prepared {
@@ -1067,6 +1096,27 @@ pub(crate) fn prepare_mirrored(
         _etc: etc,
         _cpuinfo: None,
     })
+}
+
+/// What a job with the host's network gets with it (D-83): the host's name resolution and
+/// certificates, written into `etc`, and its proxies.
+fn host_network(etc: &Path) -> Result<Vec<(OsString, OsString)>> {
+    let mut env = Vec::new();
+    if let Ok(r) = fs::read("/etc/resolv.conf") {
+        fs::write(etc.join("resolv.conf"), r).pass()?;
+    }
+    if let Some(ca) = bwrap::host_ca_bundle() {
+        let at = etc.join(bwrap::CA_BUNDLE.trim_start_matches("/etc/"));
+        fs::create_dir_all(at.parent().expect("a file in a directory")).pass()?;
+        fs::copy(&ca, &at).pass()?;
+        env.push(("SSL_CERT_FILE".into(), bwrap::CA_BUNDLE.into()));
+    }
+    for k in bwrap::PROXY_VARS {
+        if let Some(v) = std::env::var_os(k) {
+            env.push((k.into(), v));
+        }
+    }
+    Ok(env)
 }
 
 /// What tells a job how many CPUs it has.
@@ -1275,6 +1325,13 @@ pub fn run_build_into(
         .collect();
     if let Some(shown) = shown {
         prep.show(store, shown)?;
+    }
+    let mut info = None;
+    if let Some(holes) = &hints.holes {
+        prep.open(holes)?;
+        if let Some(command) = &holes.holes.info {
+            info = Some(run_info(store, sup, &prep.spec, command, hints)?);
+        }
     }
 
     let logs = dir_stage(store)?;
@@ -1510,6 +1567,13 @@ pub fn run_build_into(
         }
         r => r,
     };
+    let record = match (record, &hints.holes) {
+        (Value::Object(mut m), Some(holes)) => {
+            m.insert("holes".into(), holes.record(info.as_ref()));
+            Value::Object(m)
+        }
+        (r, _) => r,
+    };
     let record_path = store.put_exec_record(&ih, &record).pass()?;
 
     let status = match failure {
@@ -1553,6 +1617,77 @@ pub fn run_build_into(
         captures,
         captures_total,
         fork: fork_outcome,
+        info,
+    })
+}
+
+/// How long an `info` command may take, and how much of its output is recorded.
+const INFO_TIMEOUT: Duration = Duration::from_secs(60);
+const INFO_OUTPUT: usize = 64 << 10;
+
+/// Run an impure job's `info` command (D-197) in the job's sandbox, but with outputs and a
+/// `/tmp` of its own: it leaves nothing for the job.
+fn run_info(
+    store: &Store,
+    sup: &Supervisor,
+    job: &SandboxSpec,
+    command: &str,
+    hints: &Hints,
+) -> Result<Info> {
+    let mut spec = job.clone();
+    let scratch = dir_stage(store)?;
+    spec.scratch = scratch.payload();
+    let mut stages = Vec::new();
+    for (_, path) in &mut spec.outputs {
+        let st = dir_stage(store)?;
+        *path = st.payload();
+        stages.push(st);
+    }
+    spec.argv = SCRIPT_PREFIX
+        .iter()
+        .map(|p| OsString::from_vec(p.to_vec()))
+        .chain([command.into()])
+        .collect();
+    let args = bwrap::args(&spec);
+    check_total(&args)?;
+    let log = dir_stage(store)?;
+    let out_path = log.payload().join("out");
+    let out = fs::File::create(&out_path).pass()?.into_file();
+    let cg = sup.job(&random_hex(8), &hints.limits).pass()?;
+    let mut cmd = Command::new("bwrap");
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().map_err(io_ctx("info's output"))?)
+        .stderr(out)
+        .process_group(0);
+    let hook = cg.pre_exec_hook().pass()?;
+    // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
+    unsafe { cmd.pre_exec(hook) };
+    let limits = Hints {
+        timeout: Some(INFO_TIMEOUT),
+        cancel: hints.cancel.clone(),
+        ..Default::default()
+    };
+    let (exit, stopped) = run_cold(cmd, &mut None, &cg, &limits, Instant::now())?;
+    cg.kill_and_wait(Duration::from_secs(10)).pass()?;
+    let status = match (stopped, exit) {
+        (Some(Failure::Timeout(_)), _) => format!("took longer than {}s", INFO_TIMEOUT.as_secs()),
+        (Some(Failure::Cancelled), _) => "cancelled".to_owned(),
+        (Some(Failure::Deadlock(d)), _) => format!("deadlocked: {d}"),
+        (Some(f), _) => format!("{f:?}"),
+        (None, Exit { code: Some(0), .. }) => "ok".to_owned(),
+        (None, Exit { code: Some(c), .. }) => format!("exit code {c}"),
+        (None, Exit { signal, .. }) => format!("killed by signal {}", signal.unwrap_or(0)),
+    };
+    let mut head = Vec::new();
+    io::Read::read_to_end(
+        &mut io::Read::take(fs::File::open(&out_path).pass()?, INFO_OUTPUT as u64),
+        &mut head,
+    )
+    .pass()?;
+    Ok(Info {
+        status,
+        output: String::from_utf8_lossy(&head).into_owned(),
     })
 }
 
@@ -1765,7 +1900,18 @@ pub fn enter_failed(
             "xin: entering failed attempt {failed}\n     outputs are writable; the job's command is in {RERUN_FILE} (`sh {RERUN_FILE}`)"
         );
     }
-    enter(store, sup, &job, outputs, &format!("failed {name}"), argv)
+    let holes = last_holes(store, &ih)?;
+    let label = format!("failed {name}");
+    enter(store, sup, &job, outputs, &label, argv, holes)
+}
+
+/// The holes the last run of `ih` was given (D-197): a recipe doesn't have them.
+fn last_holes(store: &Store, ih: &Ih) -> Result<Holes> {
+    let records = store.exec_records(ih).pass()?;
+    let mut last = records.iter().rev();
+    Ok(last
+        .find_map(|(_, r)| Opened::declared_in(r))
+        .unwrap_or_default())
 }
 
 /// The job a recipe in `d/` describes.
@@ -1834,6 +1980,7 @@ pub fn enter_built(
         outputs,
         &format!("copy {}", &ih.digest.to_hex()[..12]),
         argv,
+        last_holes(store, ih)?,
     )
 }
 
@@ -1872,7 +2019,11 @@ fn enter(
     outputs: Vec<(String, PathBuf)>,
     label: &str,
     argv: Option<Vec<OsString>>,
+    holes: Holes,
 ) -> Result<ExitStatus> {
+    let opened = holes
+        .open()
+        .map_err(|e| Report::new(ExecError::Invalid(e)))?;
     let interactive = argv.is_none();
     let shown = job.shown()?;
     let argv = argv.unwrap_or_else(|| vec!["/bin/sh".into(), "-i".into()]);
@@ -1889,6 +2040,7 @@ fn enter(
     if let Some(shown) = shown {
         prep.show(store, shown)?;
     }
+    prep.open(&opened)?;
     prep.spec
         .env
         .push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
@@ -2558,6 +2710,7 @@ mod tests {
             net: false,
             secrets: vec![],
             fork_host: None,
+            host_paths: vec![],
             cpuinfo: None,
         };
         let about = BWRAP_MAX_ARGS / 3 - 50;

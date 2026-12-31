@@ -13,7 +13,7 @@ pub mod rebuild;
 pub mod restore;
 pub(crate) mod run;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -704,6 +704,18 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The closure of `roots`, paths of the host's Nix store that an impure job gets as they are
+/// (D-197): nothing is imported.
+pub(crate) fn host_closure(roots: &BTreeSet<&NixPath>) -> Result<Vec<NixPath>> {
+    if roots.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut cmd = Command::new("nix-store");
+    cmd.args(["--query", "--requisites"])
+        .args(roots.iter().map(|p| p.as_str()));
+    run::paths(&mut cmd)
 }
 
 /// Make all of `closure`, which a job is to use, available: of a path whose copy is gone (D-196),

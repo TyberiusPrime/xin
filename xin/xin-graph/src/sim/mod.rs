@@ -21,11 +21,14 @@ use std::time::Duration;
 use fs_err as fs;
 use xin_remote::{FetchError, Fetched, Hit, Lookup, ObjectInfo};
 use xin_sandbox::exec::ExecError;
-use xin_sandbox::{BuildJob, Failure, Hints, Input, Outcome, Ref, Status as BuildStatus, Usage};
+use xin_sandbox::{
+    BuildJob, Failure, Hints, Input, JobKind, Outcome, Ref, Status as BuildStatus, Usage,
+};
 use xin_store::{Digest, Ih, InitOptions, Log, Oh, Pass, Report, ScanSpec, Store, StoreError};
 
 use crate::eval::{
-    Carried, EvalError, Evaluation, Plan, Planned, Script, Source, Status, Version, simulate,
+    Carried, EvalError, Evaluation, Impure, Plan, Planned, Script, Source, Status, Version,
+    simulate,
 };
 use crate::world::{Builder, RemoteTier};
 use crate::{Context, Graph};
@@ -120,6 +123,7 @@ fn outcome(ih: Ih, status: BuildStatus) -> Outcome {
         captures: vec![],
         captures_total: 0,
         fork: None,
+        info: None,
     }
 }
 
@@ -131,9 +135,9 @@ impl Builder for SimBuilder {
         job: &BuildJob,
         hints: &Hints,
     ) -> Result<Outcome, Report<ExecError>> {
-        if job.kind.by_output() {
+        if job.kind == JobKind::Netbuild {
             return Err(Report::new(ExecError::Invalid(
-                "the simulator runs no netbuilds or impure jobs".into(),
+                "the simulator runs no netbuilds".into(),
             )));
         }
         let ih = store.put_recipe(&job.recipe()).pass()?;
@@ -208,6 +212,13 @@ impl Builder for SimBuilder {
             let committed = target.commit(&stage, &scan).pass()?;
             outputs.insert(name.clone(), committed.oh);
         }
+        // An impure job is identified by its output (D-197).
+        let ih = match job.kind {
+            JobKind::Impure => target
+                .put_recipe(&job.kind.identity(&outputs["out"]))
+                .pass()?,
+            _ => ih,
+        };
         let claim = target.claim(&ih, &outputs, None).pass()?;
         if placed
             && !store
@@ -380,6 +391,8 @@ pub struct World {
     pub attached: Vec<(String, Store)>,
     pub remotes: Vec<SimRemote>,
     pub builder: SimBuilder,
+    /// The impure jobs that may run (D-197).
+    pub impure: BTreeSet<String>,
 }
 
 /// What one simulated evaluation gave.
@@ -410,6 +423,7 @@ impl World {
             attached: vec![],
             remotes: vec![],
             builder: SimBuilder::default(),
+            impure: BTreeSet::new(),
         })
     }
 
@@ -460,6 +474,11 @@ impl World {
             &[]
         };
         let lock = self.root.join("xin.lock");
+        let may = |_: &Graph, id: &str| self.impure.contains(id);
+        let impure = Impure {
+            may: &may,
+            on: &|_, _| {},
+        };
         let cx = Context {
             store,
             sup: &self.builder,
@@ -474,6 +493,7 @@ impl World {
             drain: None,
             exit: None,
             plan: None,
+            impure: Some(&impure),
         };
         let knowable = self.knowable(store, &first.graph, &lock, attached, &tiers)?;
         let mut versions = vec![];
@@ -543,6 +563,11 @@ impl World {
             self.remotes.iter().map(|r| r as &dyn RemoteTier).collect();
         let lock = self.root.join("xin.lock");
         let plan = Plan::new();
+        let may = |_: &Graph, id: &str| self.impure.contains(id);
+        let impure = Impure {
+            may: &may,
+            on: &|_, _| {},
+        };
         let cx = Context {
             store: &self.store,
             sup: &crate::world::Dry,
@@ -557,6 +582,7 @@ impl World {
             drain: None,
             exit: None,
             plan: Some(&plan),
+            impure: Some(&impure),
         };
         let mut eval = None;
         simulate(

@@ -14,6 +14,7 @@ use xin_store::{Oh, Pass, Store};
 
 use crate::context::{Ctx, LOCK};
 use crate::format::{duration, human, plural, status};
+use crate::impure::{Allowed, waiting_line};
 use crate::program::load;
 use crate::{Res, err, fence, style};
 
@@ -24,6 +25,7 @@ pub(crate) fn plan(
     targets: &[String],
     budget: xin_graph::Budget,
     quiet: bool,
+    allowed: &Allowed,
 ) -> Res<ExitCode> {
     let file = graph_file(file)?;
     let loaded =
@@ -34,6 +36,7 @@ pub(crate) fn plan(
         _ => Path::new("."),
     };
     let root = fs::canonicalize(dir).pass()?;
+    allowed.check(&graph)?;
     // No project store yet: an empty one, thrown away after (nothing is written, D-147).
     let scratch = match &cx.given {
         Some(_) => None,
@@ -60,7 +63,9 @@ pub(crate) fn plan(
     let run = || -> Res<ExitCode> {
         let fenced = fence::no_writes();
         let store = Store::open_unleased(&store_dir, None).pass()?;
-        let r = dry_run(&store, &root, &graph, &target, targets, budget, quiet);
+        let r = dry_run(
+            &store, &root, &graph, &target, targets, budget, quiet, allowed,
+        );
         if let Err(e) = &r
             && fenced
             && xin_store::io_kind(e) == Some(std::io::ErrorKind::PermissionDenied)
@@ -87,6 +92,7 @@ fn dry_run(
     targets: &[String],
     budget: xin_graph::Budget,
     quiet: bool,
+    allowed: &Allowed,
 ) -> Res<ExitCode> {
     let attached = graph.open_stores_unleased(root, store).pass()?;
     let open: Vec<xin_remote::Remote> = graph
@@ -97,6 +103,11 @@ fn dry_run(
     let remotes = xin_graph::world::tiers(&open);
     let plan = xin_graph::Plan::new();
     let lock = root.join(LOCK);
+    let may = |g: &xin_graph::Graph, id: &str| allowed.may(root, g, id);
+    let impure = xin_graph::eval::Impure {
+        may: &may,
+        on: &|_, _| {},
+    };
     let ecx = xin_graph::Context {
         store,
         sup: &xin_graph::world::Dry,
@@ -111,6 +122,7 @@ fn dry_run(
         drain: None,
         exit: None,
         plan: Some(&plan),
+        impure: Some(&impure),
     };
     let version = Version {
         graph: Arc::new(graph.clone()),
@@ -232,6 +244,8 @@ struct Report {
     /// Impure jobs without a result, and the nodes that need them (D-197).
     waiting: usize,
     held: usize,
+    /// The runs of impure jobs going on in the store.
+    running: Vec<xin_store::Running>,
 }
 
 impl Report {
@@ -242,7 +256,10 @@ impl Report {
         sources: &BTreeMap<Oh, Source>,
         walls: &BTreeMap<String, u64>,
     ) -> Report {
-        let mut r = Report::default();
+        let mut r = Report {
+            running: store.running().unwrap_or_default(),
+            ..Report::default()
+        };
         for source in sources.values() {
             match source {
                 Source::Glue(name) => *r.glued.entry(name.clone()).or_default() += 1,
@@ -398,7 +415,7 @@ impl Report {
                 self.waiting += 1;
                 Some((
                     "waiting",
-                    crate::build::waiting_line(id, ih, gone.as_ref(), &xin_graph::shell_word(id)),
+                    waiting_line(&self.running, id, ih, gone.as_ref()),
                 ))
             }
             Status::Held { .. } => {
@@ -763,7 +780,7 @@ mod tests {
             ih: Ih::new(Digest::of(b"x")),
             gone: None,
         };
-        let line = crate::build::waiting_line("b", &Ih::new(Digest::of(b"x")), None, "'b'");
+        let line = waiting_line(&[], "b", &Ih::new(Digest::of(b"x")), None);
         let line = format!("waiting   {line}");
         check(
             twice(waiting),

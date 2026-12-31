@@ -11,6 +11,7 @@ mod externs;
 mod failed;
 mod fence;
 mod format;
+mod impure;
 mod interrupt;
 mod job;
 mod job_diff;
@@ -113,6 +114,13 @@ enum Cmd {
     /// whose recipe and inputs are unchanged keep running; running jobs that are no longer wanted
     /// are cancelled. Every version is a snapshot.
     Watch(build::WatchArgs),
+    // D-197
+    /// Run impure jobs: those that need a GPU or something else of this machine.
+    ///
+    /// A build of these jobs that runs the impure ones among them, one at a time; like
+    /// `xin build <jobs> --run <jobs>`. A job that has its result is not run again: `xin lock update
+    /// <job>` forgets the result. `xin job impure` shows what each would do.
+    Run(build::RunArgs),
     /// One job: what it is, its logs, a shell in its sandbox, what it used, its history.
     #[command(subcommand)]
     Job(job::JobCmd),
@@ -202,6 +210,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
         } => xin_py::child(&project, &program, stubs, profile, nested.as_deref()),
         Cmd::Build(a) => build::build(&cx, a, show_status),
         Cmd::Watch(a) => build::watch(&cx, a, show_status),
+        Cmd::Run(a) => build::run_impure(&cx, a, show_status),
         Cmd::Job(c) => job::run(&cx, c),
         Cmd::Check(c) => check::cmd(&cx, *c, show_status),
         Cmd::Snapshot(c) => snapshot::run(&cx, c),

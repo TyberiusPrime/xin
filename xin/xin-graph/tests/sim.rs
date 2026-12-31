@@ -638,6 +638,75 @@ fn an_impure_job_waits_for_its_result() {
     }
 }
 
+/// D-197: named on the command line it runs, its result is pinned, and it isn't run again: not
+/// for another build, nor when its bytes are gone. Two of them never run at once.
+#[test]
+fn an_impure_job_runs_where_it_is_named() {
+    for seed in 0..20 {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = World::new(tmp.path()).unwrap();
+        w.impure = ["hits".to_owned()].into();
+        w.builder.script(
+            "hits",
+            Job {
+                behaviour: Behaviour::Differs,
+                ..Job::default()
+            },
+        );
+        let g = impure(1, seed % 2 == 0);
+        let (plan, _) = w.plan(Version::new(g.clone(), None), seed).unwrap();
+        let planned = &plan.nodes.iter().find(|(i, _)| i == "hits").unwrap().1;
+        assert!(matches!(planned, Status::Planned { .. }), "{planned:?}");
+        let out = w.run(&g, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        let Status::Built { ih, outputs, .. } = status(&out, "hits") else {
+            panic!("{:?}", status(&out, "hits"))
+        };
+        let oh = outputs["out"];
+        assert_eq!(*ih, JobKind::Impure.ih(&oh));
+        assert_eq!(states(&out, &["fig", "far"]), ["built", "built"]);
+        assert!(w.store.running().unwrap().is_empty());
+
+        // Whether it may run or not, and for another version of what needs it.
+        for (v, may) in [(1, true), (2, false), (3, true)] {
+            w.impure = may.then(|| "hits".to_owned()).into_iter().collect();
+            w.builder.forget_runs();
+            let out = w.run(&impure(v, false), None, seed).unwrap();
+            assert_holds(&w, &out, 1);
+            assert_eq!(state(&out, "hits"), "cached");
+            assert!(w.builder.runs().iter().all(|r| r.id != "hits"));
+        }
+
+        assert!(w.store.trash(&oh).unwrap());
+        let out = w.run(&impure(4, false), None, seed).unwrap();
+        assert!(
+            matches!(status(&out, "hits"), Status::Waiting { gone: Some(g), .. } if *g == oh),
+            "{:?}",
+            status(&out, "hits")
+        );
+    }
+}
+
+/// D-197: a recipe that another process runs waits for what that one makes.
+#[test]
+fn an_impure_job_that_runs_elsewhere_waits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = World::new(tmp.path()).unwrap();
+    let g = impure(1, false);
+    let out = w.run(&g, None, 0).unwrap();
+    let Status::Waiting { ih, .. } = *status(&out, "hits") else {
+        panic!()
+    };
+    w.impure = ["hits".to_owned()].into();
+    let other = w.store.run_alone(&ih, "hits").unwrap().unwrap();
+    let out = w.run(&g, None, 0).unwrap();
+    assert_eq!(states(&out, &["hits", "fig"]), ["waiting", "held"]);
+    assert!(w.builder.runs().iter().all(|r| r.id != "hits"));
+    drop(other);
+    let out = w.run(&g, None, 0).unwrap();
+    assert_eq!(state(&out, "hits"), "built");
+}
+
 /// D-197: a pinned result whose bytes are gone matters only once something needs them: then the
 /// job waits, and says so. Also through an ephemeral job that would have to be made again
 /// from it, in a dry run, and with a remote that has the bytes.

@@ -6,7 +6,8 @@ weight: 40
 # The job's environment
 
 What a `build` job sees when it runs. A `netbuild` sees the same, plus the network. No
-job sees a GPU: for one, declare an [impure job](../../how-to/impure-jobs/), which you run yourself.
+job sees a GPU: for one, declare an [impure job](../../how-to/impure-jobs/). It sees the same, plus the paths,
+variables and network it declares, each at its own place.
 
 ## The command
 

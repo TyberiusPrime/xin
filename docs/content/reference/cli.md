@@ -14,12 +14,14 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
 - [`xin eval`](#xin-eval)
 - [`xin build`](#xin-build)
 - [`xin watch`](#xin-watch)
+- [`xin run`](#xin-run)
 - [`xin job`](#xin-job)
   - [`xin job show`](#xin-job-show)
   - [`xin job log`](#xin-job-log)
   - [`xin job accessed`](#xin-job-accessed)
   - [`xin job enter`](#xin-job-enter)
   - [`xin job diff`](#xin-job-diff)
+  - [`xin job impure`](#xin-job-impure)
   - [`xin job history`](#xin-job-history)
 - [`xin check`](#xin-check)
   - [`xin check report`](#xin-check-report)
@@ -79,6 +81,7 @@ Commands:
   eval      Run the graph program and write its graph (`xin.json`), without building it
   build     Build a graph, and link the target export's results
   watch     Build, then rebuild whenever the graph or a source changes
+  run       Run impure jobs: those that need a GPU or something else of this machine
   job       One job: what it is, its logs, a shell in its sandbox, what it used, its history
   check     Run jobs again and compare their outputs with their result (reproducibility)
   snapshot  Snapshots (every build is one): list, show, diff, link, clone, bookmark [alias: snap]
@@ -236,6 +239,11 @@ Options:
           something would fail, 2: something would be done, 3: only impure jobs wait for their
           result
 
+      --run <JOB>
+          Run this impure job (an id or a quoted glob; repeatable): without it, one that has no
+          result waits. `<job>@<grant>`: only if the job is still what `xin job impure` showed with
+          that grant
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -279,6 +287,61 @@ Options:
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
+      --run <JOB>
+          Run this impure job (an id or a quoted glob; repeatable): without it, one that has no
+          result waits. `<job>@<grant>`: only if the job is still what `xin job impure` showed with
+          that grant
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## xin run {#xin-run}
+
+```text
+Run impure jobs: those that need a GPU or something else of this machine.
+
+A build of these jobs that runs the impure ones among them, one at a time; like `xin build <jobs>
+--run <jobs>`. A job that has its result is not run again: `xin lock update <job>` forgets the
+result. `xin job impure` shows what each would do.
+
+Usage: xin run [OPTIONS] <JOBS>...
+
+Arguments:
+  <JOBS>...
+          Impure jobs, as ids or quoted globs. `<job>@<grant>`: only if the job is still what `xin
+          job impure` showed with that grant
+
+Options:
+  -f, --file <FILE>
+          The graph program or graph file, as for `build`
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -j, --cores <CORES>
+          Use at most this many CPUs for builds (default: all this process may use)
+
+      --memory <MEMORY>
+          Reserve at most this much memory for builds, e.g. `16G` (default: 90% of what is available
+          now)
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -q, --quiet
+          Show only the jobs that did something or went wrong, as for `build`
+
+  -n, --dry-run
+          Only say what would be done, as for `build`
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -296,6 +359,7 @@ Commands:
   accessed  What the latest traced run of a job used, per input
   enter     A shell in a job's sandbox, its command in /etc/xin/rerun
   diff      How a job's result changed: its definition and its outputs' files
+  impure    What the impure jobs would do, to decide which to run
   history   A job's states, wall times and outputs over the snapshots
   help      Print this message or the help of the given subcommand(s)
 
@@ -530,6 +594,45 @@ Options:
           With `--conflict`: the job's recipe in this snapshot instead of the latest one that has it
           
           [alias: --snapshot]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin job impure {#xin-job-impure}
+
+```text
+What the impure jobs would do, to decide which to run.
+
+For each: whether it has a result, what it gets of this machine and what that comes to here, and its
+grant. Runs nothing and builds nothing; it reads the graph `xin eval` or a build wrote. `xin run
+<job>@<grant>` runs the job only if it is still what was shown.
+
+Usage: xin job impure [OPTIONS] [JOBS]...
+
+Arguments:
+  [JOBS]...
+          Job ids or globs (quoted). Default: every impure job of the graph
+
+Options:
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+  -v, --verbose
+          Everything about each: where it is declared, its script, resources, last run
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --json
+          The same as JSON, by job id
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
@@ -1193,24 +1296,23 @@ Options:
 ```text
 Take a directory as the output of a netbuild or an impure job, without running it.
 
-An impure job's result comes this way: run what it says yourself, where it can run, and adopt what
-that wrote. For a netbuild: data a source served damaged and that you repaired yourself, while the
-source can't give it again. The directory holds the output as the job would have left it, file names
-included (`xin job show <job>` names the old output, to compare). The data is copied into the store
-(a reflink where the file system can), becomes the job's result and its pin in the lock, for the
-recipe of its latest build: with other inputs or another script it needs a result of its own. The
-next build uses it, and builds again what used the old output; `xin watch` does so at once. Its runs
-say `adopted` and where the data came from (`xin job log`); `xin check` still runs the netbuild
-against the pin. A netbuild the program pins (`oh=`) gets its result here, and the program the new
-`oh=`.
+For an impure job whose result was made elsewhere, not by `xin run`: run what it says yourself,
+where it can run, and adopt what that wrote. For a netbuild: data a source served damaged and that
+you repaired yourself, while the source can't give it again. The directory holds the output as the
+job would have left it, file names included (`xin job show <job>` names the old output, to compare).
+The data is copied into the store (a reflink where the file system can), becomes the job's result
+and its pin in the lock, for the recipe of its latest build: with other inputs or another script it
+needs a result of its own. The next build uses it, and builds again what used the old output; `xin
+watch` does so at once. Its runs say `adopted` and where the data came from (`xin job log`); `xin
+check` still runs the netbuild against the pin. A netbuild the program pins (`oh=`) gets its result
+here, and the program the new `oh=`.
 
 Usage: xin lock adopt [OPTIONS] <JOB> <PATH>
 
 Arguments:
   <JOB>
-          The job id of the netbuild or impure job, or `ih_…` from its `waiting` or `FAILED` line:
-          for a job whose result the graph program reads, which is in no graph until the program has
-          it, or to be sure for which inputs the result is
+          The job id of the netbuild or impure job, or `ih_…` from its `waiting` or `FAILED` line,
+          to be sure for which inputs the result is: the program may have changed since
 
   <PATH>
           A directory: the output as the job would have left it, with the same file names (its
@@ -1218,9 +1320,6 @@ Arguments:
           directory under the name the job gives it
 
 Options:
-      --lock <LOCK>
-          With `ih_…`: the lock to pin it in, that of a nested project if the job is of one
-
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
           current directory]

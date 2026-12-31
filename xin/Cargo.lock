@@ -2033,6 +2033,7 @@ dependencies = [
  "bzip2",
  "flate2",
  "fs-err",
+ "globset",
  "insta",
  "jiff 1.1.1",
  "libc",

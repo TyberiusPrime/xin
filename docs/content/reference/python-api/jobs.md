@@ -77,23 +77,35 @@ again is checked against its pin.
 def impure(id: str, *, export: Export = False, **options) -> Node
 ```
 
-`**options`: the [job options](job-options.md), but for those of storage.
+`**options`: the [job options](job-options.md), with [`host_paths`](job-options.md#host_paths), [`host_env`](job-options.md#host_env), [`network`](job-options.md#network), [`info`](job-options.md#info), but for those of storage.
 
-A job that can't run in xin's sandbox (it needs a GPU, a cluster, an instrument): you run it
-yourself, and give xin the result.
+A job that needs something of the machine it runs on, such as a GPU: it runs only where you name
+it.
 
 ```python
-hits = sh.impure("gpu/hits", script=t"search {db} {reads} > hits.tsv", path=search)
+hits = sh.impure(
+    "gpu/hits",
+    script=t"search --gpu {db} {reads} > hits.tsv",
+    path=search,
+    host_paths=["/dev/nvidia*", "/run/opengl-driver"],
+)
 sh.build("table", script=t"summarise {hits}/hits.tsv > table.tsv", export=True)
 ```
 
-**No build runs it.** Without a result it is `waiting`, what needs it is `held`, and the rest is
-built; nothing failed, and `xin build` ends with exit code 3. `xin lock adopt gpu/hits <dir>` takes
-a directory as its output (with the file names its script gives them) and pins it in `xin.lock`.
+**It gets what it declares, and nothing else.** Its sandbox is a build's, with these holes:
+`host_paths`, `host_env` and `network`.
 
-**The result is for exactly these inputs, this script and these tools.** If one of them changes, the
-job waits for another result; if the change is undone, the old one is used again. What xin can't
-know is whether the directory really came from them: that is up to you.
+**A build runs it only if the command line says so**: `xin run gpu/hits`, or `xin build --run
+gpu/hits`. Otherwise, without a result, it is `waiting`, what needs it is `held`, and the
+rest is built; nothing failed, and `xin build` ends with exit code 3. `xin job impure` shows what
+each of these jobs would get. A result made elsewhere (on a cluster, by an instrument) comes in with
+`xin lock adopt gpu/hits <dir>`.
+
+**The result is for exactly these inputs, this script and these tools**, and is pinned in `xin.lock`.
+If one of them changes, the job waits for another run; if the change is undone, the old result is used
+again. The same run may give another result next time: nothing checks that.
+
+The program can't read its output, nor that of a job that uses it (`await xin.read…`).
 
 It takes the options of [`xin.build`](#build), except `outputs` (it has one output, `out`), `store`,
 `ephemeral`, `trace` and `watch`.
@@ -175,10 +187,10 @@ its one output (`out`), which is pinned in `xin.lock` on first run.
 def Builder.impure(id: str, *, export: Export = False, **options) -> Node
 ```
 
-`**options`: the [job options](job-options.md), but for those of storage.
+`**options`: the [job options](job-options.md), with [`host_paths`](job-options.md#host_paths), [`host_env`](job-options.md#host_env), [`network`](job-options.md#network), [`info`](job-options.md#info), but for those of storage.
 
-[`xin.impure`](#impure) with this builder's language and base: a job no build runs, whose result you
-give it.
+[`xin.impure`](#impure) with this builder's language and base: a job that needs something of the
+machine, run only where you name it.
 
 ### `Builder.script` {#Builder.script}
 

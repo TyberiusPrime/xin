@@ -140,6 +140,23 @@ pub(crate) enum JobCmd {
         )]
         snap: Option<String>,
     },
+    // D-197
+    /// What the impure jobs would do, to decide which to run.
+    ///
+    /// For each: whether it has a result, what it gets of this machine and what that comes to
+    /// here, and its grant. Runs nothing and builds nothing; it reads the graph `xin eval` or a build
+    /// wrote. `xin run <job>@<grant>` runs the job only if it is still what was shown.
+    Impure {
+        /// Job ids or globs (quoted). Default: every impure job of the graph.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        jobs: Vec<String>,
+        /// Everything about each: where it is declared, its script, resources, last run.
+        #[arg(long, short)]
+        verbose: bool,
+        /// The same as JSON, by job id.
+        #[arg(long, conflicts_with = "verbose")]
+        json: bool,
+    },
     /// A job's states, wall times and outputs over the snapshots.
     ///
     /// The time of a cached job is that of the run that made its result. Piped, it is in seconds.
@@ -213,6 +230,11 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             show(&s, &job, given.or(found_in).as_ref(), how)?;
             true
         }
+        JobCmd::Impure {
+            jobs,
+            verbose,
+            json,
+        } => return crate::impure::list(cx, &jobs, verbose, json),
         JobCmd::Log {
             what,
             stdout,
@@ -765,21 +787,26 @@ fn shown_args(
 /// A script file the job runs (`exec <interpreter> $in_<name>[/<file>] …`, D-63, D-128): its
 /// input's name and the path inside it.
 fn script_file<'a>(script: &'a str, recipe: &BuildJob) -> Option<(&'a str, Option<&'a str>)> {
+    let (name, sub) = script_input(script)?;
+    matches!(
+        recipe.inputs.get(name),
+        Some(Input::One(Ref::Object(_) | Ref::Inside(..)))
+    )
+    .then_some((name, sub))
+}
+
+/// [`script_file`], whatever the input is.
+pub(crate) fn script_input(script: &str) -> Option<(&str, Option<&str>)> {
     let line = script.trim_end();
     if line.contains('\n') || !line.starts_with("exec ") {
         return None;
     }
     // The last input on the line: the interpreter's comes before it.
     let word = line.split(' ').rfind(|w| w.starts_with("$in_"))?;
-    let (name, sub) = match word[4..].split_once('/') {
+    Some(match word[4..].split_once('/') {
         Some((n, s)) => (n, Some(s)),
         None => (&word[4..], None),
-    };
-    matches!(
-        recipe.inputs.get(name),
-        Some(Input::One(Ref::Object(_) | Ref::Inside(..)))
-    )
-    .then_some((name, sub))
+    })
 }
 
 /// An execution record's fields, as an object.

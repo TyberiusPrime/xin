@@ -266,8 +266,7 @@ impl<'a> FileWatch<'a> {
         xin_store::Value,
         BTreeSet<String>,
     )> {
-        let mut unpinned = self.status.unpinned();
-        unpinned.extend(self.rounds.iter().flat_map(|r| r.unpinned()));
+        let unpinned = self.status.unpinned();
         if unpinned.is_empty() {
             return vec![];
         }
@@ -906,12 +905,11 @@ impl Watch for FileWatch<'_> {
     }
 }
 
-/// Until the graph loads (`xin watch` started with a broken program or graph file): wait for one of
-/// `files` to change, or `lock` (it may pin what the program read, D-197), then `attempt` again;
-/// its failures say what to watch next. `None`: interrupted (Ctrl-C).
+/// Until the graph loads (`xin watch` started with a broken program or graph file): wait
+/// for one of `files` to change, then `attempt` again; its failures say what to watch next.
+/// `None`: interrupted (Ctrl-C).
 pub fn until_loaded<T>(
     mut files: xin_py::MadeFrom,
-    lock: &Path,
     status: &Status,
     attempt: &mut dyn FnMut() -> Result<T, crate::program::NotLoaded>,
 ) -> io::Result<Option<T>> {
@@ -925,13 +923,10 @@ pub fn until_loaded<T>(
         for f in files.keys() {
             file_dirs(f, &mut dirs);
         }
-        let broken = files.keys().last().map(|f| name(f)).unwrap_or_default();
-        // As it is now: the attempt may have pinned something itself.
-        files.insert(lock.to_owned(), xin_py::fingerprint(lock));
-        file_dirs(lock, &mut dirs);
         for d in &dirs {
             inotify.add(d)?;
         }
+        let broken = files.keys().last().map(|f| name(f)).unwrap_or_default();
         status.broken(Some(format!("{broken} doesn't load: fix it")));
         println!(
             "{}",
