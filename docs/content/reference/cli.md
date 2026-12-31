@@ -233,7 +233,8 @@ Options:
           Only say what the build would do, from the graph `xin eval` wrote: what is here, what
           would be glued from which store or downloaded from which remote, what would run, and what
           is unknown until that ran. Runs nothing and writes nothing. Exit code 0: nothing to do, 1:
-          something would fail, 2: something would be done
+          something would fail, 2: something would be done, 3: only impure jobs wait for their
+          result
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1101,7 +1102,7 @@ Commands:
   list    List the pins
   show    Show the pins used by a job
   update  Forget the pins used by these jobs (or `--all`), to refresh them
-  adopt   Take a directory as a netbuild's output, in place of what it downloaded
+  adopt   Take a directory as the output of a netbuild or an impure job, without running it
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1190,28 +1191,36 @@ Options:
 ### xin lock adopt {#xin-lock-adopt}
 
 ```text
-Take a directory as a netbuild's output, in place of what it downloaded.
+Take a directory as the output of a netbuild or an impure job, without running it.
 
-For data a source served damaged and that you repaired yourself, while the source can't give it
-again. The directory holds the output as the netbuild would have left it, file names included (`xin
-job show <job>` names the old output, to compare). The data is copied into the store (a reflink
-where the file system can), becomes the netbuild's result and its pin in the lock, without running
-it. The next build uses it, and builds again what used the old output. Its runs say `adopted` and
-where the data came from (`xin job log`); `xin check` still runs the netbuild against the pin. A
-netbuild the program pins (`oh=`) gets its result here, and the program the new `oh=`.
+An impure job's result comes this way: run what it says yourself, where it can run, and adopt what
+that wrote. For a netbuild: data a source served damaged and that you repaired yourself, while the
+source can't give it again. The directory holds the output as the job would have left it, file names
+included (`xin job show <job>` names the old output, to compare). The data is copied into the store
+(a reflink where the file system can), becomes the job's result and its pin in the lock, for the
+recipe of its latest build: with other inputs or another script it needs a result of its own. The
+next build uses it, and builds again what used the old output; `xin watch` does so at once. Its runs
+say `adopted` and where the data came from (`xin job log`); `xin check` still runs the netbuild
+against the pin. A netbuild the program pins (`oh=`) gets its result here, and the program the new
+`oh=`.
 
 Usage: xin lock adopt [OPTIONS] <JOB> <PATH>
 
 Arguments:
   <JOB>
-          The netbuild's job id
+          The job id of the netbuild or impure job, or `ih_…` from its `waiting` or `FAILED` line:
+          for a job whose result the graph program reads, which is in no graph until the program has
+          it, or to be sure for which inputs the result is
 
   <PATH>
-          A directory: the output as the netbuild would have left it, with the same file names (its
+          A directory: the output as the job would have left it, with the same file names (its
           script writes into its output directory). A single file is refused: put it into a
-          directory under the name the netbuild gives it
+          directory under the name the job gives it
 
 Options:
+      --lock <LOCK>
+          With `ih_…`: the lock to pin it in, that of a nested project if the job is of one
+
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
           current directory]

@@ -204,7 +204,7 @@ pub fn state(text: &str) -> String {
         "built" | "cached" | "known" | "placed" => OK,
         "resolved" | "fetched" | "ingested" | "written" | "referenced" => BLUE,
         "failed" | "blocked" | "differs" => FAILED,
-        "skipped" | "superseded" | "interrupted" | "held" => SKIPPED,
+        "skipped" | "superseded" | "interrupted" | "held" | "waiting" => SKIPPED,
         _ => return text.to_owned(),
     };
     paint(Stream::Out, sgr, text)

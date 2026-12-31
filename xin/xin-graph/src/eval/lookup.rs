@@ -3,18 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::format::Graph;
-use xin_sandbox::Ref;
+use xin_sandbox::{JobKind, Ref};
 use xin_store::{AttachedHit, Ih, Pass, Report, Store, Value};
 
-use super::build::{Ready, netbuild_key, netbuild_pin, netbuild_pin_value};
+use super::build::{Ready, output_key, output_pin, output_pin_value};
 use super::pins::Pins;
 use super::transfers::Transfers;
 use super::{Context, EvalError, Hit, Status};
 
-/// A netbuild is looked up by its output (D-83): pinned in the lock, it gets the IH of that
-/// output (recorded in `ihs`); not pinned yet, it is taken out of `wave` and returned: it
-/// runs without a lookup.
-pub(super) fn pin_netbuilds(
+/// A netbuild or impure job (D-197) is looked up by its output (D-83): pinned in the lock, it gets the
+/// IH of that output (recorded in `ihs`); not pinned yet, it is taken out of `wave` and returned: a
+/// netbuild runs without a lookup.
+pub(super) fn pin_outputs(
     pins: &mut Pins,
     graph: &Graph,
     wave: &mut Vec<Ready>,
@@ -22,12 +22,14 @@ pub(super) fn pin_netbuilds(
 ) -> Vec<(Ready, Hit)> {
     let mut unpinned = Vec::new();
     for mut r in std::mem::take(wave) {
-        if r.job.net && r.expected.is_none() {
-            match netbuild_pin(pins.of(graph, &r.id), &r.ih) {
+        let kind = r.job.kind;
+        if kind.by_output() && r.expected.is_none() {
+            match output_pin(pins.of(graph, &r.id), kind, &r.ih) {
                 Some(oh) => {
-                    pins.pin(graph, &r.id, &netbuild_key(&r.ih), netbuild_pin_value(&oh));
+                    let key = output_key(kind, &r.ih);
+                    pins.pin(graph, &r.id, &key, output_pin_value(&oh));
                     r.expected = Some(oh);
-                    r.ih = xin_sandbox::exec::netbuild_ih(&oh);
+                    r.ih = kind.ih(&oh);
                     ihs.insert(r.id.clone(), r.ih);
                 }
                 None => {
@@ -126,7 +128,10 @@ pub(super) fn lookup_wave(
                     .then(|| name.clone())
             })
         } else {
-            transfers.can_make(r, &outputs);
+            match r.job.kind {
+                JobKind::Impure => transfers.by_hand(r, &outputs),
+                _ => transfers.can_make(r, &outputs),
+            }
             r.store.clone()
         };
         let value = outputs
@@ -195,6 +200,10 @@ pub(super) fn lookup_wave(
 pub(super) fn put_recipe(cx: &Context, r: &Ready) -> Result<(), Report<EvalError>> {
     if cx.plan.is_none() {
         cx.store.put_recipe(&r.identity()).pass()?;
+        // One whose pinned result is gone is recorded by its recipe (D-197).
+        if r.job.kind == JobKind::Impure && r.expected.is_some() {
+            cx.store.put_recipe(&r.job.recipe()).pass()?;
+        }
     }
     Ok(())
 }

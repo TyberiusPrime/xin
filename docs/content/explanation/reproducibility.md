@@ -36,4 +36,5 @@ change the CPU count between runs to catch results that depend on it, show the j
 their fork host. A job whose result depends on the CPU can name the one it sees (`cpu=`).
 
 Downloads and netbuilds are checked differently: what the network gives can change without
-the job being at fault. A difference there is reported, and the pin stays.
+the job being at fault. A difference there is reported, and the pin stays. An [impure job](../../how-to/impure-jobs/) can't be
+checked at all, and a check says so.

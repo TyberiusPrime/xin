@@ -102,6 +102,12 @@ pub(super) struct Transfers {
     /// Objects a remake should have made and didn't, this version: why. A job that needs one
     /// later fails at once (resolution spec, O-1): the remake isn't tried again.
     unmade: HashMap<Oh, String>,
+    /// Outputs of impure jobs that are known, not here (D-197): those jobs, each with its recipe
+    /// hash. Nothing here makes them again.
+    by_hand: HashMap<Oh, BTreeMap<String, Ih>>,
+    /// Outputs of jobs that can't be made again, as the results of these impure jobs, which
+    /// they need, are gone; this version.
+    held: HashMap<Oh, BTreeSet<String>>,
     /// What the remotes' lookup answers said of each object: its size and references. A dry
     /// run (D-147) plans a download's closure and size with it.
     infos: HashMap<Oh, (u64, Vec<Oh>)>,
@@ -129,6 +135,8 @@ impl Transfers {
             making: HashMap::new(),
             to_make: Vec::new(),
             unmade: HashMap::new(),
+            by_hand: HashMap::new(),
+            held: HashMap::new(),
             infos: HashMap::new(),
         }
     }
@@ -154,6 +162,58 @@ impl Transfers {
                 self.placed.insert(*oh, name.clone());
             }
         }
+    }
+
+    /// An impure job known without its output here (D-197): a remote may have it, but no build
+    /// makes it again.
+    pub(super) fn by_hand(&mut self, r: &Ready, outputs: &BTreeMap<String, Oh>) {
+        let recipe = r.job.recipe().encode_with_id::<Ih>().1;
+        for oh in outputs.values() {
+            let jobs = self.by_hand.entry(*oh).or_default();
+            jobs.insert(r.id.clone(), recipe);
+            self.producer.entry(*oh).or_insert(r.ih);
+        }
+    }
+
+    /// Impure job `id`, whose pinned output is gone, as it waits.
+    pub(super) fn gone(&self, id: &str) -> Option<Status> {
+        self.by_hand.iter().find_map(|(oh, jobs)| {
+            Some(Status::Waiting {
+                ih: *jobs.get(id)?,
+                gone: Some(*oh),
+            })
+        })
+    }
+
+    /// The status of job `id`, which needs `oh`, which nothing brings, if that is because the
+    /// result of an impure job is gone: its own, or one it needs.
+    fn without(&self, oh: &Oh, id: &str) -> Option<Status> {
+        if let Some(by) = self.held.get(oh) {
+            return Some(Status::Held { by: by.clone() });
+        }
+        let jobs = self.by_hand.get(oh)?;
+        Some(match jobs.get(id) {
+            Some(ih) => Status::Waiting {
+                ih: *ih,
+                gone: Some(*oh),
+            },
+            None => Status::Held {
+                by: jobs.keys().cloned().collect(),
+            },
+        })
+    }
+
+    /// Job `id` can't be made again, as the results of the impure jobs `by` are gone: what waits
+    /// for its outputs is held by them too.
+    pub(super) fn hold(&mut self, id: &str, by: &BTreeSet<String>) -> Vec<(String, After)> {
+        let mut out = vec![];
+        for oh in self.expected_of(id).into_values() {
+            self.held.insert(oh, by.clone());
+            let s = Status::Held { by: by.clone() };
+            let waiters = self.give_up(oh).into_iter();
+            out.extend(waiters.map(|(w, _)| (w, After::Finish(s.clone(), None))));
+        }
+        out
     }
 
     /// Remote number `remote` was asked for `asked` and gave `answer`: its hits' closures can
@@ -277,6 +337,16 @@ impl Transfers {
                 .cloned()
                 .unwrap_or_default();
             if !self.seek(oh, &by) {
+                if !self.failures.contains_key(&oh) && self.by_hand.contains_key(&oh) {
+                    let waiters = self.give_up(oh).into_iter();
+                    let held = waiters.map(|(id, _)| {
+                        // A job made again waits under a key of its own.
+                        let s = self.without(&oh, &id).expect("it is known by hand");
+                        (id, After::Finish(s, None))
+                    });
+                    out.extend(held.collect::<Vec<_>>());
+                    continue;
+                }
                 let why = self.failures.get(&oh).map_or_else(
                     || {
                         format!(
@@ -310,8 +380,11 @@ impl Transfers {
             // As for the jobs that waited for the remake: nothing of this job ran.
             return Some(After::Finish(failed_status(None, why.clone()), None));
         }
+        if let Some(by) = missing.iter().find_map(|oh| self.held.get(oh)) {
+            return Some(After::Finish(Status::Held { by: by.clone() }, None));
+        }
         let remotes = self.queues.len();
-        let lost: Vec<String> = missing
+        let lost: Vec<Oh> = missing
             .iter()
             .filter(|o| {
                 !self.downloading.contains_key(o)
@@ -319,9 +392,18 @@ impl Transfers {
                     && !self.can_probe(o, remotes)
                     && !self.makers.contains_key(o)
             })
-            .map(Oh::to_string)
+            .copied()
             .collect();
         if !lost.is_empty() {
+            // Only results of impure jobs: it waits for those (D-197).
+            if !missing.iter().any(|oh| self.failures.contains_key(oh)) {
+                let without: Option<Vec<Status>> =
+                    lost.iter().map(|oh| self.without(oh, &id)).collect();
+                if let Some(s) = without.and_then(|all| all.into_iter().reduce(both)) {
+                    return Some(After::Finish(s, None));
+                }
+            }
+            let lost: Vec<String> = lost.iter().map(Oh::to_string).collect();
             let why = match missing.iter().find_map(|oh| self.failures.get(oh)) {
                 Some((_, why)) => why.clone(),
                 None => format!(
@@ -347,6 +429,10 @@ impl Transfers {
             ms.retain(|m| keep(m.id()));
             !ms.is_empty()
         });
+        self.by_hand.retain(|_, jobs| {
+            jobs.retain(|id, _| keep(id));
+            !jobs.is_empty()
+        });
     }
 
     /// A new version was taken (D-53): nobody waits any more; downloads go on.
@@ -358,6 +444,7 @@ impl Transfers {
         self.making.clear();
         self.to_make.clear();
         self.unmade.clear();
+        self.held.clear();
         self.failures.clear();
         self.asked.clear();
         self.probing.clear();
@@ -727,6 +814,17 @@ impl Transfers {
             }
         }
         go_on
+    }
+}
+
+/// One job held by the jobs of both.
+fn both(a: Status, b: Status) -> Status {
+    match (a, b) {
+        (Status::Held { by: mut a }, Status::Held { by: b }) => {
+            a.extend(b);
+            Status::Held { by: a }
+        }
+        (a, _) => a,
     }
 }
 

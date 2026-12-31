@@ -8,7 +8,7 @@ weight: 20
 
 # Job options
 
-The keyword arguments of [`xin.build`](jobs.md#build), [`xin.netbuild`](jobs.md#netbuild) and a builder's [`Builder.build`](jobs.md#Builder.build) and [`Builder.netbuild`](jobs.md#Builder.netbuild). [`Node.set`](nodes.md#Node.set) and [`Selection.set`](types.md#Selection.set) change them later, on one node or on many:
+The keyword arguments of [`xin.build`](jobs.md#build), [`xin.netbuild`](jobs.md#netbuild), [`xin.impure`](jobs.md#impure) and a builder's [`Builder.build`](jobs.md#Builder.build), [`Builder.netbuild`](jobs.md#Builder.netbuild) and [`Builder.impure`](jobs.md#Builder.impure). [`Node.set`](nodes.md#Node.set) and [`Selection.set`](types.md#Selection.set) change them later, on one node or on many:
 
 ```python
 sh.build("align", script=t"…", path=bwa, cpus=8, memory="32G")
@@ -42,15 +42,21 @@ One that goes over them fails. Changing them never rebuilds.
 | [`pids`](#pids) | no limit | The most processes and threads the job may have at once; starting another one fails. |
 | [`timeout`](#timeout) | no limit | The longest the job may run, in seconds or as `"90s"`, `"30m"`, `"2h"`, `"1d"` (one number and one unit: `"90m"`, not `"1h30m"`). |
 
-## Scheduling and storage
+## Scheduling
 
-How the job is scheduled and where its outputs are kept. Changing them never rebuilds
-(`trace` runs a built job once more).
+What the job gets of the machine, and which jobs are alike. Changing them never rebuilds.
 
 | Option | Default | |
 |---|---|---|
 | [`cpus`](#cpus) | `1` | How many CPUs the job gets, for itself. |
 | [`group`](#group) | jobs from the same template | Which jobs are alike, for time and memory estimates: jobs with the same `group` are. |
+
+## Storage
+
+Where the job's outputs are kept, and what else a run records. Not for an impure job. Changing them never rebuilds (`trace` runs a built job once more).
+
+| Option | Default | |
+|---|---|---|
 | [`store`](#store) | the project store, or the one declared with `default=True` | Which of the project's stores the outputs go to ([`xin.project.store`](project.md#store)). |
 | [`ephemeral`](#ephemeral) | `False` | For an intermediate too big to keep: the build removes the outputs once every job that uses them has succeeded (`xin store gc` collects them otherwise), unless a result view links them. |
 | [`trace`](#trace) | `False` | Record which inputs the job actually uses, for `xin job accessed`. |

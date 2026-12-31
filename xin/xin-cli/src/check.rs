@@ -14,6 +14,7 @@ use std::time::Instant;
 use fs_err as fs;
 use petgraph::visit::{Dfs, Walker};
 use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
+use xin_sandbox::JobKind;
 use xin_sandbox::cpu::{self, Level, Model, Shown};
 use xin_store::{ClaimOutcome, Ih, Oh, Pass, Snap, SourceKind, Store, Value, passed, source_ih};
 
@@ -449,11 +450,16 @@ impl Kinds {
     }
 
     /// Whether node `n` is in, and if not the kind that leaves it out. `None`: a node there is
-    /// nothing to check of (literal, Nix).
+    /// nothing to check of (literal, Nix), or an impure job.
     fn admit(&self, n: &Node) -> Option<Result<(), Kind>> {
         let (kind, placed) = match n {
             Node::Build(b) => (
-                if b.net { Kind::Netbuilds } else { Kind::Builds },
+                match b.kind {
+                    JobKind::Build => Kind::Builds,
+                    JobKind::Netbuild => Kind::Netbuilds,
+                    // Never run by xin on its own (D-197).
+                    JobKind::Impure => return None,
+                },
                 b.store.is_some(),
             ),
             Node::Fetch { store, .. } => (Kind::Fetches, store.is_some()),
@@ -487,6 +493,8 @@ struct Scope {
     above: Vec<String>,
     /// The jobs of other kinds, by the kind that leaves them out.
     left: BTreeMap<Kind, usize>,
+    /// The impure jobs among those asked for: a check never runs them (D-197).
+    unverified: Vec<String>,
     /// The graph's attached stores (D-42), where placed jobs are claimed.
     attached: Vec<(String, Store)>,
 }
@@ -541,8 +549,19 @@ impl Scope {
         self.left
             .iter()
             .map(|(k, n)| format!("{} left out (--include {})", k.plural(*n), k.flag()))
+            .chain(unverified(&self.unverified))
             .collect()
     }
+}
+
+/// The note on impure jobs: "unverified: gpu/hits (an impure job: a check never runs it)".
+fn unverified(ids: &[String]) -> Option<String> {
+    let why = match ids.len() {
+        0 => return None,
+        1 => "an impure job: a check never runs it",
+        _ => "impure jobs: a check never runs them",
+    };
+    Some(format!("unverified: {} ({why})", ids.join(" ")))
 }
 
 /// The graph of snapshot `snap`.
@@ -617,7 +636,12 @@ fn scope(
     above.retain(|id| matches!(kinds.admit(&graph.nodes[id]), Some(Ok(()))));
     let mut ids = vec![];
     let mut left: BTreeMap<Kind, usize> = BTreeMap::new();
+    let mut impure = vec![];
     for id in all {
+        if matches!(&graph.nodes[&id], Node::Build(b) if b.kind == JobKind::Impure) {
+            impure.push(id);
+            continue;
+        }
         match kinds.admit(&graph.nodes[&id]) {
             Some(Ok(())) => ids.push(id),
             Some(Err(k)) => *left.entry(k).or_default() += 1,
@@ -637,6 +661,9 @@ fn scope(
                 k.plural(*n),
                 k.flag()
             ));
+        }
+        if let Some(note) = unverified(&impure) {
+            why.push_str(&format!("; {note}"));
         }
         return Err(err!("{what}: no job to check ({why})"));
     }
@@ -662,6 +689,7 @@ fn scope(
         ids,
         above,
         left,
+        unverified: impure,
         attached,
     })
 }
@@ -1302,7 +1330,7 @@ fn run(
             .into_iter()
             .partition(|id| match &sc.graph.nodes[id.as_str()] {
                 Node::Fetch { .. } => true,
-                Node::Build(b) => b.net,
+                Node::Build(b) => b.kind.by_output(),
                 _ => false,
             });
     if !built.is_empty() {
@@ -1537,6 +1565,10 @@ fn needed_line(id: &str, st: &Status) -> Option<String> {
             &format!("{id}: the network gave other content than its pin"),
         )),
         Status::Skipped { because } => Some(status("skipped", &format!("{id}: {because}"))),
+        Status::Waiting { .. } => Some(status(
+            "waiting",
+            &format!("{id}: impure, and its pinned result is gone"),
+        )),
         _ => None,
     }
 }

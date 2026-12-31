@@ -11,13 +11,13 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use xin_remote::{FetchError, Fetched};
-use xin_sandbox::Ref;
+use xin_sandbox::{JobKind, Ref};
 use xin_store::{ClaimOutcome, Forbidden, Ih, Oh, Pass, Report, StoreError, passed};
 
-use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
+use super::build::{Built, Ready, build_task, job_objects, output_pin_value};
 use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, own_wall, reservation};
-use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};
+use super::lookup::{lookup_wave, pin_outputs, put_recipe};
 use super::pins::{NodePins, Pins};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
@@ -644,7 +644,23 @@ impl<'a, 'f> Engine<'a, 'f> {
                 }
             }
         }
+        if let Status::Held { by } = &s {
+            self.results_gone(by);
+        }
         self.run.sched.finish(id, s, v, self.on.progress);
+    }
+
+    /// Something needed the bytes of the pinned results of impure jobs, and they are nowhere
+    /// (D-197): those of `by` that counted as known wait after all.
+    fn results_gone(&mut self, by: &BTreeSet<String>) {
+        for id in by {
+            if let Some(Status::Cached { .. }) = self.run.sched.statuses.get(id)
+                && let Some(s) = self.transfers.gone(id)
+            {
+                (self.on.progress)(id, &s);
+                self.run.sched.statuses.insert(id.clone(), s);
+            }
+        }
     }
 
     fn other_resources(&self, a: &str, b: &str) -> bool {
@@ -678,6 +694,14 @@ impl<'a, 'f> Engine<'a, 'f> {
                 After::Finish(Status::Failed { why, .. }, _) => {
                     let job = job.to_owned();
                     for (w, a) in self.transfers.unmake(self.cx, &job, &why) {
+                        self.proceed(w, a);
+                    }
+                }
+                // An impure job's result it needs is gone (D-197): so are its outputs.
+                After::Finish(Status::Held { by }, _) => {
+                    self.results_gone(&by);
+                    let job = job.to_owned();
+                    for (w, a) in self.transfers.hold(&job, &by) {
                         self.proceed(w, a);
                     }
                 }
@@ -898,7 +922,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .collect();
         }
         self.report_load(wave.len());
-        let unpinned = pin_netbuilds(
+        let unpinned = pin_outputs(
             &mut self.pins,
             &self.run.version.graph,
             &mut wave,
@@ -963,6 +987,13 @@ impl<'a, 'f> Engine<'a, 'f> {
     fn decided(&mut self, mut ready: Ready, hit: Hit) {
         let cx = self.cx;
         let Some((s, v)) = hit else {
+            // An impure job doesn't run (D-197).
+            if ready.job.kind == JobKind::Impure {
+                let ih = ready.job.recipe().encode_with_id::<Ih>().1;
+                let gone = ready.expected;
+                self.finish(ready.id, Status::Waiting { ih, gone }, None);
+                return;
+            }
             let graph = self.run.version.graph.clone();
             if let Node::Build(b) = &graph.nodes[&ready.id]
                 && let Some(f) = &b.fork
@@ -1544,7 +1575,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         // Pinned whether or not this version still wants it (as for leaves).
         if let Some((key, oh)) = pin {
             self.pins
-                .pin(&self.run.version.graph, id, &key, netbuild_pin_value(&oh));
+                .pin(&self.run.version.graph, id, &key, output_pin_value(&oh));
         }
         if let Some(l) = used
             && let Some(Node::Build(b)) = self.run.graph().nodes.get(id)
@@ -1757,8 +1788,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let run = &self.run;
         let graph = run.graph();
         let is_fetch = |id: &String| matches!(graph.nodes.get(id), Some(Node::Fetch { .. }));
-        let is_netbuild =
-            |id: &String| matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.net);
+        let is_netbuild = |id: &String| matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.kind == JobKind::Netbuild);
         // Remakes too: they work for this version, or for whoever needs their outputs next.
         let tasks = || run.tasks.iter().chain(&self.remakes);
         let fetching = tasks().filter(|(_, id)| is_fetch(id)).count();
@@ -1796,7 +1826,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .sched
                 .statuses
                 .values()
-                .filter(|s| matches!(s, Status::Held { .. }))
+                .filter(|s| matches!(s, Status::Held { .. } | Status::Waiting { .. }))
                 .count(),
             skipped: run
                 .sched

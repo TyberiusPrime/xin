@@ -61,6 +61,8 @@ $ xin check --include fetches   # download again and compare with the pin
 $ xin check --include ingests,references   # read your data again: is it still what the build read?
 ```
 
+[Impure jobs](../impure-jobs/) are never run by a check: it lists them as `unverified`.
+
 ### Results that depend on the CPU
 
 Numerical libraries choose their code by what the CPU can do, and the variants round differently.

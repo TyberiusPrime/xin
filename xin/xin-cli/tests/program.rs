@@ -547,7 +547,7 @@ xin.nix("tools/c", flake=F, expr=t"_: f.g {{ src = {t"builtins.fetchurl {{ url =
     assert!(graph.contains(r#""expr": "_: f.g { src = (builtins.fetchurl { url = \"https://example.org/a.tgz\"; }); o = [ (old: old) ]; }""#), "{graph}");
 }
 
-/// The keyword arguments of `build` and `netbuild` are the fields the graph format reads for
+/// The keyword arguments of `build`, `netbuild` and `impure` are the fields the graph format reads for
 /// those kinds (`xin_graph::format::kind_fields`), but for `args` (rendered into `script`) and
 /// `fork` (set by a builder with a prelude): a field added to one side only fails here.
 #[test]
@@ -566,7 +566,7 @@ def fields(kind):
     k = t["kinds"][kind]
     return set(k["drv"]) | set(k["meta"]) - {"resources", "fork"} | set(t["resources"]) | {"args"}
 
-for kind, td in [("build", _core.BuildFields), ("netbuild", _core.NetbuildFields)]:
+for kind, td in [("build", _core.BuildFields), ("netbuild", _core.NetbuildFields), ("impure", _core.ImpureFields)]:
     py = set(td.__optional_keys__)
     if py != fields(kind):
         raise SystemExit(f"{kind}: only in Python: {sorted(py - fields(kind))}, only in the format: {sorted(fields(kind) - py)}")

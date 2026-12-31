@@ -69,6 +69,7 @@ from ._core import (
     STATE,
     Builder,
     BuildFields,
+    ImpureFields,
     NetbuildFields,
     Node,
     Output,
@@ -100,6 +101,7 @@ __all__ = [
     "fetch",
     "flake",
     "here",
+    "impure",
     "ingest",
     "literal",
     "nest",
@@ -663,6 +665,30 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
     return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None, kind="netbuild")
 
 
+def impure(id: str, *, export: Export = False, **fields: Unpack[ImpureFields]) -> Node:
+    """A job that can't run in xin's sandbox (it needs a GPU, a cluster, an instrument): you run it
+    yourself, and give xin the result.
+
+    ```python
+    hits = sh.impure("gpu/hits", script=t"search {db} {reads} > hits.tsv", path=search)
+    sh.build("table", script=t"summarise {hits}/hits.tsv > table.tsv", export=True)
+    ```
+
+    **No build runs it.** Without a result it is `waiting`, what needs it is `held`, and the rest is
+    built; nothing failed, and `xin build` ends with exit code 3. `xin lock adopt gpu/hits <dir>` takes
+    a directory as its output (with the file names its script gives them) and pins it in `xin.lock`.
+
+    **The result is for exactly these inputs, this script and these tools.** If one of them changes, the
+    job waits for another result; if the change is undone, the old one is used again. What xin can't
+    know is whether the directory really came from them: that is up to you.
+
+    It takes the options of `xin.build`, except `outputs` (it has one output, `out`), `store`,
+    `ephemeral`, `trace` and `watch`.
+    """
+    _core.check_kwargs("impure", fields, ImpureFields.__optional_keys__)
+    return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None, kind="impure")
+
+
 def _build(
     id: str, fields: dict[str, object], export: Export, builder: Builder | None, kind: str = "build"
 ) -> Node:
@@ -906,7 +932,7 @@ def __getattr__(name: str) -> NoReturn:
 # `xin.project` isn't forwarded: its settings are the project's, not a library's.
 for _name in __all__:
     _obj = globals()[_name]
-    if _name not in ("build", "netbuild") and callable(_obj) and not isinstance(_obj, type) and not hasattr(Builder, _name):
+    if _name not in ("build", "netbuild", "impure") and callable(_obj) and not isinstance(_obj, type) and not hasattr(Builder, _name):
         setattr(Builder, _name, staticmethod(_obj))
 Builder.tree = tree  # pyright: ignore[reportAttributeAccessIssue]
 Builder.exports = exports  # pyright: ignore[reportAttributeAccessIssue]

@@ -1,9 +1,10 @@
-//! `xin lock adopt` (D-159): data the user supplies, taken as a netbuild's output.
+//! `xin lock adopt` (D-159): data the user supplies, taken as the output of a netbuild or an
+//! impure job (D-197).
 //!
-//! A netbuild is identified by its output (D-83), so its result needs no run: the data is
+//! Such a job is identified by its output (D-83), so its result needs no run: the data is
 //! ingested, its identity written to `d/`, an execution record says where it came from
 //! (`status: adopted`, never counted as a run that reproduces it), the claim names the
-//! object, and the lock pins it for the netbuild's recipe.
+//! object, and the lock pins it for the job's recipe.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +14,9 @@ use xin_store::{
     ClaimOutcome, Ih, Ingested, LockFile, Oh, Pass, Passed, Report, Store, StoreError, Value,
 };
 
-use crate::eval::{netbuild_key, netbuild_pin, netbuild_pin_value};
+use xin_sandbox::JobKind;
+
+use crate::eval::{output_key, output_pin, output_pin_value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdoptError {
@@ -21,12 +24,16 @@ pub enum AdoptError {
     Store(#[from] Passed<StoreError>),
     #[error(transparent)]
     Io(#[from] Passed<std::io::Error>),
-    /// A netbuild's output is a directory (its script runs in it): a file can't be one.
+    /// Its output is a directory (its script runs in it): a file can't be one.
     #[error(
-        "{0}: not a directory: a netbuild's output is a directory, the one its script writes \
-         into; put the data into one, with the names the netbuild gives it"
+        "{path}: not a directory: {} output is a directory, the one its script writes \
+         into; put the data into one, with the names the job gives it",
+        match kind { JobKind::Impure => "an impure job's", _ => "a netbuild's" }
     )]
-    NotADirectory(std::path::PathBuf),
+    NotADirectory {
+        path: std::path::PathBuf,
+        kind: JobKind,
+    },
     /// The store claims other outputs for the identity of `oh`: a damaged claim.
     #[error("{ih} names output {oh}, but its claim in the store names {canonical:?}")]
     Conflict {
@@ -46,37 +53,48 @@ pub enum Pin<'a> {
     Graph(Oh),
 }
 
-/// What [`adopt_netbuild`] did.
+/// What [`adopt`] did.
 #[derive(Debug)]
 pub struct Adopted {
     /// The adopted data's object.
     pub oh: Oh,
-    /// The netbuild's identity with that output (D-83).
+    /// The job's identity with that output (D-83).
     pub ih: Ih,
     /// The output it replaces: the lock's pin before, or the graph's.
     pub previous: Option<Oh>,
+    /// The recipe it is pinned for in the lock.
+    pub recipe: Option<Ih>,
     /// How the data came into the store.
     pub how: Ingested,
     /// Whether its result was there already (adopted before, or a run gave the same data).
     pub claimed_before: bool,
 }
 
-/// Take the directory `src` as the output of netbuild `job` (D-159), laid out as the
-/// netbuild would leave it (a file is refused: no netbuild's output is one): ingest it, write the identity and an execution record, claim it, and pin it in the lock
-/// (`pin`; the caller saves the lock). Pins nothing when the graph pins the netbuild.
-pub fn adopt_netbuild(store: &Store, job: &str, src: &Path, pin: Pin) -> Result<Adopted> {
+/// Take the directory `src` as the output of `job`, a netbuild (D-159) or impure job, laid out as
+/// the job would leave it (a file is refused: no such output is one): ingest it, write the identity
+/// and an execution record, claim it, and pin it in the lock (`pin`; the caller saves the lock).
+/// Pins nothing when the graph pins the job. Without `job`, its id isn't known: only the program's
+/// reads built it.
+pub fn adopt(
+    store: &Store,
+    kind: JobKind,
+    job: Option<&str>,
+    src: &Path,
+    pin: Pin,
+) -> Result<Adopted> {
     let start = jiff::Timestamp::now();
     let t0 = Instant::now();
     // Followed if a symlink, as the ingest does.
     if !fs_err::metadata(src).pass()?.is_dir() {
-        Err(AdoptError::NotADirectory(src.to_owned()))?;
+        Err(AdoptError::NotADirectory {
+            path: src.to_owned(),
+            kind,
+        })?;
     }
     let (oh, how) = store.ingest(src).pass()?;
-    let ih = store
-        .put_recipe(&xin_sandbox::exec::netbuild_identity(&oh))
-        .pass()?;
+    let ih = store.put_recipe(&kind.identity(&oh)).pass()?;
     let (previous, recipe) = match &pin {
-        Pin::Lock { lock, recipe } => (netbuild_pin(lock, recipe), Some(*recipe)),
+        Pin::Lock { lock, recipe } => (output_pin(lock, kind, recipe), Some(*recipe)),
         Pin::Graph(oh) => (Some(*oh), None),
     };
     let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
@@ -92,8 +110,8 @@ pub fn adopt_netbuild(store: &Store, job: &str, src: &Path, pin: Pin) -> Result<
         let record = Value::object([
             ("v", Value::Int(1)),
             ("ih", Value::id(ih)),
-            ("kind", Value::str("netbuild")),
-            ("job_id", Value::str(job)),
+            ("kind", Value::str(kind.as_str())),
+            ("job_id", opt(job.map(Value::str))),
             ("snapshot", Value::Null),
             ("check", Value::Null),
             ("start_ms", Value::Int(start.as_millisecond())),
@@ -121,12 +139,13 @@ pub fn adopt_netbuild(store: &Store, job: &str, src: &Path, pin: Pin) -> Result<
         }
     }
     if let Pin::Lock { lock, recipe } = pin {
-        lock.pin(&netbuild_key(&recipe), netbuild_pin_value(&oh), Some(job));
+        lock.pin(&output_key(kind, &recipe), output_pin_value(&oh), job);
     }
     Ok(Adopted {
         oh,
         ih,
         previous,
+        recipe,
         how,
         claimed_before,
     })
@@ -157,8 +176,8 @@ mod tests {
         let recipe = Value::str("some recipe").encode_with_id::<Ih>().1;
         let damaged = Value::str("damaged").encode_with_id::<Oh>().1;
         lock.pin(
-            &netbuild_key(&recipe),
-            netbuild_pin_value(&damaged),
+            &output_key(JobKind::Netbuild, &recipe),
+            output_pin_value(&damaged),
             Some("raw/a"),
         );
         let src = tmp.path().join("repaired");
@@ -169,14 +188,16 @@ mod tests {
             lock: &mut lock,
             recipe,
         };
-        let a = adopt_netbuild(&store, "raw/a", &src, pin).unwrap();
+        let a = adopt(&store, JobKind::Netbuild, Some("raw/a"), &src, pin).unwrap();
         assert_eq!(a.previous, Some(damaged));
         assert!(!a.claimed_before);
-        assert_eq!(a.ih, xin_sandbox::exec::netbuild_ih(&a.oh));
+        assert_eq!(a.ih, JobKind::Netbuild.ih(&a.oh));
         // The pin, the claim a build looks up, the identity in `d/`, the record.
-        assert_eq!(netbuild_pin(&lock, &recipe), Some(a.oh));
+        assert_eq!(output_pin(&lock, JobKind::Netbuild, &recipe), Some(a.oh));
         assert_eq!(
-            lock.get(&netbuild_key(&recipe)).unwrap().used_by,
+            lock.get(&output_key(JobKind::Netbuild, &recipe))
+                .unwrap()
+                .used_by,
             ["raw/a".to_owned()].into()
         );
         let real = store.lookup(&a.ih).unwrap().unwrap();
@@ -184,7 +205,7 @@ mod tests {
         assert!(!real.conflicted);
         assert_eq!(
             store.recipe(&a.ih).unwrap(),
-            Some(xin_sandbox::exec::netbuild_identity(&a.oh))
+            Some(JobKind::Netbuild.identity(&a.oh))
         );
         assert!(store.object_path(&a.oh).join("a.fq.gz").is_file());
         let recs = records(&store, &a.ih);
@@ -201,7 +222,7 @@ mod tests {
             lock: &mut lock,
             recipe,
         };
-        let again = adopt_netbuild(&store, "raw/a", &src, pin).unwrap();
+        let again = adopt(&store, JobKind::Netbuild, Some("raw/a"), &src, pin).unwrap();
         assert_eq!((again.oh, again.previous), (a.oh, Some(a.oh)));
         assert!(again.claimed_before);
         assert_eq!(records(&store, &a.ih).len(), 1);
@@ -215,7 +236,14 @@ mod tests {
         fs::create_dir(&src).unwrap();
         fs::write(src.join("a.fq.gz"), "the right bytes").unwrap();
         let damaged = Value::str("damaged").encode_with_id::<Oh>().1;
-        let a = adopt_netbuild(&store, "raw/a", &src, Pin::Graph(damaged)).unwrap();
+        let a = adopt(
+            &store,
+            JobKind::Netbuild,
+            Some("raw/a"),
+            &src,
+            Pin::Graph(damaged),
+        )
+        .unwrap();
         assert_eq!(a.previous, Some(damaged));
         assert!(store.lookup(&a.ih).unwrap().is_some());
         assert_eq!(records(&store, &a.ih)[0]["recipe"], Value::Null);
@@ -228,12 +256,22 @@ mod tests {
         let src = tmp.path().join("a.fq.gz");
         fs::write(&src, "the right bytes").unwrap();
         let damaged = Value::str("damaged").encode_with_id::<Oh>().1;
-        let e = adopt_netbuild(&store, "raw/a", &src, Pin::Graph(damaged)).unwrap_err();
-        assert!(matches!(e.current_context(), AdoptError::NotADirectory(_)));
+        let e = adopt(
+            &store,
+            JobKind::Netbuild,
+            Some("raw/a"),
+            &src,
+            Pin::Graph(damaged),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            e.current_context(),
+            AdoptError::NotADirectory { .. }
+        ));
         // Nothing came into the store.
         assert!(
             store
-                .exec_records(&xin_sandbox::exec::netbuild_ih(&damaged))
+                .exec_records(&JobKind::Netbuild.ih(&damaged))
                 .unwrap()
                 .is_empty()
         );

@@ -19,6 +19,7 @@ Scripts run in the sandbox, and the builders that run them.
 |---|---|
 | [`xin.build`](jobs.md#build) | A job: a script run in the sandbox, with its inputs read-only and no network. |
 | [`xin.netbuild`](jobs.md#netbuild) | A job with network: for what xin's fetchers can't download, such as other version control systems or a resolution that looks things up. |
+| [`xin.impure`](jobs.md#impure) | A job that can't run in xin's sandbox (it needs a GPU, a cluster, an instrument): you run it yourself, and give xin the result. |
 | [`xin.with_base`](jobs.md#with_base) | A builder for shell scripts with `base` bound. |
 | [`xin.Builder`](jobs.md#Builder) | Runs scripts with a bound interpreter and base. |
 | [`xin.secret`](jobs.md#secret) | A secret a netbuild reads, by name: a token or a password. |

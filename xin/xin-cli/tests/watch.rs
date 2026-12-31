@@ -1257,3 +1257,172 @@ fn a_nested_project_is_watched() {
         "{lock}{ours}"
     );
 }
+
+/// Two impure jobs, `second` with the output of `first` as input: nothing here runs a sandbox.
+fn impure_jobs(dir: &std::path::Path) {
+    fs::create_dir_all(dir.join("base")).unwrap();
+    fs::write(dir.join("base/b"), "b").unwrap();
+    fs::create_dir_all(dir.join("made")).unwrap();
+    fs::write(dir.join("made/hits.tsv"), "hit").unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        r#"{"xin": 1, "nodes": {
+"base": {"kind": "ingest", "drv": {"path": "base"}},
+"first": {"kind": "impure", "drv": {"base": "base", "script": "search"}},
+"second": {"kind": "impure", "drv": {"base": "base", "inputs": {"h": "first"}, "script": "again"}}
+}}"#,
+    )
+    .unwrap();
+}
+
+/// D-197: an impure job waits (exit code 3, also of a dry run); the pin `xin lock adopt` makes is
+/// a change for `xin watch`, though it is new. Once, and only for what waits for it.
+#[test]
+fn an_adopted_result_wakes_a_watch() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    impure_jobs(dir);
+    let mut w = Watching::start(dir);
+    w.until("waiting   first", 60);
+    w.until("held      second: waits for first", 10);
+    w.until("(1 waiting, 1 held)", 10);
+    w.until("watching for changes", 10);
+    let woke = w.quiet(1000);
+    assert!(!woke.iter().any(|l| l.contains("new version")), "{woke:?}");
+    assert_eq!(xin(dir, &["build", "-n"]).status.code(), Some(3));
+
+    let adopt = |job: &str| {
+        let o = xin(dir, &["lock", "adopt", job, "made"]);
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let out = adopt("first");
+    assert!(
+        out.contains("it is the result of ih_") && !out.contains("oh=\""),
+        "{out}"
+    );
+    let line = w.until("new version", 10);
+    assert!(line.contains("xin.lock changed for first"), "{line}");
+    w.until("cached    first", 10);
+    w.until("waiting   second", 10);
+    w.until("watching for changes", 10);
+    adopt("second");
+    let line = w.until("new version", 10);
+    assert!(line.contains("xin.lock changed for second"), "{line}");
+    w.until("cached    second", 10);
+    w.until("watching for changes", 10);
+    let woke = w.quiet(1000);
+    assert!(!woke.iter().any(|l| l.contains("new version")), "{woke:?}");
+
+    // Forgotten and adopted again: the same pin is a change again.
+    assert!(xin(dir, &["lock", "update", "second"]).status.success());
+    w.until("waiting   second", 10);
+    w.until("watching for changes", 10);
+    adopt("second");
+    w.until("cached    second", 10);
+    drop(w);
+
+    // Everything has its result; with another input, they wait again; undone, they don't.
+    assert_eq!(xin(dir, &["build"]).status.code(), Some(0));
+    fs::write(dir.join("base/b"), "other").unwrap();
+    let o = xin(dir, &["build"]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    fs::write(dir.join("base/b"), "b").unwrap();
+    assert_eq!(xin(dir, &["build"]).status.code(), Some(0));
+
+    // A check never runs them, and says so.
+    let o = xin(dir, &["check"]);
+    assert!(
+        text(&o).contains("unverified: first second"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// Adopt `made` for the job named in the last line that says how.
+fn adopt_as_told(dir: &std::path::Path, seen: &[String]) {
+    let told = seen.iter().rev().find_map(|l| {
+        let (_, rest) = l.split_once("xin lock adopt ")?;
+        rest.split_once(" <dir>").map(|(job, _)| job.to_owned())
+    });
+    let told = told.expect("how to adopt");
+    assert!(told.starts_with("ih_"), "{told}");
+    let o = xin(dir, &["lock", "adopt", &told, "made"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+/// D-197: a program that reads what an impure job is to give fails until it has its result, which
+/// runs it again: also if `xin watch` started that way, and with another job later.
+#[test]
+fn an_adopted_result_runs_a_program_that_reads_it() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    impure_jobs(dir);
+    fs::remove_file(dir.join("xin.json")).unwrap();
+    let program = |script: &str| {
+        let text = format!(
+            r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+
+async def main():
+    hits = sh.impure("hits", script="{script}")
+    text = await xin.read_text(hits, "hits.tsv")
+    xin.literal("seen", text + "{script}", filename="seen", export=True)
+"#
+        );
+        fs::write(dir.join("xinfile.py"), text).unwrap();
+    };
+    program("one");
+    let mut w = Watching::start(dir);
+    w.until("nothing runs: watching for changes", 60);
+    // No graph or snapshot has the job.
+    adopt_as_told(dir, &w.seen);
+    w.until("xin.lock changed: trying again", 10);
+    w.until("watching for changes", 60);
+    w.until_result(&dir.join("results/seen/seen"), "hitone", 10);
+
+    program("two");
+    w.until("xinfile.py failed", 60);
+    w.quiet(500);
+    adopt_as_told(dir, &w.seen);
+    let line = w.until("running xinfile.py", 10);
+    assert!(line.contains("xin.lock changed for hits"), "{line}");
+    w.until_result(&dir.join("results/seen/seen"), "hittwo", 20);
+}
+
+/// D-197: the same for a netbuild that failed without a pin.
+#[test]
+fn a_result_adopted_for_a_failed_netbuild_wakes_a_watch() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    fs::create_dir_all(dir.join("made")).unwrap();
+    fs::write(dir.join("made/a"), "right").unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        r#"{"xin": 1, "nodes": {
+"base": {"kind": "ingest", "drv": {"path": "base"}},
+"net": {"kind": "netbuild", "drv": {"base": "base", "script": "exit 1"}}
+}, "exports": {"default": {"net": ["out"]}}}"#,
+    )
+    .unwrap();
+    let mut w = Watching::start(dir);
+    w.until("FAILED    net", 20);
+    w.until("watching for changes", 20);
+    let o = xin(dir, &["lock", "adopt", "net", "made"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let line = w.until("new version", 10);
+    assert!(line.contains("xin.lock changed for net"), "{line}");
+    w.until("cached    net", 10);
+    w.until_result(&dir.join("results/net/a"), "right", 10);
+}

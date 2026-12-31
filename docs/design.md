@@ -242,7 +242,7 @@ declaration, with its own record schema, identity rule and execution path:
 | `nix` | Nix's | a flake (+ attr or expr), or an expr over store objects (D-84) | the resulting store path(s) | Nix evaluates and builds; xin pins (D-23) and imports (D-14, D-35) |
 | `netbuild` | yes | store objects | its output's OH (D-83) | user code in the sandbox, with network |
 | `literal` | n/a | text in the graph | its OH | nothing runs: the files are written and committed (D-85) |
-| `impure` (proposed) | if declared | store objects, and declared paths and devices of the host | its output's OH (D-197) | user code in the sandbox with the declared holes, only when the command line says so |
+| `impure` (declared and adopted; running it is proposed) | if declared | store objects, and declared paths and devices of the host | its output's OH (D-197) | user code in the sandbox with the declared holes, only when the command line says so |
 
 - Pinned and unpinned are two *states* of one `fetch` declaration. The lock file moves a fetch
   from one state to the other. Downstream jobs never notice, because they key on the OH.
@@ -5725,15 +5725,16 @@ copies whatever is missing already, so all it took was a way to drop a copy by t
   resolve: that would read the records of each tool's closure in each build, also if nothing runs.
 
 **D-197. `impure`: a job with declared holes in its sandbox, run only when asked; no GPUs in
-build jobs** (proposed; refines D-2, D-30, D-83, D-108, D-159). Build jobs see no GPU: the sandbox
+build jobs** (step 1 of the order of work below is implemented, the rest proposed; refines D-2, D-30, D-83,
+D-108, D-159). Build jobs see no GPU: the sandbox
 has bwrap's minimal `/dev` and no driver. It stays so:
 - **Results vary.** Many GPU reductions add floats in the order threads arrive, and kernels are chosen
   by GPU model. A result that differs blocks what needs it (D-22), and nothing can be declared
   nondeterministic (D-93).
 - **The driver is ambient** (against D-16): CUDA's user-space library must match the host's kernel
   module, and it contains a compiler.
-- **Allocation:** devices would need a queue of their own (the head of the queue isn't overtaken,
-  D-46) and a machine-wide lock (admission is per process); a cgroup can't limit NVIDIA's memory.
+- **Allocation:** devices would need a queue of their own (in the one queue, a job that waits for the GPU would hold
+  up the CPU jobs behind it that could delay it, D-198) and a machine-wide lock (admission is per process); a cgroup can't limit NVIDIA's memory.
 - A tool that finds no GPU often falls back to the CPU without failing: the user docs should say so.
 
 What a build job can't do is an **`impure`** node: the escape hatch, visible as such. xin guarantees
@@ -5813,11 +5814,18 @@ what to name. It runs nothing and builds nothing; without arguments it lists all
 - What a pattern comes to isn't in the grant: it differs between hosts, and is printed at each run.
 
 **Not named, and without a pin, it waits** (a new state): `waiting   gpu/hits  ih_…   impure: xin run
-gpu/hits`. What needs it is skipped because of it, the rest goes on. It holds no CPUs, memory or
+gpu/hits` (until there is an `xin run`, the line names `xin lock adopt`). What needs it is `held`, as behind
+an extern (D-208), not `skipped`, which counts as something wrong; if another input failed, it is skipped. The rest goes on. It holds no CPUs, memory or
 task, and `xin watch` counts it as settled. The status line and the summary count it apart from failures.
-- With a pin, it is looked up like a netbuild (stores, remotes). Pinned, but its bytes are nowhere: it
-  waits, and says that the pinned result is gone.
-- A read of one that waits (D-67) fails like the read of a failed job; the pin runs the program again.
+- With a pin, it is looked up like a netbuild (stores, remotes). Pinned, but its bytes are nowhere: that
+  matters only once a job that runs needs them. Until then it is `known`, like any result; then it
+  waits, and says that the pinned result is gone. The same if an ephemeral job has to be made again from it.
+- A read of one that waits (D-67) fails like the read of a failed job, exit code 1: there is no graph to
+  build. The pin runs the program again, also when `xin watch` started with it (`until_loaded` looks at the lock).
+- **`xin lock adopt ih_…`** (also a prefix) adopts for a recipe hash: a job only the program's reads
+  built is in no graph or snapshot, so its id says nothing, but its recipe is in `d/`. Its `waiting` line
+  gives the command, with `--lock` for a nested project's (D-205). It also says for which inputs a
+  result is when the graph has moved on, which an id can't: `adopt <job>` takes the latest build's R.
 - **A first pin wakes `xin watch`.** New lock keys are ignored now (`lock_changes`, D-108), so that
   xin's own pins don't wake it. A new key that is the R of a waiting job, or of a netbuild that failed
   without a pin (the same gap for `xin lock adopt`), counts as a change.
@@ -5842,10 +5850,20 @@ task, and `xin watch` counts it as settled. The status line and the summary coun
 | 3 | only waiting for impure jobs | only waiting for impure jobs | – |
 | 130 | interrupted, or stopped with `x` | – | interrupted, or stopped with `x` |
 
-  The lowest nonzero one that applies wins: a failure hides that something waits.
-- **Order of work:** (0) try the holes on a real GPU: `tools/gpu_holes.fish`, not done yet; (1) the node
-  kind, `waiting`, exit code 3, waking `xin watch`, `xin lock adopt`; (2) `--run`, `xin run` and `xin
+  130 wins; else the lowest nonzero one that applies: a failure hides that something waits.
+- **Order of work:** (0) try the holes on a real GPU: `tools/gpu_holes.fish`, done (below); (1) the node
+  kind, `waiting`, exit code 3, waking `xin watch`, `xin lock adopt`: implemented (below); (2) `--run`, `xin run` and `xin
   job impure`, with `host_paths`, `host_env`, `network`, `info`; (3) `devices`; (4) `--prepare`; (5) `cuda` in xinkit.
+- **Step 0's result** (NixOS, RTX 3090, driver 620.73.04 with the open kernel module): in a build's sandbox
+  `libcuda` isn't found; with `/dev/nvidia*` bound as devices and `/run/opengl-driver` with its closure, it
+  loads, finds the GPU and reports CUDA 13050. The CDI file `/run/cdi/nvidia-container-toolkit.json` is there.
+  An old nixpkgs' glibc against this driver (the known limit below) wasn't tried.
+- **Step 1 as implemented:** `JobKind` in `xin-sandbox/src/exec.rs` (build, netbuild, impure; the last two are
+  identified by their output), `Status::Waiting` in `xin-graph/src/eval`, `Transfers::by_hand` (outputs no run can
+  make again), `ONLY_WAITING` in `xin-cli/src/build.rs`, `FileWatch::first_pins` in `watch.rs`, `adoptee_by_recipe` in
+  `lock.rs`; tests: `an_impure_job_waits_…` and `a_collected_impure_result_…` in `xin-graph/tests/sim.rs`,
+  `an_adopted_result_…` in `xin-cli/tests/watch.rs`, `a_result_is_adopted_for_a_recipe_hash` in `lock.rs`. A node with
+  `host_paths`, `host_env`, `devices`, `network` or `info` is refused as unknown fields until step 2.
 - **Known limit:** the host's driver may need a newer glibc than the job's tools bring (an old nixpkgs
   pin). No sandbox setting helps; a newer pin does.
 - **Rejected:** a netbuild that always fails, plus `adopt` (it works, but says "failed" and claims a

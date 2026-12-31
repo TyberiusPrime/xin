@@ -197,6 +197,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Planned { .. } => "planned",
         Status::Unknown { .. } => "unknown",
         Status::Held { .. } => "held",
+        Status::Waiting { .. } => "waiting",
     }
 }
 
@@ -2049,14 +2050,14 @@ fn netbuilds_are_pinned_by_their_output() {
         panic!()
     };
     let oh = outputs["out"];
-    assert_eq!(*ih, xin_sandbox::exec::netbuild_ih(&oh));
+    assert_eq!(*ih, xin_sandbox::JobKind::Netbuild.ih(&oh));
     let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
     assert!(
         lock.contains("\"netbuild\"") && lock.contains(&oh.to_string()),
         "{lock}"
     );
     // The recipe is still at hand, for `xin job enter`.
-    assert!(xin_sandbox::stored_job(&p.store, ih).unwrap().net);
+    assert!(xin_sandbox::stored_job(&p.store, ih).unwrap().kind == xin_sandbox::JobKind::Netbuild);
 
     // Pinned and present: not run again, whatever upstream says now.
     *upstream.lock().unwrap() = "v2".into();

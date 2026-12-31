@@ -17,13 +17,14 @@ use xin_graph::eval::{Carried, EvalError, Version};
 use xin_graph::results::Live;
 use xin_graph::snapshot::ProgramBuilds;
 use xin_graph::{Evaluation, Graph, Status};
-use xin_store::{Ih, Oh, Pass, Report, Snap, Store};
+use xin_store::{Ih, LockFile, Oh, Pass, Report, Snap, Store};
 
 use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
 use crate::program::{Loaded, load, run_program};
 use crate::util::{parse_memory, supervisor};
 use crate::{Res, complete, err, interrupt, job, keys, log, snapshot, statusbar, style, watch};
+use xin_sandbox::JobKind;
 use xin_sandbox::cgroup::Supervisor;
 
 /// How many lines of a failed run's stderr its FAILED line shows.
@@ -61,7 +62,8 @@ pub(crate) struct BuildArgs {
     /// Only say what the build would do, from the graph `xin eval` wrote: what is
     /// here, what would be glued from which store or downloaded from which remote, what
     /// would run, and what is unknown until that ran. Runs nothing and writes nothing. Exit
-    /// code 0: nothing to do, 1: something would fail, 2: something would be done.
+    /// code 0: nothing to do, 1: something would fail, 2: something would be done,
+    /// 3: only impure jobs wait for their result.
     #[arg(short = 'n', long)]
     dry_run: bool,
 }
@@ -233,6 +235,16 @@ impl<'a> Rounds<'a> {
         }
     }
 
+    /// The lock keys a pin of which gives a job built for the program the result it had none for,
+    /// with the job: see [`statusbar::Status::unpinned`].
+    pub(crate) fn unpinned(&self) -> Vec<(xin_store::Lock, String)> {
+        let built = guard(&self.built);
+        let nodes = built.nodes.iter();
+        nodes
+            .filter_map(|(id, st)| Some((unpinned_key(st)?, id.clone())))
+            .collect()
+    }
+
     /// The graph the program wrote has snapshot `snap`: what was built for the program is
     /// recorded there when the version is done.
     pub(crate) fn hand_builds_to(&self, snap: &Snap) {
@@ -312,7 +324,7 @@ impl<'a> Rounds<'a> {
         }
         match failed {
             0 => Ok(()),
-            n => Err(format!("{n} node(s) failed (see above)")),
+            n => Err(format!("{n} node(s) failed or wait (see above)")),
         }
     }
 
@@ -382,7 +394,7 @@ impl<'a> Rounds<'a> {
 
     /// Evaluate `export` of `g`, quietly, with new versions from `watch`; `tell` hears of each
     /// job as it settles (also those a version carried over). Returns how many nodes of the
-    /// last version failed. What settles is kept for the snapshot (D-145).
+    /// last version failed or wait to be run (D-197). What settles is kept for the snapshot (D-145).
     fn evaluate(
         &self,
         mut g: Graph,
@@ -457,6 +469,7 @@ impl<'a> Rounds<'a> {
             status: &status,
             remotes: first.graph.remotes.iter().map(|r| r.name.clone()).collect(),
             failed_nodes: Cell::new(0),
+            waiting: Cell::new(0),
             drained: Cell::new(false),
             live: RefCell::new(None),
             journal: RefCell::new(None),
@@ -497,7 +510,7 @@ impl<'a> Rounds<'a> {
         );
         refresh_roots(store, &attached, home, &report.current.borrow());
         r.map_err(|e| e.to_string())?;
-        Ok(report.failed_nodes.get())
+        Ok(report.failed_nodes.get() + report.waiting.get())
     }
 }
 
@@ -674,7 +687,7 @@ fn run(
     let mut profile = how.profile;
     // Once, but for `xin watch` when the graph declares other stores or remotes: what is open
     // stays so for a whole evaluation, so it starts again with those (D-53).
-    let (interrupted, failed) = loop {
+    let (interrupted, failed, waiting) = loop {
         // Before the program: the pins its builds for reads make are this snapshot's changes.
         let lock_before = fs::read(&lock_path).ok();
         let loaded = match load_open(std::mem::take(&mut profile)) {
@@ -685,7 +698,7 @@ fn run(
                 if !std::mem::replace(&mut header_shown, true) {
                     watch_header();
                 }
-                match watch::until_loaded(e.watch, &status, &mut || {
+                match watch::until_loaded(e.watch, &lock_path, &status, &mut || {
                     rounds.forget_builds();
                     load_open(false)
                 })
@@ -795,6 +808,7 @@ fn run(
             held: RefCell::default(),
             remotes: graph.remotes.iter().map(|r| r.name.clone()).collect(),
             failed_nodes: Cell::new(0),
+            waiting: Cell::new(0),
             drained: Cell::new(false),
             live: RefCell::new(None),
             journal: RefCell::new(None),
@@ -838,6 +852,7 @@ fn run(
         break (
             interrupt::interrupted() || report.drained.get(),
             report.failed_nodes.get() > 0,
+            report.waiting.get() > 0,
         );
     };
     drop(keys);
@@ -846,10 +861,16 @@ fn run(
         ExitCode::from(130)
     } else if failed {
         ExitCode::FAILURE
+    } else if waiting {
+        ExitCode::from(ONLY_WAITING)
     } else {
         ExitCode::SUCCESS
     })
 }
+
+/// The exit code of a build, or a dry run, in which nothing went wrong or is left to do but for
+/// impure jobs without a result, and what needs them (D-197).
+pub(crate) const ONLY_WAITING: u8 = 3;
 
 /// What `xin watch` says when a version is done: it waits for the next, or ends (`q`, D-169).
 fn watching_on() -> &'static str {
@@ -877,6 +898,8 @@ struct Progress<'a> {
     remotes: Vec<String>,
     /// Of the last version done.
     failed_nodes: Cell<usize>,
+    /// …and its impure jobs without a result (D-197).
+    waiting: Cell<usize>,
     /// The last version done was stopped by `x` (D-122).
     drained: Cell<bool>,
     /// The view of the version being evaluated, assembled as its jobs settle (D-60).
@@ -1085,26 +1108,22 @@ impl Progress<'_> {
         }
         let failed_nodes = eval.nodes.iter().filter(|(_, s)| s.wrong()).count();
         self.failed_nodes.set(failed_nodes);
+        let count = |f: fn(&Status) -> bool| eval.nodes.iter().filter(|(_, s)| f(s)).count();
+        let waiting = count(|s| matches!(s, Status::Waiting { .. }));
+        self.waiting.set(waiting);
         let (took, at) = self.status.version_done();
         if self.how.quiet && failed_nodes == 0 {
             return Ok(());
         }
-        let skipped = eval
-            .nodes
-            .iter()
-            .filter(|(_, s)| matches!(s, Status::Skipped { .. }))
-            .count();
-        let held = eval
-            .nodes
-            .iter()
-            .filter(|(_, s)| matches!(s, Status::Held { .. }))
-            .count();
+        let skipped = count(|s| matches!(s, Status::Skipped { .. }));
+        let held = count(|s| matches!(s, Status::Held { .. }));
         // The time of day only when watching: where a version ended, when scrolling back.
         let at = if self.how.watching { at } else { String::new() };
         let (mark, rest) = statusbar::summary(
             eval.nodes.len(),
             failed_nodes - skipped,
             skipped,
+            waiting,
             held,
             Some((took, &at)),
         );
@@ -1461,12 +1480,33 @@ impl Progress<'_> {
                 status("held", &format!("{id}: its extern runs instead"))
             }
             Status::Held { by } => {
-                let by: Vec<&str> = by.iter().map(String::as_str).collect();
-                let runs = if by.len() == 1 { "runs" } else { "run" };
-                status(
-                    "held",
-                    &format!("{id}: an extern {runs} in place of {}", by.join(", ")),
-                )
+                let externs = self.held.borrow();
+                let (theirs, waiting): (Vec<&str>, Vec<&str>) = by
+                    .iter()
+                    .map(String::as_str)
+                    .partition(|j| externs.contains(*j));
+                let runs = if theirs.len() == 1 { "runs" } else { "run" };
+                let theirs = (!theirs.is_empty())
+                    .then(|| format!("an extern {runs} in place of {}", theirs.join(", ")));
+                let waiting =
+                    (!waiting.is_empty()).then(|| format!("waits for {}", waiting.join(", ")));
+                let why: Vec<String> = waiting.into_iter().chain(theirs).collect();
+                status("held", &format!("{id}: {}", why.join("; ")))
+            }
+            Status::Waiting { ih, gone } => {
+                // No graph has it yet when the program reads it: named by its ih.
+                let what = match self.for_program {
+                    false => xin_graph::shell_word(id),
+                    true if self.home == self.root => format!("ih_{}", short(ih)),
+                    true => {
+                        // A nested project's (D-205): pinned in its own lock.
+                        let lock = self.root.join(crate::context::LOCK);
+                        let lock = lock.strip_prefix(self.home).unwrap_or(&lock);
+                        let lock = xin_graph::shell_word(&lock.display().to_string());
+                        format!("--lock {lock} ih_{}", short(ih))
+                    }
+                };
+                status("waiting", &waiting_line(id, ih, gone.as_ref(), &what))
             }
             Status::Superseded { .. } => return None,
             // Only a dry run (`xin build -n`, D-147) has these; it says them itself.
@@ -1500,6 +1540,19 @@ impl Progress<'_> {
             .map(|d| format!(" ({d})"))
             .unwrap_or_default()
     }
+}
+
+/// The line of an impure job a build leaves (D-197): why, and what gives it a result.
+/// `what`: the argument for `xin lock adopt`.
+pub(crate) fn waiting_line(id: &str, ih: &Ih, gone: Option<&Oh>, what: &str) -> String {
+    let why = match gone {
+        None => "impure, not run by a build".to_owned(),
+        Some(oh) => format!("impure, and its pinned result oh_{} is gone", short(oh)),
+    };
+    format!(
+        "{id}  (ih_{})  {why}: \"xin lock adopt {what} <dir>\" gives it its result",
+        short(ih),
+    )
 }
 
 /// The `FAILED` block of a job, as a build prints it and `xin snapshot failed` (D-174): the
@@ -1633,6 +1686,18 @@ fn view_summary(v: &xin_graph::results::ViewOutcome) {
             );
         }
     }
+}
+
+/// The lock key whose first pin would give a job that settled as `st` a result (D-197, D-159): an
+/// impure job that waits without a pin, or a netbuild that failed without one (then `ih` is its
+/// recipe hash; that of any other job is no such key's).
+pub(crate) fn unpinned_key(st: &Status) -> Option<xin_store::Lock> {
+    let (kind, ih) = match st {
+        Status::Waiting { ih, gone: None } => (JobKind::Impure, ih),
+        Status::Failed { ih: Some(ih), .. } => (JobKind::Netbuild, ih),
+        _ => return None,
+    };
+    Some(LockFile::key(&xin_graph::eval::output_key(kind, ih)))
 }
 
 /// A job state `xin build -q` leaves out (D-78): a cache hit, or a leaf that was already

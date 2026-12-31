@@ -299,7 +299,7 @@ impl HostSpec {
                 outputs: vec![],
                 salt: String::new(),
                 list_env: job.list_env,
-                net: false,
+                kind: crate::exec::JobKind::Build,
                 secrets: Default::default(),
                 cpu: job.cpu,
             },
@@ -469,7 +469,7 @@ mod tests {
             outputs: vec!["out".into()],
             salt: String::new(),
             list_env: true,
-            net: false,
+            kind: crate::exec::JobKind::Build,
             secrets: Default::default(),
             cpu: None,
         }

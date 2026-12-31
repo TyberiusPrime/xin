@@ -17,8 +17,8 @@ root**: relative paths are resolved against it, the project store defaults to
 the `default` export, by job id (see Exports below).
 `xin watch` does the same and then keeps going: when the graph file or the source of an ingest
 node (or a project-local flake) changes, it takes the new version at once. So does a
-change of `xin.lock` that removes or changes pins (`xin lock update`): the jobs that used them
-are evaluated anew. Jobs whose
+change of `xin.lock` that removes or changes pins (`xin lock update`), or gives a job without a result one
+(`xin lock adopt`): the jobs that use them are evaluated anew. Jobs whose
 recipe and inputs are unchanged keep running or keep their result; running jobs that are no
 longer wanted are cancelled. A graph that doesn't parse is reported; the previous version
 goes on. When the graph declares other `stores` or `remotes`, `xin watch` starts again by
@@ -274,6 +274,18 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | `oh` | optional | the expected output, `oh_<64 hex>`: the pin in the graph instead of the lock |
 | `secrets` | optional | the secrets it reads, by name: `["globus"]` (`[A-Za-z0-9._-]`, not starting with `.`; not for a build). Each is the read-only file `/run/secrets/<name>` in the sandbox, its value from the user's configuration when the job runs. The names are part of the recipe, the values never |
 
+### `impure`: a computation xin doesn't run
+```json
+{"kind": "impure", "drv": {"base": "tools/base", "inputs": {"db": "db", "search": "tools/search"}, "path": ["search"],
+                           "script": "search --db $in_db --out hits.tsv"}}
+```
+For what can't run in the sandbox: a GPU, a cluster, an instrument. Its `drv` is a `build`'s, without
+`outputs`: it has one output, `out`. Its `meta` can have `resources` and `group`.
+- **No build runs it.** `xin lock adopt <job> <dir>` gives it its result.
+- **Identity is the output,** as a netbuild's: its OH is pinned in `xin.lock`, keyed by the recipe.
+- **Without a pin it is `waiting`,** and what needs it `held`. The same if a job needs the pinned
+  output's bytes and no store or server has them.
+
 ### `build`: a computation in the sandbox
 `drv`, all of it part of the node's identity (IH):
 
@@ -346,7 +358,7 @@ An export names the results a build is for: result's name → its `job`, and whi
 `outputs` it shows. A list is short for the outputs of the job with that id. A result that is
 only `out` appears at `<name>`, otherwise each exported output at `<name>/<output>`:
 `results/counts`, `results/plot/pdf`. Output lists are non-empty
-and name declared outputs; nix, fetch, ingest, literal and netbuild nodes have only `out`.
+and name declared outputs; nix, fetch, ingest, literal, netbuild and impure nodes have only `out`.
 
 Names look like job ids. Within one export no name may be a `prefix/` of another (`a` and `a/b`).
 A job may have several names. Export names share

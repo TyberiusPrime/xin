@@ -85,6 +85,7 @@ impl Sched {
                     Status::Blocked { .. } => "blocked",
                     Status::Skipped { .. } => "skipped",
                     Status::Held { .. } => "held",
+                    Status::Waiting { .. } => "waiting",
                     _ => "did not succeed",
                 });
             match groups.iter_mut().find(|(s, _)| *s == state) {
@@ -113,6 +114,8 @@ impl Sched {
                     ("skipped", _) => "were skipped",
                     ("held", 1) => "is held",
                     ("held", _) => "are held",
+                    ("waiting", 1) => "waits to be run",
+                    ("waiting", _) => "wait to be run",
                     (s, _) => s,
                 };
                 format!("{names} {verb}")
@@ -129,24 +132,18 @@ impl Sched {
         )
     }
 
-    /// The status of a node whose dependencies `missing` gave nothing: held if they are
-    /// (D-208), unknown in a dry run (D-147) if they would be done (or are unknown themselves),
-    /// else skipped.
+    /// The status of a node whose dependencies `missing` gave nothing: skipped if one went wrong;
+    /// held if one is (D-208) or is an impure job that waits (D-197); else unknown: in a dry run
+    /// (D-147) they would be done (or are unknown themselves).
     fn not_started(&self, missing: &[&str]) -> Status {
         let mut held = BTreeSet::new();
-        let holds = missing.iter().all(|d| match self.statuses.get(*d) {
-            Some(Status::Held { by }) => {
-                held.extend(by.iter().cloned());
-                true
-            }
-            _ => false,
-        });
-        if holds {
-            return Status::Held { by: held };
-        }
         let mut behind = BTreeSet::new();
         for d in missing {
             match self.statuses.get(*d) {
+                Some(Status::Held { by }) => held.extend(by.iter().cloned()),
+                Some(Status::Waiting { .. }) => {
+                    held.insert((*d).to_owned());
+                }
                 Some(Status::Planned { .. }) => {
                     behind.insert((*d).to_owned());
                 }
@@ -158,7 +155,11 @@ impl Sched {
                 }
             }
         }
-        Status::Unknown { behind }
+        if held.is_empty() {
+            Status::Unknown { behind }
+        } else {
+            Status::Held { by: held }
+        }
     }
 
     /// Every dependency of `id` is done: queue it, or skip it (returned) if any did not succeed.
@@ -183,7 +184,7 @@ impl Sched {
             Node::Build(b) => {
                 let job = build_job(b, &self.values);
                 let ih = match b.expect {
-                    Some(oh) => xin_sandbox::exec::netbuild_ih(&oh),
+                    Some(oh) => b.kind.ih(&oh),
                     None => job.recipe().encode_with_id::<Ih>().1,
                 };
                 self.ihs.insert(id.to_owned(), ih);
@@ -422,6 +423,37 @@ mod tests {
             panic!("b failed")
         };
         assert_eq!(because, "its inputs a is held, b failed");
+    }
+
+    /// D-197: what needs an impure job that waits is held by it, also behind a job a dry run
+    /// would run; something that failed still skips it.
+    #[test]
+    fn what_needs_a_waiting_job_is_held() {
+        let mut s = sched();
+        let waiting = Status::Waiting {
+            ih: Ih::new(Digest::of(b"r")),
+            gone: None,
+        };
+        assert!(!waiting.ok() && !waiting.wrong());
+        s.statuses.insert("a".into(), waiting);
+        let planned = Status::Planned {
+            ih: None,
+            what: super::super::Planned::Run,
+        };
+        s.statuses.insert("b".into(), planned);
+        let by_a = Status::Held {
+            by: ["a".to_owned()].into(),
+        };
+        assert_eq!(s.not_started(&["a"]), by_a);
+        assert_eq!(s.not_started(&["a", "b"]), by_a);
+        s.statuses.insert("c".into(), by_a.clone());
+        assert_eq!(s.not_started(&["b", "c"]), by_a);
+        s.statuses
+            .insert("b".into(), super::super::failed_status(None, "no"));
+        let Status::Skipped { because } = s.not_started(&["a", "b"]) else {
+            panic!("b failed")
+        };
+        assert_eq!(because, "its inputs a waits to be run, b failed");
     }
 
     #[test]

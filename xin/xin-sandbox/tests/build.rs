@@ -99,7 +99,7 @@ fn sh(e: &Env, script: &str, inputs: &[(&str, Oh)], outputs: &[&str]) -> BuildJo
         outputs: outputs.iter().map(|s| s.to_string()).collect(),
         salt: String::new(),
         list_env: true,
-        net: false,
+        kind: xin_sandbox::JobKind::Build,
         secrets: Default::default(),
         cpu: None,
     }
@@ -2059,7 +2059,7 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
     );
 
     let job = BuildJob {
-        net: true,
+        kind: xin_sandbox::JobKind::Netbuild,
         ..sh(&e, &script, &[], &["out"])
     };
     let recipe_ih = job.recipe().encode_with_id::<xin_store::Ih>().1;
@@ -2071,7 +2071,7 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
         "resolved"
     );
     // Identified by its output (D-83), not by its recipe.
-    assert_eq!(o.ih, exec::netbuild_ih(&oh));
+    assert_eq!(o.ih, xin_sandbox::JobKind::Netbuild.ih(&oh));
     assert_ne!(o.ih, recipe_ih);
     assert_eq!(e.store.lookup(&o.ih).unwrap().unwrap().outputs["out"], oh);
     assert!(e.store.lookup(&recipe_ih).unwrap().is_none());
@@ -2106,7 +2106,7 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
             got: oh
         })
     );
-    assert_eq!(o.ih, exec::netbuild_ih(&other));
+    assert_eq!(o.ih, xin_sandbox::JobKind::Netbuild.ih(&other));
 }
 
 #[test]
@@ -2126,7 +2126,7 @@ fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
     }
     let e = env();
     let net = |script: &str| BuildJob {
-        net: true,
+        kind: xin_sandbox::JobKind::Netbuild,
         secrets: ["tok".to_string()].into(),
         ..sh(&e, script, &[], &["out"])
     };
@@ -2200,7 +2200,7 @@ fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
     );
     // Only netbuilds take secrets.
     let build = BuildJob {
-        net: false,
+        kind: xin_sandbox::JobKind::Build,
         ..net("true")
     };
     let err = run_build(&e.store, &e.sup, &build, &Hints::default())

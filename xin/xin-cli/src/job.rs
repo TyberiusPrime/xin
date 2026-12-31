@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
 use xin_graph::format::RefExpr;
-use xin_sandbox::{BuildJob, Input, Ref};
+use xin_sandbox::{BuildJob, Input, JobKind, Ref};
 use xin_store::{Ih, Oh, Pass, Snap, Store, Value};
 
 use crate::context::Ctx;
@@ -1344,6 +1344,9 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
             for (k, v) in parts {
                 col.line("used", &format!("{k:<width$}  {v}"));
             }
+        }
+        None if recipe.kind == JobKind::Impure => {
+            row("ran", "never here (a build doesn't run an impure job)");
         }
         None => row(
             "ran",

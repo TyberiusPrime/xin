@@ -19,6 +19,10 @@ For computations that really need the network, there's `netbuild`: it runs user 
 network, but is identified by its *output* and pinned on first run, so what it got is fixed
 from then on. The impurity is explicit, and contained.
 
+What can't run in the sandbox at all, because it needs a GPU or a cluster, is an
+[`impure`](../../how-to/impure-jobs/) job: xin never runs it, but files the result you give it under its exact
+inputs, script and tools.
+
 ## Nothing ambient
 
 Nothing of your system is visible: not your tools, not your home directory, not your

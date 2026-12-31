@@ -851,6 +851,21 @@ class Builder:
 
         return _build(id, given, export, self if self.program is not None else None, kind="netbuild")
 
+    def impure(self, id: str, *, export: Export = False, **fields: Unpack[ImpureFields]) -> Node:
+        """`xin.impure` with this builder's language and base: a job no build runs, whose result you
+        give it."""
+        check_kwargs("Builder.impure", fields, ImpureFields.__optional_keys__)
+        given: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
+        if "base" not in given and self.base is not None:
+            given["base"] = self.base
+        if self.program is not None and ("argv" in given or "script" not in given):
+            raise XinError(f"{self!r}.impure({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
+        if self.preludes:
+            raise XinError(f"{self!r}.impure({id!r}): an impure job has no prelude")
+        from . import _build  # pyright: ignore[reportPrivateUsage]
+
+        return _build(id, given, export, self if self.program is not None else None, kind="impure")
+
     def script(
         self,
         id: str,
@@ -1151,9 +1166,9 @@ class LimitFields(TypedDict, total=False):
     Default: no limit."""
 
 
-class RunFields(TypedDict, total=False):
-    """How the job is scheduled and where its outputs are kept. Changing them never rebuilds
-    (`trace` runs a built job once more)."""
+class ScheduleFields(TypedDict, total=False):
+    """Scheduling: what the job gets of the machine, and which jobs are alike. Changing them never
+    rebuilds."""
 
     cpus: int | Literal["all", "exclusive"]
     """How many CPUs the job gets, for itself. `"all"`: every CPU xin may use; `"exclusive"`: every
@@ -1162,6 +1177,12 @@ class RunFields(TypedDict, total=False):
     group: str
     """Which jobs are alike, for time and memory estimates: jobs with the same `group` are.
     Default: jobs from the same template."""
+
+
+class StorageFields(TypedDict, total=False):
+    """Storage: where the job's outputs are kept, and what else a run records. Not for an impure job.
+    Changing them never rebuilds (`trace` runs a built job once more)."""
+
     store: str | Store
     """Which of the project's stores the outputs go to (`xin.project.store`).
     Default: the project store, or the one declared with `default=True`."""
@@ -1206,19 +1227,23 @@ class NetbuildOnlyFields(TypedDict, total=False):
     recipe, their values aren't."""
 
 
-class BuildFields(RecipeFields, LimitFields, RunFields, BuildOnlyFields, total=False):
+class BuildFields(RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, total=False):
     """The keyword arguments of `xin.build` and `Builder.build`."""
 
 
-class NetbuildFields(RecipeFields, LimitFields, RunFields, NetbuildOnlyFields, total=False):
+class NetbuildFields(RecipeFields, LimitFields, ScheduleFields, StorageFields, NetbuildOnlyFields, total=False):
     """The keyword arguments of `xin.netbuild` and `Builder.netbuild`."""
 
 
-class Fields(RecipeFields, LimitFields, RunFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
+class ImpureFields(RecipeFields, LimitFields, ScheduleFields, total=False):
+    """The keyword arguments of `xin.impure` and `Builder.impure`."""
+
+
+class Fields(RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
     """The fields `set` can change: those of `build` and `netbuild`."""
 
 
-class UnderFields(RecipeFields, LimitFields, RunFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
+class UnderFields(RecipeFields, LimitFields, ScheduleFields, StorageFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
     """What `under` changes for all jobs declared inside: `Fields` without `NOT_UNDER`."""
 
 
@@ -1244,11 +1269,11 @@ KIND_META: dict[str, tuple[str, ...]] = {k: tuple(f["meta"]) for k, f in _NODE_F
 """The fields of each kind's `meta` (a fetch's `ephemeral`; a build's, see `META`)."""
 DRV = KIND_FIELDS["build"]
 NET_DRV = KIND_FIELDS["netbuild"]  # D-83: one output; `oh` pins it
-BUILDS = ("build", "netbuild")
+BUILDS = ("build", "netbuild", "impure")
 RESOURCES: tuple[str, ...] = tuple(_NODE_FIELDS["resources"])
 META = tuple(dict.fromkeys(m for k in BUILDS for m in _NODE_FIELDS["kinds"][k]["meta"] if m != "resources"))
-"""A build's `meta`, but for `resources`: as one table for both kinds, the format then says
-what a netbuild lacks."""
+"""A build's `meta`, but for `resources`: as one table for these kinds, the format then says
+what a netbuild or impure job lacks."""
 
 
 REDECLARED = 5
@@ -2362,7 +2387,7 @@ class State:
             id: {"project": of.project, "job": of.job}
             for id in ids
             if (of := self.nodes[id].nested) is not None
-            and self.nodes[id].kind in ("fetch", "netbuild", "nix", "reference")
+            and self.nodes[id].kind in ("fetch", "impure", "netbuild", "nix", "reference")
             and self.recipe_now(id) == of.recipe
         }:
             out["nested"] = nested
@@ -2483,7 +2508,7 @@ class State:
 
 
 def _drv(kind: str) -> tuple[str, ...]:
-    return NET_DRV if kind == "netbuild" else DRV
+    return KIND_FIELDS[kind]
 
 
 def _placed(meta: dict[str, Any]) -> dict[str, Any]:

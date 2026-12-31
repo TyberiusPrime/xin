@@ -115,6 +115,8 @@ pub struct FileWatch<'a> {
     pins: Pins,
     /// The jobs whose pins went or changed since the last version.
     lock_jobs: BTreeSet<String>,
+    /// First pins taken as a change already ([`Self::first_pins`]).
+    taken: BTreeMap<(String, xin_store::Lock), xin_store::Value>,
     /// Why `xin.lock` didn't load, as last reported.
     lock_error: Option<String>,
     /// The externs of this watch (D-208), and the jobs they held in the last version.
@@ -175,7 +177,8 @@ fn read_pins(root: &Path, graph: Option<&Graph>) -> Result<Pins, String> {
 }
 
 /// The jobs whose pins are in `before` but gone from `now`, or different there. New pins
-/// change nothing: xin's own saves, a build for reads' (D-108).
+/// change nothing: xin's own saves, a build for reads' (D-108). But see
+/// [`FileWatch::first_pins`].
 fn lock_changes(before: &Pins, now: &Pins) -> BTreeSet<String> {
     before
         .iter()
@@ -214,6 +217,7 @@ impl<'a> FileWatch<'a> {
             began: false,
             pins,
             lock_jobs: BTreeSet::new(),
+            taken: BTreeMap::new(),
             lock_error: None,
             externs: Externs::default(),
             held: BTreeSet::new(),
@@ -252,6 +256,33 @@ impl<'a> FileWatch<'a> {
             && !(set(&crate::interrupt::EXIT) && set(&crate::interrupt::DRAIN))
     }
 
+    /// The pins that give a job a result it had none for in the current version (D-197): of an
+    /// impure job that waits, or a netbuild that failed (`xin lock adopt`). Each once, with the
+    /// jobs it is for (the pin may not name them: adopted by its `ih_…`).
+    fn first_pins(
+        &self,
+    ) -> Vec<(
+        (String, xin_store::Lock),
+        xin_store::Value,
+        BTreeSet<String>,
+    )> {
+        let mut unpinned = self.status.unpinned();
+        unpinned.extend(self.rounds.iter().flat_map(|r| r.unpinned()));
+        if unpinned.is_empty() {
+            return vec![];
+        }
+        let mut first = vec![];
+        for (k, (pin, named)) in &self.pins {
+            let jobs = unpinned.iter().filter(|(key, _)| *key == k.1);
+            let mut jobs: BTreeSet<String> = jobs.map(|(_, id)| id.clone()).collect();
+            if !jobs.is_empty() && self.taken.get(k) != Some(pin) {
+                jobs.extend(named.iter().cloned());
+                first.push((k.clone(), pin.clone(), jobs));
+            }
+        }
+        first
+    }
+
     /// Watch the directories that hold the graph file and the sources (all of a source
     /// tree's directories: inotify isn't recursive). Adding a watch again is a no-op, so this
     /// is redone after every look, to cover new directories and sources.
@@ -280,14 +311,15 @@ impl<'a> FileWatch<'a> {
         Ok(())
     }
 
-    /// Wait for inotify events (until a quiet [`SETTLE`]) or an extern's start or end, checking
-    /// `stop`. False if stopped.
+    /// Wait for inotify events (until a quiet [`SETTLE`]), an extern's start or end, or a
+    /// first pin, checking `stop`. False if stopped.
     fn wait(&mut self, stop: &AtomicBool) -> io::Result<bool> {
         while !self.dirty {
             if stop.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            if self.toggled() {
+            // A pin seen before the job without it had settled.
+            if self.toggled() || !self.first_pins().is_empty() {
                 return Ok(true);
             }
             self.dirty = self.inotify.wait(TICK)?;
@@ -339,6 +371,11 @@ impl<'a> FileWatch<'a> {
             Ok(now) => {
                 self.lock_jobs.extend(lock_changes(&self.pins, &now));
                 self.pins = now;
+                self.taken.retain(|k, _| self.pins.contains_key(k));
+                for (k, pin, jobs) in self.first_pins() {
+                    self.taken.insert(k, pin);
+                    self.lock_jobs.extend(jobs);
+                }
                 self.lock_error = None;
                 true
             }
@@ -861,19 +898,20 @@ impl Watch for FileWatch<'_> {
             if let Some(v) = self.poll() {
                 return Some(v);
             }
-            // Not at once again for a start or an end that can't be a version now.
-            if self.toggled() {
+            // Not at once again for one that can't be a version now (the lock doesn't load, say).
+            if self.toggled() || !self.first_pins().is_empty() {
                 std::thread::sleep(TICK);
             }
         }
     }
 }
 
-/// Until the graph loads (`xin watch` started with a broken program or graph file): wait
-/// for one of `files` to change, then `attempt` again; its failures say what to watch next.
-/// `None`: interrupted (Ctrl-C).
+/// Until the graph loads (`xin watch` started with a broken program or graph file): wait for one of
+/// `files` to change, or `lock` (it may pin what the program read, D-197), then `attempt` again;
+/// its failures say what to watch next. `None`: interrupted (Ctrl-C).
 pub fn until_loaded<T>(
     mut files: xin_py::MadeFrom,
+    lock: &Path,
     status: &Status,
     attempt: &mut dyn FnMut() -> Result<T, crate::program::NotLoaded>,
 ) -> io::Result<Option<T>> {
@@ -887,10 +925,13 @@ pub fn until_loaded<T>(
         for f in files.keys() {
             file_dirs(f, &mut dirs);
         }
+        let broken = files.keys().last().map(|f| name(f)).unwrap_or_default();
+        // As it is now: the attempt may have pinned something itself.
+        files.insert(lock.to_owned(), xin_py::fingerprint(lock));
+        file_dirs(lock, &mut dirs);
         for d in &dirs {
             inotify.add(d)?;
         }
-        let broken = files.keys().last().map(|f| name(f)).unwrap_or_default();
         status.broken(Some(format!("{broken} doesn't load: fix it")));
         println!(
             "{}",

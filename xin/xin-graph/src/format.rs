@@ -17,7 +17,7 @@ use serde_json::Value as J;
 use serde_path_to_error::Segment;
 use xin_sandbox::cpu::Model;
 use xin_sandbox::fork::{Fork, Part};
-use xin_sandbox::{Arg, ArgPart, FetchSpec, Select, Unpack, split_script};
+use xin_sandbox::{Arg, ArgPart, FetchSpec, JobKind, Select, Unpack, split_script};
 use xin_store::{Digest, NixPath, Oh, Value};
 
 pub const FORMAT_VERSION: u64 = 1;
@@ -355,8 +355,9 @@ pub struct BuildNode {
     /// `meta.ephemeral` (D-115): no snapshot keeps its outputs; made again only when needed.
     /// Not hashed.
     pub ephemeral: bool,
-    /// A `netbuild` (D-83): network in the sandbox, one output, identified by it.
-    pub net: bool,
+    /// A build; or a netbuild (D-83: network in the sandbox) or an impure job (D-197), which
+    /// have one output and are identified by it.
+    pub kind: JobKind,
     /// A netbuild's `drv.oh`: its expected output, pinned in the graph (D-83).
     pub expect: Option<Oh>,
     /// A netbuild's `meta.hosts` (D-121): the servers it asks, which it counts against as a
@@ -435,7 +436,7 @@ impl BuildNode {
             &self.outputs,
             &self.salt,
             (self.list_env, self.cpu),
-            self.net,
+            self.kind,
             self.expect,
             &self.secrets,
             &self.args,
@@ -448,7 +449,7 @@ impl BuildNode {
             &other.outputs,
             &other.salt,
             (other.list_env, other.cpu),
-            other.net,
+            other.kind,
             other.expect,
             &other.secrets,
             &other.args,
@@ -1203,9 +1204,10 @@ pub struct KindFields {
 }
 
 /// Every kind of node, in the order error messages list them.
-pub const KINDS: [&str; 7] = [
+pub const KINDS: [&str; 8] = [
     "build",
     "fetch",
+    "impure",
     "ingest",
     "literal",
     "netbuild",
@@ -1213,10 +1215,14 @@ pub const KINDS: [&str; 7] = [
     "reference",
 ];
 
+/// What an impure job (D-197) lacks of a build's and a netbuild's fields.
+const IMPURE_NOT_DRV: [&str; 3] = ["outputs", "oh", "secrets"];
+const IMPURE_NOT_META: [&str; 6] = ["store", "trace", "fork", "ephemeral", "hosts", "watch"];
+
 /// The fields of `kind`'s `drv` and `meta`; `None` for an unknown kind. A build has no `oh`
 /// or `secrets`,
-/// a netbuild no `outputs` or `fork`, a build no `hosts` (`parse_node` says why
-/// when it meets them).
+/// a netbuild no `outputs` or `fork`, a build no `hosts`, an impure job none of these
+/// (`parse_node` says why when it meets them).
 pub fn kind_fields(kind: &str) -> Option<KindFields> {
     let without = |fields: &'static [&'static str], drop: &[&str]| {
         fields
@@ -1233,6 +1239,10 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
         "netbuild" => (
             without(fields_of::<BuildDrv>(), &["outputs"]),
             without(fields_of::<BuildMeta>(), &["fork", "watch"]),
+        ),
+        "impure" => (
+            without(fields_of::<BuildDrv>(), &IMPURE_NOT_DRV),
+            without(fields_of::<BuildMeta>(), &IMPURE_NOT_META),
         ),
         "ingest" | "reference" => (fields_of::<SourceDrv>().to_vec(), vec![]),
         "literal" => (fields_of::<LiteralDrv>().to_vec(), vec![]),
@@ -1465,7 +1475,7 @@ pub fn check_node(id: &str, node: &str) -> Result<()> {
     let mut n: J = serde_json::from_str(node)?;
     let build = matches!(
         n.get("kind").and_then(J::as_str),
-        Some("build" | "netbuild")
+        Some("build" | "netbuild" | "impure")
     );
     if let Some(meta) = n.get_mut("meta").and_then(J::as_object_mut) {
         meta.remove("store");
@@ -1895,8 +1905,37 @@ fn parse_node(
                 );
             }
             Node::Build(Box::new(BuildNode {
-                net: true,
+                kind: JobKind::Netbuild,
                 expect,
+                ..b
+            }))
+        }
+        "impure" => {
+            let (d, m): (BuildDrv, BuildMeta) = node_parts(id, drv, raw.meta)?;
+            if d.outputs.is_some() {
+                return invalid(at("outputs"), "an impure job has one output, `out`");
+            }
+            let drv_has = [("oh", d.oh.is_some()), ("secrets", !d.secrets.is_empty())];
+            let meta_has = [
+                ("store", m.store.is_some()),
+                ("trace", m.trace),
+                ("fork", m.fork.is_some()),
+                ("ephemeral", m.ephemeral),
+                ("hosts", !m.hosts.is_empty()),
+                ("watch", m.watch.is_some()),
+            ];
+            let first = |has: &[(&'static str, bool)]| has.iter().find(|f| f.1).map(|f| f.0);
+            if let Some(k) = first(&drv_has) {
+                return invalid(at(k), "not for an impure job");
+            }
+            if let Some(k) = first(&meta_has) {
+                return invalid(format!("{id}.meta.{k}"), "not for an impure job");
+            }
+            let b = parse_build(id, d, m, defaults, stores, remotes)?;
+            Node::Build(Box::new(BuildNode {
+                kind: JobKind::Impure,
+                // Its result is adopted into the project store, whatever the default is.
+                store: None,
                 ..b
             }))
         }
@@ -2309,7 +2348,7 @@ fn parse_build(
         group,
         trace: m.trace,
         ephemeral: m.ephemeral,
-        net: false,
+        kind: JobKind::Build,
         expect: None,
         hosts,
         secrets,
@@ -2793,7 +2832,7 @@ mod tests {
         a.drv.inputs.i: invalid label "a/b" ([A-Za-z0-9._-]+)
         f.drv: needs exactly one of `url` and `git`
         t: `attr` and `expr` are mutually exclusive
-        k.kind: unknown kind "nope" (build, fetch, ingest, literal, netbuild, nix, reference)
+        k.kind: unknown kind "nope" (build, fetch, impure, ingest, literal, netbuild, nix, reference)
         t.drv.override_inputs.a//b: an input path is `/`-separated input names (letters, digits, _ and -): `nixpkgs`, `utils/nixpkgs`
         t.drv.override_inputs: only with a `flake`: they replace the flake's own inputs
         "#);
@@ -2826,6 +2865,42 @@ mod tests {
         assert!(net.contains("only a build has one"), "{net}");
     }
 
+    /// D-197: an impure job takes a build's recipe; no output names, no placement, and nothing
+    /// that is about running it as a build does.
+    #[test]
+    fn an_impure_job_takes_a_builds_recipe() {
+        let graph = |drv: &str, meta: &str| {
+            parse(&format!(
+                r#"{{"xin":1,"stores":[{{"name":"big","path":"/big"}}],"defaults":{{"meta":{{"store":"big"}}}},"nodes":{{
+                "a":{{"kind":"ingest","drv":{{"path":"a"}}}},
+                "b":{{"kind":"impure","drv":{{"base":"a","script":"true"{drv}}},"meta":{{{meta}}}}}
+            }}}}"#
+            ))
+        };
+        let g = graph("", r#""resources":{"cpus":2}"#).unwrap();
+        let Node::Build(b) = &g.nodes["b"] else {
+            panic!()
+        };
+        assert_eq!(
+            (b.kind, b.outputs.as_slice()),
+            (JobKind::Impure, &["out".to_owned()][..])
+        );
+        assert_eq!((b.store.as_ref(), b.resources.cpus), (None, Cpus::Count(2)));
+        for (drv, meta, at) in [
+            (r#","outputs":["x"]"#, "", "b.drv.outputs: "),
+            (r#","oh":"oh_1""#, "", "b.drv.oh: "),
+            (r#","secrets":["x"]"#, "", "b.drv.secrets: "),
+            ("", r#""store":"big""#, "b.meta.store: "),
+            ("", r#""trace":true"#, "b.meta.trace: "),
+            ("", r#""ephemeral":true"#, "b.meta.ephemeral: "),
+            ("", r#""hosts":["x.org"]"#, "b.meta.hosts: "),
+            ("", r#""watch":"true""#, "b.meta.watch: "),
+        ] {
+            let e = graph(drv, meta).unwrap_err().to_string();
+            assert!(e.starts_with(at) && e.contains("impure job"), "{e}");
+        }
+    }
+
     #[test]
     fn field_tables() {
         let table: Vec<String> = KINDS
@@ -2838,6 +2913,7 @@ mod tests {
         insta::assert_snapshot!(table.join("\n"), @r"
         build: drv script argv args base inputs path outputs env salt list_env cpu | meta resources store group trace fork ephemeral watch
         fetch: drv url git sha256 unpack strip name rev submodules user_agent headers | meta store ephemeral
+        impure: drv script argv args base inputs path env salt list_env cpu | meta resources group
         ingest: drv path name | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv args base inputs path oh env salt list_env cpu secrets | meta resources store group trace ephemeral hosts

@@ -131,9 +131,9 @@ impl Builder for SimBuilder {
         job: &BuildJob,
         hints: &Hints,
     ) -> Result<Outcome, Report<ExecError>> {
-        if job.net {
+        if job.kind.by_output() {
             return Err(Report::new(ExecError::Invalid(
-                "the simulator runs no netbuilds".into(),
+                "the simulator runs no netbuilds or impure jobs".into(),
             )));
         }
         let ih = store.put_recipe(&job.recipe()).pass()?;
@@ -789,6 +789,7 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
                 | Status::Placed { ih, .. }
                 | Status::Fetched { ih, .. }
                 | Status::Blocked { ih }
+                | Status::Waiting { ih, .. }
                 | Status::Differs { ih, .. } => Some(ih),
                 Status::Failed { ih, .. } | Status::Superseded { ih } => ih.as_ref(),
                 _ => None,

@@ -25,6 +25,7 @@ In their examples, `sh` is a builder with a base bound, as the
 - [Download data](download-data/)
 - [Use large data where it is](large-data/)
 - [Run a job that needs the network](network-jobs/)
+- [Run a job that can't run in the sandbox (GPUs, clusters)](impure-jobs/)
 - [Use a token or password in a netbuild](secrets/)
 
 **Structuring a project**

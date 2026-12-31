@@ -50,7 +50,7 @@ These count the nodes of the version being built now.
 | `✔25` (green) | Nodes that finished well: built, found in a store, or cached. |
 | `✘1` (red; dim at 0) | Nodes that failed. Press `f` for which. |
 | `+3` (yellow) | Nodes skipped because an input failed. Only shown when there are any. |
-| `‖2` (yellow) | Nodes held: a job whose own watcher runs in its place, and what needs it. Only shown when there are any. |
+| `‖2` (yellow) | Nodes held: a job whose own watcher runs in its place, an impure job without a result, and what needs either. Only shown when there are any. |
 | `∑40` | All the nodes in the graph. |
 
 ## What goes on now: `▸3 ↓5 ⋯2 ∘22`

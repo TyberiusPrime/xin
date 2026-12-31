@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use xin_sandbox::{BuildJob, Hints, Input, Limits, Ref, Status as BuildStatus};
+use xin_sandbox::{BuildJob, Hints, Input, JobKind, Limits, Ref, Status as BuildStatus};
 use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed_as};
 
 use super::estimates::Learned;
@@ -41,31 +41,32 @@ pub(super) struct Ready {
 }
 
 impl Ready {
-    /// What `d/` holds under `ih`: the recipe, or a netbuild's identity (D-83).
+    /// What `d/` holds under `ih`: the recipe, or the identity of a job identified by its output
+    /// (D-83).
     pub(super) fn identity(&self) -> Value {
-        match (self.job.net, self.expected) {
-            (true, Some(oh)) => xin_sandbox::exec::netbuild_identity(&oh),
+        match (self.job.kind.by_output(), self.expected) {
+            (true, Some(oh)) => self.job.kind.identity(&oh),
             _ => self.job.recipe(),
         }
     }
 }
 
-/// The lock key of a netbuild (D-83): its recipe hash.
-pub fn netbuild_key(recipe: &Ih) -> Value {
+/// The lock key of a netbuild (D-83) or impure job (D-197): its recipe hash.
+pub fn output_key(kind: JobKind, recipe: &Ih) -> Value {
     Value::object([
-        ("kind", Value::str("netbuild")),
+        ("kind", Value::str(kind.as_str())),
         ("recipe", Value::id(*recipe)),
     ])
 }
 
-/// A netbuild's pin as the lock holds it: `{oh}` (D-83).
-pub fn netbuild_pin_value(oh: &Oh) -> Value {
+/// Its pin as the lock holds it: `{oh}` (D-83).
+pub fn output_pin_value(oh: &Oh) -> Value {
     Value::object([("oh", Value::id(*oh))])
 }
 
-/// A netbuild's pin in `lock`, if any.
-pub fn netbuild_pin(lock: &LockFile, recipe: &Ih) -> Option<Oh> {
-    match &lock.get(&netbuild_key(recipe))?.pin {
+/// Its pin in `lock`, if any.
+pub fn output_pin(lock: &LockFile, kind: JobKind, recipe: &Ih) -> Option<Oh> {
+    match &lock.get(&output_key(kind, recipe))?.pin {
         Value::Object(m) => match m.get("oh") {
             Some(Value::Str(s)) => Oh::parse(s).ok(),
             _ => None,
@@ -99,9 +100,11 @@ pub(super) fn build_task(
 ) -> Built {
     let (result, oom, used) = run_build_node(cx, forbidden, &r, b, cpus, snapshot, cancel);
     let pin = match &result {
-        Ok((Status::Built { outputs, .. }, _)) if r.job.net && r.expected.is_none() => {
+        Ok((Status::Built { outputs, .. }, _))
+            if r.job.kind.by_output() && r.expected.is_none() =>
+        {
             let recipe = r.job.recipe().encode_with_id::<Ih>().1;
-            Some((netbuild_key(&recipe), outputs["out"]))
+            Some((output_key(r.job.kind, &recipe), outputs["out"]))
         }
         _ => None,
     };
@@ -190,7 +193,7 @@ pub(super) fn build_job(
         outputs: b.outputs.clone(),
         salt: b.salt.clone(),
         list_env: b.list_env,
-        net: b.net,
+        kind: b.kind,
         secrets: b.secrets.clone(),
         cpu: b.cpu,
     }

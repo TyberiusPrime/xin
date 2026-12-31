@@ -4,9 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use xin_graph::adopt::{Pin, adopt};
 use xin_graph::eval::{Script, Version};
 use xin_graph::sim::{Behaviour, Job, Outcomes, World, check, results};
 use xin_graph::{Graph, Status, parse};
+use xin_sandbox::JobKind;
+use xin_store::{Ih, LockFile, Oh};
 
 /// A graph of build nodes over a literal base: `nodes` is `id: [inputs]` (each input is
 /// another node's `out`); `ephemeral` ones are marked so.
@@ -550,6 +553,158 @@ fn one_recipe_under_several_ids_runs_once() {
             let runs = w.builder.runs();
             let ran = runs.len() - usize::from(ends == "built");
             assert_eq!(ran, 1, "seed {seed}: {runs:?}");
+        }
+    }
+}
+
+/// `hits` is an impure job; `fig` needs it, `far` needs `fig`, `other` doesn't. `e` in front of
+/// `fig` if `ephemeral`. `v`: another version of `fig`, which has to run.
+fn impure(v: u32, ephemeral: bool) -> Graph {
+    let (e, of) = match ephemeral {
+        true => (
+            r#""e": {"kind": "build", "drv": {"base": "base", "inputs": {"h": "hits"}, "script": "e"},
+                "meta": {"ephemeral": true}},"#,
+            "e",
+        ),
+        false => ("", "hits"),
+    };
+    parse(&format!(
+        r#"{{"xin": 1, "nodes": {{
+  "base": {{"kind": "literal", "drv": {{"files": {{"f": "base"}}}}}},
+  "hits": {{"kind": "impure", "drv": {{"base": "base", "script": "search"}}}}, {e}
+  "fig": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"h": "{of}"}}, "script": "fig {v}"}}}},
+  "far": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"h": "fig"}}, "script": "far"}}}},
+  "other": {{"kind": "build", "drv": {{"base": "base", "script": "other"}}}}
+}}}}"#
+    ))
+    .unwrap()
+}
+
+/// Give the waiting `hits` a result, as `xin lock adopt` does.
+fn give(w: &World, recipe: Ih) -> Oh {
+    let dir = w.root.join("made");
+    fs_err::create_dir_all(&dir).unwrap();
+    fs_err::write(dir.join("hits.tsv"), "hit").unwrap();
+    let mut lock = LockFile::load(&w.root.join("xin.lock")).unwrap();
+    let pin = Pin::Lock {
+        lock: &mut lock,
+        recipe,
+    };
+    let a = adopt(&w.store, JobKind::Impure, Some("hits"), &dir, pin).unwrap();
+    lock.save().unwrap();
+    a.oh
+}
+
+fn states(out: &Outcomes, ids: &[&str]) -> Vec<&'static str> {
+    ids.iter().map(|id| state(out, id)).collect()
+}
+
+fn held_by_hits() -> Status {
+    Status::Held {
+        by: ["hits".to_owned()].into(),
+    }
+}
+
+/// D-197: an impure job without a pin waits, what needs it is held, the rest is built; its
+/// adopted result is used like any other.
+#[test]
+fn an_impure_job_waits_for_its_result() {
+    for seed in 0..10 {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = World::new(tmp.path()).unwrap();
+        let g = impure(1, false);
+        let out = w.run(&g, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        let Status::Waiting { ih, gone: None } = status(&out, "hits") else {
+            panic!("{:?}", status(&out, "hits"))
+        };
+        assert_eq!(status(&out, "fig"), &held_by_hits());
+        assert_eq!(status(&out, "far"), &held_by_hits());
+        assert_eq!(state(&out, "other"), "built");
+        assert!(!out.versions[0].1.nodes.iter().any(|(_, s)| s.wrong()));
+
+        let oh = give(&w, *ih);
+        let out = w.run(&g, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        assert_eq!(
+            states(&out, &["hits", "fig", "far", "other"]),
+            ["cached", "built", "built", "cached"]
+        );
+        let Status::Cached { ih, .. } = status(&out, "hits") else {
+            panic!()
+        };
+        assert_eq!(*ih, JobKind::Impure.ih(&oh));
+        assert!(w.builder.runs().iter().all(|r| r.id != "hits"));
+    }
+}
+
+/// D-197: a pinned result whose bytes are gone matters only once something needs them: then the
+/// job waits, and says so. Also through an ephemeral job that would have to be made again
+/// from it, in a dry run, and with a remote that has the bytes.
+#[test]
+fn a_collected_impure_result_is_waited_for_when_needed() {
+    for (seed, ephemeral) in (0..20).map(|i| (i, i % 2 == 0)) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = World::new(tmp.path()).unwrap();
+        let g = impure(1, ephemeral);
+        let out = w.run(&g, None, seed).unwrap();
+        let Status::Waiting { ih: recipe, .. } = *status(&out, "hits") else {
+            panic!()
+        };
+        let oh = give(&w, recipe);
+        let out = w.run(&g, None, seed).unwrap();
+        if ephemeral {
+            let Status::Built { outputs, .. } = status(&out, "e") else {
+                panic!()
+            };
+            assert!(w.store.trash(&outputs["out"]).unwrap());
+        }
+        assert!(w.store.trash(&oh).unwrap());
+
+        // Nothing needs its bytes.
+        let out = w.run(&g, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        assert_eq!(
+            states(&out, &["hits", "fig", "far"]),
+            ["known", "cached", "cached"]
+        );
+
+        // `fig` has to run.
+        let gone = Status::Waiting {
+            ih: recipe,
+            gone: Some(oh),
+        };
+        let g2 = impure(2, ephemeral);
+        let (plan, _) = w.plan(Version::new(g2.clone(), None), seed).unwrap();
+        let of = |id: &str| plan.nodes.iter().find(|(i, _)| i == id).unwrap().1.clone();
+        assert_eq!((of("hits"), of("fig")), (gone.clone(), held_by_hits()));
+        let out = w.run(&g2, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        assert_eq!(status(&out, "hits"), &gone, "seed {seed}");
+        assert_eq!(status(&out, "fig"), &held_by_hits(), "seed {seed}");
+        assert_eq!(status(&out, "far"), &held_by_hits());
+        assert!(
+            out.progress
+                .iter()
+                .any(|(id, s)| id == "hits" && *s == gone)
+        );
+
+        // A remote has them.
+        if !ephemeral {
+            w.remote("r").unwrap();
+            let theirs = &w.remotes[0].store;
+            let a = theirs.ingest(&w.root.join("made")).unwrap().0;
+            assert_eq!(a, oh);
+            let ih = theirs.put_recipe(&JobKind::Impure.identity(&oh)).unwrap();
+            theirs
+                .claim(&ih, &[("out".to_owned(), oh)].into(), None)
+                .unwrap();
+            let out = w.run(&g2, None, seed).unwrap();
+            assert_holds(&w, &out, 1);
+            assert_eq!(
+                states(&out, &["hits", "fig", "far"]),
+                ["cached", "built", "built"]
+            );
         }
     }
 }

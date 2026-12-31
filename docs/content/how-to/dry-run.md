@@ -52,5 +52,8 @@ The exit code says whether the export is up to date:
 | 0 | nothing to do: everything is here |
 | 1 | something would fail, or is blocked by a conflict |
 | 2 | something would be done (glued, downloaded, ingested, run, fetched) |
+| 3 | nothing to do but for [impure jobs](../impure-jobs/) that wait for their result |
+
+The codes of the other commands are in the [reference](../../reference/project/#exit-codes).
 
 `-q` leaves out the per-node lines.

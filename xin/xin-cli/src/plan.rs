@@ -229,6 +229,9 @@ struct Report {
     failed: usize,
     blocked: usize,
     skipped: usize,
+    /// Impure jobs without a result, and the nodes that need them (D-197).
+    waiting: usize,
+    held: usize,
 }
 
 impl Report {
@@ -391,6 +394,17 @@ impl Report {
                 self.skipped += 1;
                 Some(("skipped", format!("{id}: {because}")))
             }
+            Status::Waiting { ih, gone } => {
+                self.waiting += 1;
+                Some((
+                    "waiting",
+                    crate::build::waiting_line(id, ih, gone.as_ref(), &xin_graph::shell_word(id)),
+                ))
+            }
+            Status::Held { .. } => {
+                self.held += 1;
+                None
+            }
             _ => {
                 self.here += 1;
                 None
@@ -471,13 +485,24 @@ impl Report {
         if self.skipped > 0 {
             out.push(format!("skip {}", nodes(self.skipped)));
         }
+        if self.waiting > 0 {
+            let behind = match self.held {
+                0 => String::new(),
+                n if self.waiting == 1 => format!(", and {} behind it", nodes(n)),
+                n => format!(", and {} behind them", nodes(n)),
+            };
+            out.push(format!(
+                "leave {} without a result{behind}",
+                plural(self.waiting, "impure job", "impure jobs")
+            ));
+        }
         if out.is_empty() {
             out.push("do nothing".to_owned());
         }
         out
     }
 
-    /// 1: something would fail; 2: something would be done; 0: nothing.
+    /// 1: something would fail; 2: something would be done; 3: only impure jobs wait; 0: nothing.
     fn exit_code(&self) -> u8 {
         if self.failed + self.blocked + self.skipped > 0 {
             1
@@ -492,6 +517,8 @@ impl Report {
             > 0
         {
             2
+        } else if self.waiting > 0 {
+            crate::build::ONLY_WAITING
         } else {
             0
         }
@@ -732,6 +759,33 @@ mod tests {
             "skip 2 nodes",
             1,
         );
+        let waiting = || Status::Waiting {
+            ih: Ih::new(Digest::of(b"x")),
+            gone: None,
+        };
+        let line = crate::build::waiting_line("b", &Ih::new(Digest::of(b"x")), None, "'b'");
+        let line = format!("waiting   {line}");
+        check(
+            twice(waiting),
+            Some(&line),
+            "leave 2 impure jobs without a result",
+            3,
+        );
+        let held = Status::Held {
+            by: ["a".to_owned()].into(),
+        };
+        let r = report(vec![("a", waiting()), ("b", held.clone())], &[], &[]);
+        assert_eq!(r.lines.len(), 1, "{:?}", r.lines);
+        assert_eq!(
+            r.summary(),
+            ["leave 1 impure job without a result, and 1 node behind it"]
+        );
+        assert_eq!(r.exit_code(), 3);
+        // The lowest code that applies: something to do, something wrong.
+        for (other, code) in [(planned(Planned::Run), 2), (skipped(), 1)] {
+            let nodes = vec![("a", waiting()), ("b", held.clone()), ("c", other)];
+            assert_eq!(report(nodes, &[], &[]).exit_code(), code);
+        }
     }
 
     /// Where outputs that aren't here would come from.

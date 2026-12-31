@@ -1354,8 +1354,8 @@ fn refs(store: &Store, snap: &Snap, head: Option<Snap>) -> Res<String> {
 }
 
 /// Job states, in the order of `xin snapshot list`'s columns: what ran, then what didn't.
-/// `interrupted` and `held` last: piped tables keep their columns where they were.
-const STATES: [&str; 10] = [
+/// `interrupted`, `held` and `waiting` last: piped tables keep their columns where they were.
+const STATES: [&str; 11] = [
     "built",
     "cached",
     "known",
@@ -1366,6 +1366,7 @@ const STATES: [&str; 10] = [
     "superseded",
     "interrupted",
     "held",
+    "waiting",
 ];
 
 /// The states of inputs (leaves): `xin snapshot list` counts those that changed, not all of them.

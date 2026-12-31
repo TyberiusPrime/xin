@@ -71,6 +71,33 @@ this recipe), and later builds use the pinned result without running it. Changin
 differs from the pin fails; `xin lock update <id>` accepts the new one. An `ephemeral` one made
 again is checked against its pin.
 
+## `xin.impure` {#impure}
+
+```python
+def impure(id: str, *, export: Export = False, **options) -> Node
+```
+
+`**options`: the [job options](job-options.md), but for those of storage.
+
+A job that can't run in xin's sandbox (it needs a GPU, a cluster, an instrument): you run it
+yourself, and give xin the result.
+
+```python
+hits = sh.impure("gpu/hits", script=t"search {db} {reads} > hits.tsv", path=search)
+sh.build("table", script=t"summarise {hits}/hits.tsv > table.tsv", export=True)
+```
+
+**No build runs it.** Without a result it is `waiting`, what needs it is `held`, and the rest is
+built; nothing failed, and `xin build` ends with exit code 3. `xin lock adopt gpu/hits <dir>` takes
+a directory as its output (with the file names its script gives them) and pins it in `xin.lock`.
+
+**The result is for exactly these inputs, this script and these tools.** If one of them changes, the
+job waits for another result; if the change is undone, the old one is used again. What xin can't
+know is whether the directory really came from them: that is up to you.
+
+It takes the options of [`xin.build`](#build), except `outputs` (it has one output, `out`), `store`,
+`ephemeral`, `trace` and `watch`.
+
 ## `xin.with_base` {#with_base}
 
 ```python
@@ -141,6 +168,17 @@ def Builder.netbuild(id: str, *, export: Export = False, **options) -> Node
 
 [`xin.netbuild`](#netbuild) with this builder's language and base: a job with network, identified by
 its one output (`out`), which is pinned in `xin.lock` on first run.
+
+### `Builder.impure` {#Builder.impure}
+
+```python
+def Builder.impure(id: str, *, export: Export = False, **options) -> Node
+```
+
+`**options`: the [job options](job-options.md), but for those of storage.
+
+[`xin.impure`](#impure) with this builder's language and base: a job no build runs, whose result you
+give it.
 
 ### `Builder.script` {#Builder.script}
 

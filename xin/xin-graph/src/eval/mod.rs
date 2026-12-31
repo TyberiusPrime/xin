@@ -36,7 +36,7 @@ use xin_store::{
     Store, StoreError,
 };
 
-pub use build::{describe_failure, job_with, netbuild_key, netbuild_pin, netbuild_pin_value};
+pub use build::{describe_failure, job_with, output_key, output_pin, output_pin_value};
 pub use check::{CHECKED_COLD, Check, CheckJob};
 pub use plan::{Plan, Source};
 
@@ -161,9 +161,16 @@ pub enum Status {
     Skipped {
         because: String,
     },
+    /// An impure job without a result (D-197): a build doesn't run it. `ih`: its recipe, which
+    /// a result is pinned for. `gone`: its pinned output, whose bytes are nowhere. No
+    /// success, but nothing went wrong either.
+    Waiting {
+        ih: Ih,
+        gone: Option<Oh>,
+    },
     /// Not built: in `xin watch` an extern, the job's own watcher, runs in its place (D-208), or
-    /// in that of a job it needs. `by`: the jobs with an extern. No success, but nothing went
-    /// wrong either.
+    /// in that of a job it needs; or it needs an impure job that waits (D-197). `by`: the jobs
+    /// with an extern, and those that wait. No success, but nothing went wrong either.
     Held {
         by: BTreeSet<String>,
     },
@@ -194,10 +201,10 @@ impl Status {
         }
     }
 
-    /// Did it go wrong, or was it left out because something else did? Not [`Status::Held`]:
-    /// that is as asked.
+    /// Did it go wrong, or was it left out because something else did? Not [`Status::Held`]
+    /// or [`Status::Waiting`]: that is as asked.
     pub fn wrong(&self) -> bool {
-        !self.ok() && !matches!(self, Status::Held { .. })
+        !self.ok() && !matches!(self, Status::Held { .. } | Status::Waiting { .. })
     }
 
     /// The store a successful job's outputs are in: an attached one by name, or `None` for
@@ -234,6 +241,7 @@ impl Status {
             Status::Differs { .. } => "differs",
             Status::Skipped { .. } => "skipped",
             Status::Held { .. } => "held",
+            Status::Waiting { .. } => "waiting",
             Status::Superseded { .. } => "superseded",
             Status::Planned { what, .. } => what.state(),
             Status::Unknown { .. } => "unknown",
@@ -418,7 +426,8 @@ pub struct Load {
     pub failed: usize,
     /// …of them skipped because an input went wrong.
     pub skipped: usize,
-    /// …of them held: an extern runs in place of the job, or of one it needs (D-208).
+    /// …of them held or waiting: an extern runs in place of the job or of one it needs (D-208), or
+    /// it is an impure job without a result, or needs one (D-197).
     pub held: usize,
     /// Builds, ingests and Nix evaluations running: tasks that don't use the network.
     pub running: usize,

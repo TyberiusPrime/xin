@@ -113,7 +113,7 @@ class Page:
 
 
 PAGES = [
-    Page("jobs", "Jobs", "Scripts run in the sandbox, and the builders that run them.", ("build", "netbuild", "with_base", "Builder", "secret")),
+    Page("jobs", "Jobs", "Scripts run in the sandbox, and the builders that run them.", ("build", "netbuild", "impure", "with_base", "Builder", "secret")),
     Page("data", "Data and downloads", "What comes into the graph from outside: the project's files and downloads.", ("ingest", "reference", "here", "fetch")),
     Page("files", "Files and links", "Small files written from the program, and nodes put together or taken apart.", ("literal", "build_text", "symlink_join", "pick_file")),
     Page("nix", "Tools from Nix", "Packages and Nix expressions, pinned.", ("nix", "flake", "Flake")),
@@ -328,6 +328,8 @@ def options_note(fields: str) -> str:
     page = f"{OPTIONS}.md"
     only = [o.name for g in groups(fields) if g in ("BuildOnlyFields", "NetbuildOnlyFields") for o in options(g)]
     extra = f", with {', '.join(f'[`{n}`]({page}#{n})' for n in only)}" if fields not in ("Fields", "UnderFields") else ""
+    if fields == "ImpureFields":
+        extra = ", but for those of storage"
     if fields == "UnderFields":
         extra = ", but for `script` and `args`; each may be a function of the old value"
     return f"`**options`: the [job options]({page}){extra}.\n"
@@ -338,8 +340,8 @@ def options_page(weight: int) -> str:
     parts.append("# Job options\n")
     parts.append(
         linked(
-            "The keyword arguments of `xin.build`, `xin.netbuild` and a builder's `Builder.build` and "
-            "`Builder.netbuild`. `Node.set` and `Selection.set` change them later, on one node or on many:\n\n"
+            "The keyword arguments of `xin.build`, `xin.netbuild`, `xin.impure` and a builder's `Builder.build`, "
+            "`Builder.netbuild` and `Builder.impure`. `Node.set` and `Selection.set` change them later, on one node or on many:\n\n"
             "```python\n"
             'sh.build("align", script=t"…", path=bwa, cpus=8, memory="32G")\n'
             'xin.tree["align/*"].set(cpus=16)\n'
@@ -349,7 +351,7 @@ def options_page(weight: int) -> str:
     )
     detail: list[str] = []
     for g in groups("Fields"):
-        title, _, rest = " ".join(doc(cls(g)).split()).partition(": ") if g != "RunFields" else ("Scheduling and storage", "", doc(cls(g)))
+        title, _, rest = " ".join(doc(cls(g)).split()).partition(": ")
         title = title.rstrip(".")
         if ". " in title:
             title, _, more = title.partition(". ")

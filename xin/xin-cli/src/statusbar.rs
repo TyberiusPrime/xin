@@ -49,6 +49,8 @@ struct State {
     failed: std::collections::BTreeMap<String, String>,
     /// …and how many were skipped because an input went wrong.
     skipped: usize,
+    /// See [`Status::unpinned`].
+    unpinned: Vec<(xin_store::Lock, String)>,
     /// Bumped on every change: the drawing thread redraws at once.
     changes: u64,
 }
@@ -111,6 +113,7 @@ impl Status {
             st.finished = None;
             st.failed.clear();
             st.skipped = 0;
+            st.unpinned.clear();
         });
     }
 
@@ -129,6 +132,11 @@ impl Status {
     /// Job `id` of the current version settled as `s`: remember it if it went wrong.
     pub fn settled(&self, id: &str, s: &xin_graph::Status) {
         use xin_graph::Status as S;
+        if let Some(key) = crate::build::unpinned_key(s) {
+            self.update(|st| {
+                st.unpinned.push((key, id.to_owned()));
+            });
+        }
         let why = match s {
             S::Failed { why, .. } => why
                 .lines()
@@ -219,6 +227,12 @@ impl Status {
         if self.read(|st| st.broken != why) {
             self.update(|st| st.broken = why);
         }
+    }
+
+    /// The lock keys a first pin of which gives a job of this version the result it had none for
+    /// (D-197), with the job: `xin watch` takes such a pin as a change.
+    pub fn unpinned(&self) -> Vec<(xin_store::Lock, String)> {
+        self.read(|st| st.unpinned.clone())
     }
 
     /// `xin watch`.
@@ -566,6 +580,7 @@ pub fn summary(
     total: usize,
     failed: usize,
     skipped: usize,
+    waiting: usize,
     held: usize,
     finished: Option<(Duration, &str)>,
 ) -> (
@@ -581,6 +596,7 @@ pub fn summary(
     let bad: Vec<(String, Option<&'static str>)> = [
         (failed, "failed", style::FAILED),
         (skipped, "skipped", style::SKIPPED),
+        (waiting, "waiting", style::SKIPPED),
         (held, "held", style::SKIPPED),
     ]
     .into_iter()
@@ -591,7 +607,7 @@ pub fn summary(
         rest.push((if i == 0 { " (" } else { ", " }.to_owned(), None));
         rest.push(b);
     }
-    if failed + skipped + held > 0 {
+    if failed + skipped + waiting + held > 0 {
         rest.push((")".to_owned(), None));
     }
     if let Some((took, at)) = finished {
@@ -1028,19 +1044,23 @@ mod tests {
         };
         let d = Duration::from_millis(3_250);
         assert_eq!(
-            text(summary(42, 0, 0, 0, Some((d, "")))),
+            text(summary(42, 0, 0, 0, 0, Some((d, "")))),
             "✔ 42 nodes in 3.2s"
         );
         assert_eq!(
-            text(summary(42, 1, 0, 0, Some((d, "14:03:12")))),
+            text(summary(42, 1, 0, 0, 0, Some((d, "14:03:12")))),
             "✘ 42 nodes (1 failed) in 3.2s at 14:03:12"
         );
         assert_eq!(
-            text(summary(2, 1, 1, 0, None)),
+            text(summary(2, 1, 1, 0, 0, None)),
             "✘ 2 nodes (1 failed, 1 skipped)"
         );
-        assert_eq!(text(summary(1, 0, 1, 0, None)), "✘ 1 node (1 skipped)");
-        assert_eq!(text(summary(3, 0, 0, 2, None)), "✔ 3 nodes (2 held)");
+        assert_eq!(text(summary(1, 0, 1, 0, 0, None)), "✘ 1 node (1 skipped)");
+        assert_eq!(text(summary(3, 0, 0, 0, 2, None)), "✔ 3 nodes (2 held)");
+        assert_eq!(
+            text(summary(3, 0, 0, 1, 1, None)),
+            "✔ 3 nodes (1 waiting, 1 held)"
+        );
         assert_eq!(duration(Duration::from_secs(125)), "2m05s");
         assert_eq!(duration(Duration::from_secs(7_380)), "2h03m");
     }
