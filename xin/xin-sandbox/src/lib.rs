@@ -5,6 +5,7 @@
 
 pub mod bwrap;
 pub mod cgroup;
+pub mod cpu;
 pub mod deadlock;
 pub mod exec;
 pub mod externs;

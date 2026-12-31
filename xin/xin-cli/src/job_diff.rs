@@ -14,7 +14,7 @@ use fs_err as fs;
 use xin_store::{Ih, Oh, Pass, Snap, SourceKind, Store, Value, source_ih};
 
 use crate::Res;
-use crate::check::{evidence, get, snapshot_graph, source_evidence, str_of};
+use crate::check::{cpu_seen, evidence, get, snapshot_graph, source_evidence, str_of};
 use crate::context::project_of;
 use crate::format::{outs, plural, short, snap8, utc};
 use crate::log::{Run, runs_of, versions};
@@ -553,6 +553,8 @@ fn value_diff(path: &str, a: Option<&Value>, b: Option<&Value>, out: &mut Vec<St
 struct Res1 {
     outputs: BTreeMap<String, Oh>,
     runs: Vec<usize>,
+    /// The CPUs its runs saw (D-209).
+    cpus: BTreeSet<String>,
     note: &'static str,
 }
 
@@ -628,6 +630,7 @@ fn conflicts(
     let mut results = vec![Res1 {
         outputs: ev.outputs.clone(),
         runs: vec![],
+        cpus: BTreeSet::new(),
         note: if source.is_some() {
             "what the build read"
         } else {
@@ -662,11 +665,16 @@ fn conflicts(
                 None => continue,
             },
         };
+        let level = cpu_seen(&r.rec);
         match results.iter_mut().find(|x| x.outputs == got) {
-            Some(x) => x.runs.push(n),
+            Some(x) => {
+                x.runs.push(n);
+                x.cpus.extend(level);
+            }
             None => results.push(Res1 {
                 outputs: got,
                 runs: vec![n],
+                cpus: level.into_iter().collect(),
                 note: "",
             }),
         }
@@ -677,6 +685,7 @@ fn conflicts(
             results.push(Res1 {
                 outputs: alt,
                 runs: vec![],
+                cpus: BTreeSet::new(),
                 note: "claimed, its run is recorded elsewhere",
             });
         }
@@ -701,7 +710,16 @@ fn conflicts(
         .map(|x| outs(&x.outputs).len())
         .max()
         .unwrap_or(0);
+    // Which CPU gave which result, when the runs saw different ones.
+    let cpus: BTreeSet<&String> = results.iter().flat_map(|x| &x.cpus).collect();
+    let several_cpus = cpus.len() > 1;
     for (i, x) in results.iter().enumerate() {
+        let on = if several_cpus && !x.cpus.is_empty() {
+            let cpus: Vec<&str> = x.cpus.iter().map(String::as_str).collect();
+            format!(" on {}", cpus.join(", "))
+        } else {
+            String::new()
+        };
         let runs = match &x.runs[..] {
             [] => "no run here".to_owned(),
             [n] => format!("run {n}"),
@@ -718,7 +736,11 @@ fn conflicts(
         } else {
             format!("   {}", x.note)
         };
-        println!("  {:<2} {:<w$}  {runs}{note}", letter(i), outs(&x.outputs));
+        println!(
+            "  {:<2} {:<w$}  {runs}{on}{note}",
+            letter(i),
+            outs(&x.outputs)
+        );
     }
     for (n, source, expected, got) in &unkept {
         println!(

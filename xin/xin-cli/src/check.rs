@@ -14,6 +14,7 @@ use std::time::Instant;
 use fs_err as fs;
 use petgraph::visit::{Dfs, Walker};
 use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
+use xin_sandbox::cpu::{self, Level, Model, Shown};
 use xin_store::{ClaimOutcome, Ih, Oh, Pass, Snap, SourceKind, Store, Value, passed, source_ih};
 
 use clap::Subcommand;
@@ -48,6 +49,13 @@ pub(crate) struct CheckArgs {
     /// result that depends on it differs.
     #[arg(long)]
     vary_cores: bool,
+    /// Run as on another CPU [default: this one without its newest features, one x86-64 level
+    /// down]. Finds results whose last bits depend on the CPU, as those of numpy, BLAS and the
+    /// C math library do. Jobs that name their CPU (`cpu=`) keep it. Needs a CPU with
+    /// `cpuid_fault` in the flags of `/proc/cpuinfo`.
+    // D-209. `Some(None)`: without a CPU.
+    #[arg(long, value_enum, value_name = "CPU", num_args = 0..=1, require_equals = true)]
+    vary_cpu: Option<Option<ShownCpu>>,
     /// Run jobs with a prelude without their fork host.
     #[arg(long)]
     cold: bool,
@@ -70,6 +78,47 @@ pub(crate) struct CheckArgs {
     /// Reserve at most this much memory for builds, e.g. `16G`.
     #[arg(long, value_parser = parse_memory)]
     memory: Option<u64>,
+}
+
+/// A CPU a job can be shown (`--vary-cpu`).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum ShownCpu {
+    /// This CPU without AVX, AVX2, FMA and what came later
+    #[value(name = "x86-64-v2")]
+    V2,
+    /// This CPU without AVX-512, AVX-VNNI, AMX
+    #[value(name = "x86-64-v3")]
+    V3,
+    /// An Intel CPU of 2008 (x86-64-v2)
+    Nehalem,
+    /// An Intel CPU of 2013 (x86-64-v3)
+    Haswell,
+    /// An AMD CPU of 2020 (x86-64-v3)
+    Zen3,
+}
+
+/// The CPU jobs are shown: the one asked for, or this one, of level `host`, at the highest
+/// level below.
+fn shown_cpu(asked: Option<ShownCpu>, host: Option<Level>) -> Result<Shown, String> {
+    let host = host.ok_or("--vary-cpu knows x86-64 CPUs only")?;
+    let level = match asked {
+        Some(ShownCpu::Nehalem) => return Ok(Shown::Model(Model::Nehalem)),
+        Some(ShownCpu::Haswell) => return Ok(Shown::Model(Model::Haswell)),
+        Some(ShownCpu::Zen3) => return Ok(Shown::Model(Model::Zen3)),
+        Some(ShownCpu::V2) => Some(Level::V2),
+        Some(ShownCpu::V3) => Some(Level::V3),
+        None => host.below().next(),
+    };
+    level
+        .filter(|l| *l < host)
+        .map(Shown::Level)
+        .ok_or_else(|| {
+            format!(
+                "--vary-cpu: this CPU is {}: a level to show must be below that (or name another \
+                 CPU: nehalem, haswell, zen3)",
+                host.as_str()
+            )
+        })
 }
 
 /// Which kinds of job a check (or its report) is about.
@@ -136,11 +185,27 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs, show_status: bool) -> Res<ExitCode> {
             )
         }
         None => {
+            let vary_cpu = match a.vary_cpu {
+                Some(asked) => {
+                    let shown = shown_cpu(asked, cpu::cpu().level).map_err(|e| err!("{e}"))?;
+                    shown.check().map_err(|e| err!("--vary-cpu: {e}"))?;
+                    Some(shown)
+                }
+                None => None,
+            };
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
             let sup = supervisor()?;
             let s = cx.open()?;
             let snap = resolve_given(&s, a.snap.as_deref())?;
-            run(&s, &cx.store_path, &sup, &a, snap.as_ref(), show_status)
+            run(
+                &s,
+                &cx.store_path,
+                &sup,
+                &a,
+                vary_cpu,
+                snap.as_ref(),
+                show_status,
+            )
         }
     }
 }
@@ -159,11 +224,24 @@ pub struct Evidence {
     /// Of the latest run that agrees: its wall time and how many CPUs it had.
     pub wall_ms: Option<u64>,
     pub cpus: Option<usize>,
+    /// Of the runs that agree, how many saw each CPU ([`cpu_seen`]; older records don't say).
+    pub seen: BTreeMap<String, usize>,
     /// How the latest run that agrees ran (D-91): `forked`, `cold: <why>`.
     pub fork: Option<String>,
 }
 
 impl Evidence {
+    /// To have the result reproduced `times` times on the CPU `shown` as well as on another
+    /// (`--vary-cpu`): the CPU to show the job (`None`: this one as it is) and the runs wanted.
+    fn on_another_cpu(&self, shown: Shown, times: usize) -> (Option<Shown>, usize) {
+        match self.seen.get(shown.as_str()) {
+            // Every run saw that one (a result made on such a machine).
+            Some(&n) if n >= self.agree => (None, times),
+            Some(&n) => (Some(shown), times.saturating_sub(n)),
+            None => (Some(shown), times),
+        }
+    }
+
     /// The word for the state: `differs`, `reproduced`, `unchecked`, `no local runs`.
     pub(crate) fn state(&self) -> &'static str {
         if self.conflicted || self.differ > 0 {
@@ -187,6 +265,19 @@ pub(crate) fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
         Some(Value::Str(s)) => s,
         _ => "",
     }
+}
+
+/// The CPU a run saw, by its record (D-209): the one it was shown, else the machine's x86-64
+/// level.
+pub(crate) fn cpu_seen(r: &BTreeMap<String, Value>) -> Option<String> {
+    let Some(Value::Object(c)) = get(r, "cpu") else {
+        return None;
+    };
+    ["shown", "level"]
+        .map(|k| str_of(c, k))
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 /// The evidence for `ih`: its claim in `claims` (`None` if there is none), the runs recorded in
@@ -244,6 +335,9 @@ pub fn evidence(store: &Store, claims: &Store, ih: &Ih) -> Res<Option<Evidence>>
             _ => None,
         };
         e.cpus = requested.or(e.cpus);
+        if let Some(c) = cpu_seen(&r) {
+            *e.seen.entry(c).or_default() += 1;
+        }
         e.fork = match get(&r, "fork") {
             Some(Value::Object(f)) => Some(str_of(f, "outcome").to_owned()),
             _ => e.fork,
@@ -632,6 +726,8 @@ struct Todo {
     /// Runs still wanted.
     need: usize,
     cpus: Option<Cpus>,
+    /// The CPU it is shown (`--vary-cpu`); `None`: this one.
+    cpu: Option<Shown>,
     placed: Option<String>,
     /// It has a prelude (D-91).
     fork: bool,
@@ -704,6 +800,7 @@ fn run(
     store_path: &Path,
     sup: &xin_sandbox::Supervisor,
     a: &CheckArgs,
+    vary_cpu: Option<Shown>,
     snap: Option<&Snap>,
     show_status: bool,
 ) -> Res<ExitCode> {
@@ -757,15 +854,19 @@ fn run(
             continue;
         }
         // A source's data can change any time: asked for, it is read again every time.
-        let need = match sc.source(id) {
-            Some(_) => a.times as usize,
-            None => (a.times as usize + 1).saturating_sub(ev.agree),
+        let b = sc.build(id);
+        let times = a.times as usize;
+        // A job that names its CPU is shown no other (D-210): that would be another recipe.
+        let shown = vary_cpu.filter(|_| b.is_some_and(|b| b.cpu.is_none()));
+        let (cpu, need) = match (sc.source(id), shown) {
+            (Some(_), _) => (None, times),
+            (None, Some(shown)) => ev.on_another_cpu(shown, times),
+            (None, None) => (None, (times + 1).saturating_sub(ev.agree)),
         };
         if need == 0 {
             done += 1;
             continue;
         }
-        let b = sc.build(id);
         let cpus = b.filter(|_| a.vary_cores).map(|b| {
             let ran = ev.cpus.unwrap_or(match b.resources.cpus {
                 Cpus::Count(n) => n,
@@ -780,6 +881,7 @@ fn run(
             ev,
             need,
             cpus,
+            cpu,
             placed: sc.placed(id).map(str::to_owned),
             fork: b.is_some_and(|b| b.fork.is_some()),
             source: sc.source(id).map(|(_, oh)| oh),
@@ -851,6 +953,9 @@ fn run(
             if let Some(Cpus::Count(n)) = t.cpus {
                 fields.push(("cpus", Value::Int(n as i64)));
             }
+            if let Some(l) = t.cpu {
+                fields.push(("cpu", Value::str(l.as_str())));
+            }
             (t.id.clone(), Value::object(fields))
         });
         let v = Value::object([
@@ -874,6 +979,10 @@ fn run(
             ("times", Value::Int(a.times as i64)),
             ("cold", Value::Bool(a.cold)),
             ("vary_cores", Value::Bool(a.vary_cores)),
+            (
+                "vary_cpu",
+                vary_cpu.map_or(Value::Null, |l| Value::str(l.as_str())),
+            ),
             (
                 "kinds",
                 Value::Array(kinds.0.iter().map(|k| Value::str(k.flag())).collect()),
@@ -1029,6 +1138,7 @@ fn run(
                                 ih: t.ih,
                                 rank: rank as u64,
                                 cpus: t.cpus,
+                                cpu: t.cpu,
                                 placed: t.placed.clone(),
                                 source: t.source,
                             },
@@ -1077,7 +1187,7 @@ fn run(
                     status.settled(id, st);
                     let line = match by_id.get(id) {
                         Some(t) => {
-                            let (o, line) = checked_line(id, t, st, a.cold);
+                            let (o, line) = checked_line(id, t, st, a.cold || t.cpu.is_some());
                             // A run that gave other outputs: for `f`, with the job's failures.
                             if matches!((&o, st), (Outcome::Differs { .. }, Status::Built { .. })) {
                                 status.went_wrong(id, "differs from its result");
@@ -1200,6 +1310,11 @@ fn run(
             "    a job that differs blocks the jobs that use it until it is deterministic: fix its recipe (a seed, a thread count as a parameter, a sorted listing)"
         );
     }
+    if vary_cpu.is_some() && differs > 0 {
+        println!(
+            "    differing on another CPU: libraries (numpy, BLAS, the C math library) choose their code by the CPU, and its variants round differently; cpu=\"haswell\" on the job shows it the same CPU everywhere"
+        );
+    }
     if !sources.is_empty() {
         println!(
             "    an ingest or reference that differs holds other data than the build read: the jobs that use it get new recipes, and aren't checked; put the data back, or build with it"
@@ -1239,6 +1354,10 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             t.ev.cpus.map_or("?".to_owned(), |c| c.to_string())
         ),
         _ => String::new(),
+    };
+    let cores = match t.cpu {
+        Some(l) => format!("{cores}, on {}", l.as_str()),
+        None => cores,
     };
     // A cold check of a job whose result ran in a host (D-91): how that one ran.
     let how = match (&t.ev.fork, cold) {
@@ -1661,6 +1780,10 @@ mod tests {
             ("wall_ms", Value::Int(80)),
             cpus(3),
             forked,
+            (
+                "cpu",
+                Value::object([("level", Value::str("x86-64-v3")), ("shown", Value::Null)]),
+            ),
         ];
         ran(&store, &ih, "ok", 6, &second);
         ran(&store, &ih, "ok", 7, &[recorded(a), host("h3")]);
@@ -1669,6 +1792,7 @@ mod tests {
         assert_eq!(e.hosts, ["h2", "h3"].map(str::to_owned).into());
         assert_eq!((e.wall_ms, e.cpus), (Some(80), Some(3)));
         assert_eq!(e.fork.as_deref(), Some("forked"));
+        assert_eq!(e.seen, [("x86-64-v3".to_owned(), 1)].into());
 
         // A copy of the result reproduces nothing.
         let copy = [
@@ -1723,6 +1847,54 @@ mod tests {
             of(&[(4, "ok"), (2, "mismatch"), (1, "ok")]),
             (2, 0, Some(40), "reproduced")
         );
+    }
+
+    #[test]
+    fn a_cpu_to_show() {
+        let v = |asked, host| shown_cpu(asked, Some(host)).ok();
+        let level = |l| Some(Shown::Level(l));
+        assert_eq!(v(None, Level::V4), level(Level::V3));
+        assert_eq!(v(None, Level::V3), level(Level::V2));
+        assert_eq!(v(None, Level::V2), None);
+        assert_eq!(v(Some(ShownCpu::V2), Level::V4), level(Level::V2));
+        assert_eq!(v(Some(ShownCpu::V3), Level::V3), None);
+        // Another CPU of the same level is another CPU.
+        assert_eq!(
+            v(Some(ShownCpu::Zen3), Level::V3),
+            Some(Shown::Model(Model::Zen3))
+        );
+        let e = shown_cpu(None, Some(Level::V1)).unwrap_err();
+        assert!(e.contains("this CPU is x86-64-v1"), "{e}");
+        assert!(shown_cpu(None, None).is_err());
+        // Each name is that of what it stands for.
+        for c in <ShownCpu as clap::ValueEnum>::value_variants() {
+            let name = clap::ValueEnum::to_possible_value(c).unwrap();
+            assert_eq!(v(Some(*c), Level::V4).unwrap().as_str(), name.get_name());
+        }
+    }
+
+    /// Runs on the CPU count, not those elsewhere: a result reproduced on this one often still
+    /// needs a run on another.
+    #[test]
+    fn runs_wanted_on_another_cpu() {
+        let ev = |agree, seen: &[(&str, usize)]| Evidence {
+            agree,
+            seen: seen.iter().map(|(c, n)| ((*c).to_owned(), *n)).collect(),
+            ..Evidence::default()
+        };
+        let v3 = Shown::Level(Level::V3);
+        let zen3 = Shown::Model(Model::Zen3);
+        let (on3, on4) = (("x86-64-v3", 1), ("x86-64-v4", 1));
+        assert_eq!(ev(1, &[on4]).on_another_cpu(v3, 1), (Some(v3), 1));
+        // Records that don't say, and a result without runs here.
+        assert_eq!(ev(2, &[]).on_another_cpu(v3, 1), (Some(v3), 1));
+        assert_eq!(ev(0, &[]).on_another_cpu(v3, 2), (Some(v3), 2));
+        let both = ev(2, &[on4, on3]);
+        assert_eq!(both.on_another_cpu(v3, 1), (Some(v3), 0));
+        assert_eq!(both.on_another_cpu(v3, 3), (Some(v3), 2));
+        assert_eq!(both.on_another_cpu(zen3, 1), (Some(zen3), 1));
+        // Made on such a CPU: this one, as it is, is the other.
+        assert_eq!(ev(1, &[on3]).on_another_cpu(v3, 1), (None, 1));
     }
 
     #[test]

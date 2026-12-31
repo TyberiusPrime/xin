@@ -1119,6 +1119,13 @@ class RecipeFields(TypedDict, total=False):
     Default: the builder's."""
     salt: str
     """Any text; changing it forces a rebuild."""
+    cpu: Literal["nehalem", "haswell", "zen3"]
+    """The CPU the job sees, on every machine: Intel's of 2008 (x86-64-v2) or 2013 (x86-64-v3), or
+    AMD's of 2020 (x86-64-v3). For results whose last bits depend on the CPU
+    (`xin check --vary-cpu` finds them): numpy, BLAS and the like choose their code by it. The job
+    runs only where the CPU has the features of that one (and `cpuid_fault`, see
+    `/proc/cpuinfo`). How many CPUs it gets is `cpus`.
+    Default: the machine's own."""
     list_env: bool
     """`False` puts lists and dicts of inputs only into `$XIN_INPUTS` (`/etc/xin/inputs.json`),
     not into `$in_<name>`: for lists too big for the environment (about 1,500 paths). Python and
@@ -3495,6 +3502,8 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
         elif k == "path" and not isinstance(v, str):  # a str: an input's name, or an ingest's path
             tools = [v] if isinstance(v, (Node, Output, SubPath, Code)) else v
             out[k] = [x if isinstance(x, str) else Tool(_ref(x, f"{who}path[{i}]")) for i, x in enumerate(tools)]
+        elif k == "cpu" and not isinstance(v, str):  # its names are the graph format's to check
+            raise XinError(f"{who}cpu names the CPU the job sees (cpu=\"haswell\"); how many it gets is cpus={v!r}")
         else:
             out[k] = v
     return out

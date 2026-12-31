@@ -83,7 +83,8 @@ Memory is limited without swap; going over kills the whole job.
 - No network (except a `netbuild`), its own process ids, no access to other processes.
 - A netbuild's secrets are read-only files in memory, `/run/secrets/<name>` (see
   [Use a token or password in a netbuild](../../how-to/secrets/)).
-- A fresh `/proc`, a minimal `/dev`.
+- A fresh `/proc`, a minimal `/dev`. For a job with `cpu=`, `/proc/cpuinfo` and the `CPUID` instruction
+  show that CPU instead of the machine's.
 
 ## What's recorded
 

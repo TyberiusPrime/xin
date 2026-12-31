@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as J;
 use serde_path_to_error::Segment;
+use xin_sandbox::cpu::Model;
 use xin_sandbox::fork::{Fork, Part};
 use xin_sandbox::{Arg, ArgPart, FetchSpec, Select, Unpack, split_script};
 use xin_store::{Digest, NixPath, Oh, Value};
@@ -342,6 +343,8 @@ pub struct BuildNode {
     pub salt: String,
     /// `drv.list_env` (D-71): `false`: list inputs only in `$XIN_INPUTS`. Hashed.
     pub list_env: bool,
+    /// `drv.cpu` (D-210): the CPU it is shown, wherever it runs. Hashed.
+    pub cpu: Option<Model>,
     pub resources: Resources,
     /// The attached store the outputs go to (D-43); `None`: the project store. Not hashed.
     pub store: Option<String>,
@@ -431,7 +434,7 @@ impl BuildNode {
             &self.path,
             &self.outputs,
             &self.salt,
-            self.list_env,
+            (self.list_env, self.cpu),
             self.net,
             self.expect,
             &self.secrets,
@@ -444,7 +447,7 @@ impl BuildNode {
             &other.path,
             &other.outputs,
             &other.salt,
-            other.list_env,
+            (other.list_env, other.cpu),
             other.net,
             other.expect,
             &other.secrets,
@@ -1061,6 +1064,8 @@ struct BuildDrv {
     salt: String,
     #[serde(default = "yes")]
     list_env: bool,
+    /// The CPU it is shown (D-210).
+    cpu: Option<String>,
     /// Only a netbuild's: the secrets it reads, by name (D-97).
     #[serde(default)]
     secrets: Vec<String>,
@@ -2275,6 +2280,15 @@ fn parse_build(
     if let Some(w) = &m.watch {
         check_watch(&meta_at("watch"), w, &inputs)?;
     }
+    let cpu = d
+        .cpu
+        .map(|c| {
+            Model::parse(&c).ok_or_else(|| {
+                let known = Model::ALL.map(Model::as_str).join(", ");
+                invalid::<()>(at("cpu"), format!("no CPU {c:?} (known: {known})")).unwrap_err()
+            })
+        })
+        .transpose()?;
     let args = parse_args(&at("args"), d.args, &inputs)?;
     let fork = m
         .fork
@@ -2289,6 +2303,7 @@ fn parse_build(
         outputs,
         salt: d.salt,
         list_env: d.list_env,
+        cpu,
         resources,
         store,
         group,
@@ -2774,7 +2789,7 @@ mod tests {
         let errors: Vec<String> = errors.into_iter().map(|e| e.unwrap_err()).collect();
         insta::assert_snapshot!(errors.join("\n"), @r#"
         a//b: invalid job id (`/`-separated segments of [A-Za-z0-9._+-])
-        a.drv: unknown field `scirpt`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
+        a.drv: unknown field `scirpt`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `cpu`, `secrets`
         a.drv.inputs.i: invalid label "a/b" ([A-Za-z0-9._-]+)
         f.drv: needs exactly one of `url` and `git`
         t: `attr` and `expr` are mutually exclusive
@@ -2821,11 +2836,11 @@ mod tests {
             })
             .collect();
         insta::assert_snapshot!(table.join("\n"), @r"
-        build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral watch
+        build: drv script argv args base inputs path outputs env salt list_env cpu | meta resources store group trace fork ephemeral watch
         fetch: drv url git sha256 unpack strip name rev submodules user_agent headers | meta store ephemeral
         ingest: drv path name | meta 
         literal: drv files executable | meta 
-        netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace ephemeral hosts
+        netbuild: drv script argv args base inputs path oh env salt list_env cpu secrets | meta resources store group trace ephemeral hosts
         nix: drv flake attr expr inputs override_inputs | meta 
         reference: drv path name | meta 
         ");
@@ -3136,6 +3151,16 @@ mod tests {
         errors.push(err(&wrap(
             r#""a":{"kind":"build","drv":{"base":"b","script":"x","list_env":"no"}}"#,
         )));
+        // D-210: a CPU by its name; a number is `meta.resources.cpus`.
+        for c in ["\"zen9\"", "4"] {
+            errors.push(err(&wrap(&format!(
+                r#""a":{{"kind":"build","drv":{{"base":"b","script":"x","cpu":{c}}}}}"#
+            ))));
+        }
+        let shown = wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","cpu":"zen3"}}"#);
+        assert!(
+            matches!(&parse(&shown).unwrap().nodes["a"], Node::Build(b) if b.cpu == Some(Model::Zen3))
+        );
         errors.push(err(&wrap(r#""a":{"kind":"build"}"#)));
         errors.push(err(&wrap(
             r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"nope"}}}"#,
@@ -3212,7 +3237,7 @@ mod tests {
             r#"{"xin":1,"stores":[{"name":"l","path":"/a"},{"name":"l","path":"/b"}],"nodes":{}}"#;
         errors.push(err(twice));
         insta::assert_snapshot!(errors.join("\n"), @r#"
-        a.drv: unknown field `inptus`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
+        a.drv: unknown field `inptus`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `cpu`, `secrets`
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.headers.User-Agent: set it with `user_agent`
@@ -3224,9 +3249,11 @@ mod tests {
         l.drv.files: "a" is a file, so "a/b" can't be below it
         l.drv.files.a: invalid type: integer `1`, expected a string
         l.drv.executable: "b" is not one of the files
-        a.drv: unknown field `resources`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
+        a.drv: unknown field `resources`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `cpu`, `secrets`
         a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`, `watch`
         a.drv.list_env: invalid type: string "no", expected a boolean
+        a.drv.cpu: no CPU "zen9" (known: nehalem, haswell, zen3)
+        a.drv.cpu: invalid type: integer `4`, expected a string
         a: missing field `drv`
         a.drv.inputs.i: no node "nope"
         a.drv.inputs.i: "b" has no output "plots" (it has: out)

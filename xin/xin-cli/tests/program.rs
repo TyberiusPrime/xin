@@ -109,6 +109,22 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
             "xinfile.py:5",
         ]),
     ),
+    // D-210.
+    (
+        "cpu-is-a-number",
+        Some(&[
+            "x: cpu names the CPU the job sees (cpu=\"haswell\"); how many it gets is cpus=4",
+            "xinfile.py:4",
+        ]),
+    ),
+    ("cpu-named", None),
+    (
+        "cpu-unknown",
+        Some(&[
+            "x: drv.cpu: no CPU \"zen9\" (known: nehalem, haswell, zen3)",
+            "xinfile.py:4",
+        ]),
+    ),
     (
         "dangling",
         Some(&["report: refers to 'align/s1', which is never declared"]),
@@ -3345,8 +3361,15 @@ async def main():
             &["xin.under(script=…): that is one job's"],
         ),
         (
+            "with xin.under('q', memry=2): pass",
+            &["under() got an unexpected keyword argument 'memry'. Did you mean 'memory'?"],
+        ),
+        (
+            // The CPU it sees (D-210), not how many.
             "with xin.under('q', cpu=2): pass",
-            &["under() got an unexpected keyword argument 'cpu'. Did you mean 'cpus'?"],
+            &[
+                "xin.under('q'): cpu names the CPU the job sees (cpu=\"haswell\"); how many it gets is cpus=2",
+            ],
         ),
         (
             "with xin.under(): pass",
@@ -3370,8 +3393,12 @@ async def main():
             &["'*': cpus= fits nothing: what it matches is of kind ingest"],
         ),
         (
+            "xin.tree['*'].set(memry=2)",
+            &["'*': unknown field 'memry'. Did you mean 'memory'?"],
+        ),
+        (
             "xin.tree['*'].set(cpu=2)",
-            &["'*': unknown field 'cpu'. Did you mean 'cpus'?"],
+            &["cpu names the CPU the job sees (cpu=\"haswell\"); how many it gets is cpus=2"],
         ),
         (
             // A job read before, then declared in an `under` that changes it.

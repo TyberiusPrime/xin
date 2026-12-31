@@ -1192,6 +1192,9 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
         if !recipe.salt.is_empty() {
             put("salt", Value::str(&recipe.salt));
         }
+        if let Some(c) = recipe.cpu {
+            put("cpu", Value::str(c.as_str()));
+        }
         let outputs = recipe
             .outputs
             .iter()
@@ -1317,6 +1320,9 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
     }
     if !recipe.salt.is_empty() {
         row("salt", &recipe.salt);
+    }
+    if let Some(c) = recipe.cpu {
+        row("cpu", c.as_str());
     }
     let mut col = Column::new();
     let width = recipe.outputs.iter().map(String::len).max().unwrap_or(0);

@@ -7,8 +7,8 @@ weight: 70
 
 The sandbox removes the usual reasons a job gives different results on different machines.
 What's left is in the job itself: timestamps written into files, an unseeded random number
-generator, output whose order depends on threads, file names listed in the order the file
-system gives them.
+generator, output whose order depends on threads, the last bits of numbers, which can depend on
+the CPU, file names listed in the order the file system gives them.
 
 ## The first result wins
 
@@ -31,8 +31,9 @@ a new input hash, and a clean start.
 
 Conflicts show up whenever a job happens to run twice. `xin check` runs jobs again on purpose,
 starting with the jobs checked least, and records how often each result was reproduced. It can
-change the CPU count between runs to catch results that depend on it, or run jobs without their
-fork host.
+change the CPU count between runs to catch results that depend on it, show the job another CPU
+(numerical libraries choose their code by it, and round differently), or run jobs without
+their fork host. A job whose result depends on the CPU can name the one it sees (`cpu=`).
 
 Downloads and netbuilds are checked differently: what the network gives can change without
 the job being at fault. A difference there is reported, and the pin stays.

@@ -18,6 +18,7 @@ use xin_store::{Digest, NixPath, Oh, Pass, Stage, Store, io_kind};
 
 use crate::bwrap;
 use crate::cgroup::{JobCgroup, Limits, Supervisor};
+use crate::cpu;
 use crate::exec::{
     BuildJob, Input, Prepared, Ref, Result, SCRIPT_PREFIX, check_total, cores_env, dir_stage,
     io_ctx, prepare_mirrored, random_hex,
@@ -294,6 +295,8 @@ fn clear(path: &Path, there: Option<&std::fs::Metadata>) -> Result<()> {
 pub struct Extern {
     child: Child,
     cgroup: JobCgroup,
+    /// `child` is the supervisor that shows it a CPU (D-210), and bubblewrap a child of that.
+    supervised: bool,
     _sandbox: Prepared,
 }
 
@@ -308,13 +311,14 @@ pub fn start(
     outputs: Vec<(String, PathBuf)>,
 ) -> Result<(Extern, PipeReader)> {
     spec.job.validate()?;
+    let shown = spec.job.shown()?;
     let argv = SCRIPT_PREFIX
         .iter()
         .map(|a| a.to_vec())
         .chain([spec.watch.clone().into_bytes()])
         .map(OsString::from_vec)
         .collect();
-    let limits = Limits {
+    let mut limits = Limits {
         cpus: vec![],
         memory_bytes: spec.memory_bytes,
         pids: spec.pids,
@@ -333,6 +337,11 @@ pub fn start(
     // First: the job's own variables win.
     prep.spec.env.splice(0..0, cores_env(spec.cores));
     prep.spec.mirror = Some(mirror.path());
+    if let Some(shown) = shown {
+        prep.show(store, shown)?;
+        // The supervisor is one more process.
+        limits.pids = limits.pids.map(|n| n + 1);
+    }
     let cgroup = sup.job(&nonce, &limits).pass()?;
     let args = bwrap::args(&prep.spec);
     check_total(&args)?;
@@ -347,12 +356,17 @@ pub fn start(
     let hook = cgroup.pre_exec_hook().pass()?;
     // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
     unsafe { cmd.pre_exec(hook) };
+    if let Some(shown) = shown {
+        // SAFETY: the hook only makes system calls.
+        unsafe { cmd.pre_exec(cpu::pre_exec_hook(shown)) };
+    }
     let child = cmd.spawn().map_err(io_ctx("spawning bwrap"))?;
     // `cmd` holds the pipe's writing ends: it goes here, so that the reader sees the end.
     Ok((
         Extern {
             child,
             cgroup,
+            supervised: shown.is_some(),
             _sandbox: prep,
         },
         reader,
@@ -368,10 +382,10 @@ impl Extern {
     /// End it: SIGTERM to its processes, and after a while SIGKILL. How it ended.
     pub fn end(mut self) -> Result<ExitStatus> {
         let start = Instant::now();
-        // Not bwrap itself, which would kill the rest at once.
-        let bwrap = self.child.id() as i32;
+        // Not bwrap itself, which would kill the rest at once, nor its supervisor.
+        let child = self.child.id() as i32;
         for pid in self.cgroup.procs().pass()? {
-            if pid != bwrap {
+            if pid != child && !(self.supervised && parent(pid) == Some(child)) {
                 // SAFETY: kill(2); at worst the process is gone.
                 unsafe { libc::kill(pid, libc::SIGTERM) };
             }
@@ -382,6 +396,13 @@ impl Extern {
         self.cgroup.kill_and_wait(Duration::from_secs(10)).pass()?;
         Ok(self.child.wait().map_err(io_ctx("waiting for bwrap"))?)
     }
+}
+
+/// The parent of a process; `None` if it is gone.
+fn parent(pid: i32) -> Option<i32> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
+    line.trim().parse().ok()
 }
 
 #[cfg(test)]

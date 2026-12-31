@@ -43,7 +43,7 @@ fn scoped(name: &str) -> bool {
 
 const APPLETS: &[&str] = &[
     "sh", "echo", "cat", "wc", "id", "nproc", "pwd", "ls", "ln", "head", "dd", "sleep", "od",
-    "touch", "mkdir", "date", "printf", "tr", "tail", "cut", "grep", "wget",
+    "touch", "chmod", "mkdir", "date", "printf", "tr", "tail", "cut", "grep", "wget",
 ];
 
 struct Env {
@@ -101,6 +101,7 @@ fn sh(e: &Env, script: &str, inputs: &[(&str, Oh)], outputs: &[&str]) -> BuildJo
         list_env: true,
         net: false,
         secrets: Default::default(),
+        cpu: None,
     }
 }
 
@@ -2293,4 +2294,267 @@ fn an_extern_sees_its_inputs_change() {
     let tmp_left = fs::read_dir(e.store.root().join("tmp")).unwrap().count();
     drop(mirror);
     assert!(fs::read_dir(e.store.root().join("tmp")).unwrap().count() <= tmp_left);
+}
+
+/// D-210: a job that names its CPU sees that one, whatever a check would show it, and its
+/// recipe and record say so. Where it can't be shown, the job doesn't run.
+#[test]
+fn a_job_names_its_cpu() {
+    if !scoped("a_job_names_its_cpu") {
+        return;
+    }
+    let e = env();
+    let program = e.store.put_bytes_object(&has_avx2()).unwrap();
+    let script = "cat $in_p > /tmp/p; chmod +x /tmp/p; r=0; /tmp/p || r=$?; echo cpuid $r > f; \
+                  grep -m1 'model name' /proc/cpuinfo >> f";
+    let plain = sh(&e, script, &[("p", program)], &["out"]);
+    let job = BuildJob {
+        cpu: Some(cpu::Model::Nehalem),
+        ..plain.clone()
+    };
+    assert_ne!(job.recipe(), plain.recipe());
+    if cpu::Shown::Model(cpu::Model::Nehalem).check().is_err() {
+        let e = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap_err();
+        assert!(e.to_string().contains("it names its CPU (cpu=\"nehalem\")"));
+        return;
+    }
+    for cpu in [None, Some(cpu::Shown::Level(cpu::Level::V3))] {
+        let hints = Hints {
+            cpu,
+            limits: Limits {
+                pids: Some(8),
+                ..Limits::default()
+            },
+            ..Hints::default()
+        };
+        let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+        let (outs, _) = built(&o);
+        assert_eq!(
+            read_out(&e, &outs["out"], "f"),
+            "cpuid 0\nmodel name\t: xin: nehalem\n"
+        );
+        let r = fs::read_to_string(e.store.root().join(&o.record)).unwrap();
+        assert!(r.contains(r#""shown": "nehalem""#), "{r}");
+    }
+}
+
+/// D-210: a fork host is shown the CPU its jobs name, by `CPUID` in the prelude and in the
+/// forked body, neither of which starts a program.
+#[test]
+fn a_fork_host_is_shown_its_jobs_cpu() {
+    use std::sync::Arc;
+    use xin_sandbox::fork::{Fork, HostSpec, Part};
+    use xin_sandbox::host::{Host, Phase};
+    let name = "a_fork_host_is_shown_its_jobs_cpu";
+    if !nix_ok(name) || !scoped(name) {
+        return;
+    }
+    let python = std::env::var("PYO3_PYTHON").unwrap_or_default();
+    if !python.starts_with("/nix/store/") || cpu::Shown::Model(cpu::Model::Nehalem).check().is_err()
+    {
+        eprintln!("{name}: skipped (needs PYO3_PYTHON in /nix/store, and `cpuid_fault`)");
+        return;
+    }
+    let e = env();
+    let py = NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
+    nix::import_rooted(&e.store, std::slice::from_ref(&py)).unwrap();
+    // CPUID leaf 1's eax: the signature. push rbx; mov eax, 1; cpuid; pop rbx; ret.
+    let prelude = r#"import ctypes, mmap
+code = mmap.mmap(-1, 4096, prot=7)
+code.write(bytes.fromhex("53b8010000000fa25bc3"))
+signature = ctypes.CFUNCTYPE(ctypes.c_uint)(ctypes.addressof(ctypes.c_char.from_buffer(code)))
+HOST = signature()
+"#;
+    let body = r#"with open('f', 'w') as f:
+    print(f"{HOST:x} {signature():x} {'xin: nehalem' in open('/proc/cpuinfo').read()}", file=f)
+"#;
+    let fork = Fork {
+        host: "h".into(),
+        lang: "python".into(),
+        interpreter: "$in_py/bin/python3".into(),
+        prelude: vec![Part::Text(prelude.into())],
+        body: Part::Text(body.into()),
+        args: false,
+        inputs: vec!["py".into()],
+        env: vec![],
+    };
+    let mut job = sh(&e, &fork.script(true), &[], &["out"]);
+    job.inputs.insert("py".into(), Input::one(py));
+    job.cpu = Some(cpu::Model::Nehalem);
+    let spec = HostSpec::of(&job, &fork, 0);
+    let host = Arc::new(Host::start(&e.store, &e.sup, spec, &Limits::default()).unwrap());
+    assert_eq!(host.wait_ready(Duration::from_secs(30)), Phase::Ready);
+    for (host, how) in [(Some(host.clone()), "forked"), (None, "cold: no host")] {
+        let hints = Hints {
+            fork: Some(ForkHint {
+                fork: fork.clone(),
+                host,
+                cold: None,
+            }),
+            ..Hints::default()
+        };
+        let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+        assert_eq!(o.fork.as_deref(), Some(how), "{}", log(&e, &o.stderr));
+        let (outs, _) = built(&o);
+        assert_eq!(read_out(&e, &outs["out"], "f"), "106a5 106a5 True\n");
+    }
+    host.stop(&e.store).unwrap();
+}
+
+/// An extern (D-208) is shown the CPU its job names, and still ends by SIGTERM.
+#[test]
+fn an_extern_is_shown_its_jobs_cpu() {
+    if !scoped("an_extern_is_shown_its_jobs_cpu") {
+        return;
+    }
+    if cpu::Shown::Model(cpu::Model::Nehalem).check().is_err() {
+        eprintln!("skipped: needs `cpuid_fault`");
+        return;
+    }
+    let e = env();
+    let program = e.store.put_bytes_object(&has_avx2()).unwrap();
+    let mut job = sh(&e, "no command of an extern", &[("p", program)], &["out"]);
+    job.cpu = Some(cpu::Model::Nehalem);
+    let spec = externs::Spec {
+        job,
+        watch: "trap 'echo bye; exit 3' TERM\n\
+                cat $in_p > /tmp/p; chmod +x /tmp/p; r=0; /tmp/p || r=$?\n\
+                echo cpuid $r; grep -m1 'model name' /proc/cpuinfo; echo > started\n\
+                while :; do sleep 0.02; done"
+            .into(),
+        memory_bytes: Some(64 << 20),
+        pids: Some(8),
+        cores: 1,
+    };
+    let shape = spec.shape(&e.store).unwrap();
+    let mut plain = spec.clone();
+    plain.job.cpu = None;
+    assert_ne!(plain.shape(&e.store).unwrap(), shape);
+    let mirror = externs::Mirror::new(&e.store).unwrap();
+    for (entry, oh) in spec.mirrored(&shape) {
+        mirror.sync(&entry, &e.store.object_path(&oh)).unwrap();
+    }
+    let out = e._tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let outputs = vec![("out".to_owned(), out.clone())];
+    let (x, said) = externs::start(&e.store, &e.sup, &spec, &shape, &mirror, outputs).unwrap();
+    let start = std::time::Instant::now();
+    while !out.join("started").exists() {
+        assert!(start.elapsed() < Duration::from_secs(20), "not started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(x.end().unwrap().code(), Some(3));
+    let said = std::io::read_to_string(said).unwrap();
+    assert!(
+        said.starts_with("cpuid 0\nmodel name\t: xin: nehalem\n") && said.ends_with("bye\n"),
+        "{said}"
+    );
+}
+
+/// A static program that exits with 1 if `CPUID` says that the CPU has AVX2, else with 0.
+fn has_avx2() -> Vec<u8> {
+    let code: &[u8] = &[
+        0xb8, 7, 0, 0, 0, // mov eax, 7
+        0x31, 0xc9, // xor ecx, ecx
+        0x0f, 0xa2, // cpuid
+        0xc1, 0xeb, 5, // shr ebx, 5
+        0x83, 0xe3, 1, // and ebx, 1
+        0x89, 0xdf, // mov edi, ebx
+        0xb8, 60, 0, 0, 0, // mov eax, 60 (exit)
+        0x0f, 0x05, // syscall
+    ];
+    let (base, headers) = (0x40_0000u64, 64 + 56);
+    let size = headers + code.len() as u64;
+    let mut elf = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0".to_vec();
+    // An executable, for x86-64.
+    for x in [2u16, 62] {
+        elf.extend(x.to_le_bytes());
+    }
+    elf.extend(1u32.to_le_bytes());
+    // Entry, program headers, section headers.
+    for x in [base + headers, 64, 0] {
+        elf.extend(x.to_le_bytes());
+    }
+    elf.extend(0u32.to_le_bytes());
+    for x in [64u16, 56, 1, 64, 0, 0] {
+        elf.extend(x.to_le_bytes());
+    }
+    // One segment: the whole file, readable and executable.
+    for x in [1u32, 5] {
+        elf.extend(x.to_le_bytes());
+    }
+    for x in [0, base, base, size, size, 0x1000] {
+        elf.extend(x.to_le_bytes());
+    }
+    elf.extend(code);
+    elf
+}
+
+/// D-209: a job shown an older CPU sees it by `CPUID` and in `/proc/cpuinfo`, its record says
+/// so, and its result is compared with the one from the whole CPU.
+#[test]
+fn a_job_is_shown_an_older_cpu() {
+    if !scoped("a_job_is_shown_an_older_cpu") {
+        return;
+    }
+    let v2 = cpu::Level::V2;
+    if cpu::cpu().level <= Some(v2) || !cpu::can_mask() {
+        eprintln!("skipped: this CPU has nothing to hide, or can't");
+        return;
+    }
+    let e = env();
+    let program = e.store.put_bytes_object(&has_avx2()).unwrap();
+    // Copied: an object is a file without the executable bit.
+    let script = "cat $in_p > /tmp/p; chmod +x /tmp/p; r=0; /tmp/p || r=$?; echo cpuid $r > f; \
+                  if grep -q ' avx2 ' /proc/cpuinfo; then echo cpuinfo 1; else echo cpuinfo 0; fi >> f";
+    let job = sh(&e, script, &[("p", program)], &["out"]);
+    let cpu_of = |o: &Outcome| -> Value {
+        let r = fs::read(e.store.root().join(&o.record)).unwrap();
+        let Value::Object(mut r) = Value::decode_lenient(&r).unwrap() else {
+            panic!("not an object");
+        };
+        r.remove("cpu").unwrap()
+    };
+
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let (outs, _) = built(&o);
+    assert_eq!(read_out(&e, &outs["out"], "f"), "cpuid 1\ncpuinfo 1\n");
+    let Value::Object(c) = cpu_of(&o) else {
+        panic!("not an object");
+    };
+    assert_eq!(c["shown"], Value::Null);
+    assert_eq!(c["level"], Value::str(cpu::cpu().level.unwrap().as_str()));
+
+    // Traced as well (D-57): the two tracers get along.
+    let hints = Hints {
+        cpu: Some(cpu::Shown::Level(v2)),
+        trace: true,
+        ..Hints::default()
+    };
+    let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+    let (outs, claim) = built(&o);
+    assert_eq!(read_out(&e, &outs["out"], "f"), "cpuid 0\ncpuinfo 0\n");
+    assert!(matches!(claim, ClaimOutcome::Conflict { .. }), "{claim:?}");
+    let Value::Object(c) = cpu_of(&o) else {
+        panic!("not an object");
+    };
+    assert_eq!(c["shown"], Value::str("x86-64-v2"));
+    assert_eq!(c["level"], Value::str("x86-64-v2"));
+
+    // Failures, cancelling and timeouts are as ever.
+    let hints = Hints {
+        cpu: Some(cpu::Shown::Level(v2)),
+        timeout: Some(Duration::from_millis(500)),
+        ..Hints::default()
+    };
+    for (script, failure) in [
+        ("exit 4", Failure::Exit(4)),
+        ("sleep 60", Failure::Timeout(Duration::from_millis(500))),
+    ] {
+        let o = run_build(&e.store, &e.sup, &sh(&e, script, &[], &["out"]), &hints).unwrap();
+        assert!(
+            matches!(&o.status, Status::Failed(f) if *f == failure),
+            "{script}"
+        );
+    }
 }

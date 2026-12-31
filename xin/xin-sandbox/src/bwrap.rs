@@ -58,6 +58,8 @@ pub struct SandboxSpec {
     /// A fork host (D-91): the host directories its children bind from, each at
     /// `<root>/.host/<i>` (read-write if `true`).
     pub fork_host: Option<Vec<(PathBuf, bool)>>,
+    /// What the job sees as `/proc/cpuinfo`, if part of the CPU is hidden from it (D-209).
+    pub cpuinfo: Option<PathBuf>,
 }
 
 /// One entry of a sandbox's file system, in the order bwrap makes them (after `/proc`,
@@ -113,6 +115,9 @@ impl SandboxSpec {
         }
         if let Some(mirror) = &self.mirror {
             m.push(Mount::Ro(mirror.clone(), format!("{root}/o/{MIRROR}")));
+        }
+        if let Some(host) = &self.cpuinfo {
+            m.push(Mount::Ro(host.clone(), "/proc/cpuinfo".into()));
         }
         for (name, host) in &self.outputs {
             m.push(Mount::Rw(host.clone(), format!("{root}/o/_out/{name}")));
@@ -330,6 +335,7 @@ mod tests {
             net: false,
             secrets: vec![],
             fork_host: None,
+            cpuinfo: None,
         }
     }
 
@@ -398,6 +404,19 @@ mod tests {
             "{a}"
         );
         assert!(a.contains("--chdir /xin-abc/o/_out/_host"), "{a}");
+    }
+
+    #[test]
+    fn a_hidden_cpu_has_a_cpuinfo_of_its_own() {
+        let a = joined(&args(&SandboxSpec {
+            cpuinfo: Some("/st/tmp/l/s5/obj/cpuinfo".into()),
+            ..spec()
+        }));
+        let (proc, own) = (
+            a.find("--proc /proc"),
+            a.find("--ro-bind /st/tmp/l/s5/obj/cpuinfo /proc/cpuinfo"),
+        );
+        assert!(own.is_some() && proc < own, "{a}");
     }
 
     #[test]
