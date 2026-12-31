@@ -5575,7 +5575,7 @@ with them.
   rerun here has disagreed with it.
 
 **D-191. A dependency's unreleased fix is carried as a copy in `xin/vendor/`** (refines D-48;
-implemented: `[patch.crates-io]` in `xin/Cargo.toml`, `xin/vendor/README.md`). First one:
+`[patch.crates-io]` in `xin/Cargo.toml`, `xin/vendor/README.md`; no copies at present). First one:
 `tiny_http` 0.12.0. Of connections that arrived together, some were queued without a thread, and
 got no answer until another client disconnected: `xin`, 60 s later, took the server for stalled.
 - **Why a copy:** the fix is one line (upstream's pull request 291, open), and a branch elsewhere
@@ -5584,3 +5584,9 @@ got no answer until another client disconnected: `xin`, 60 s later, took the ser
 - **The copy is the published crate plus the fix,** each its own commit, and goes when a release has
   the fix. It is no workspace member, so nothing lints, formats or mutates it; the test is ours, in
   `xin-remote`.
+- **`tiny_http`'s copy is gone:** 0.12.1 (2026-12-28) has the fix, and others against clients that
+  crash or block a server. We take 0.12.2, which also rejects requests whose body's end is ambiguous
+  (CVE-2026-66752, request smuggling: it matters behind a reverse proxy) and line breaks in headers
+  (CVE-2026-66753). Rejected: the fork `tiny_http_dh`, which has these fixes too, but by default
+  serves at most 64 connections at once and queues the rest, so an open connection again keeps
+  another client waiting.
