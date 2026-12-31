@@ -818,9 +818,10 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
   its closure alive). If the xin store moves, that root dangles, so `xin store attach` has
   to re-register it.
   `xin store nix archive` turns rooted imports into copied ones (D-106).
-- **Placing back into Nix:** a NAR is reconstructed from the copied tree (`nar_hash` verifies it) and imported
-  with `nix-store --import` or `nix copy --from file://…`. The import only succeeds without
-  trusted-user rights if the narinfo signatures (`sigs`) were kept, which is why they are stored.
+- **Placing back into Nix** (`xin store nix restore`, D-194): a NAR is reconstructed from the copied
+  tree (`nar_hash` verifies it) and imported with `nix copy --from file://…`. Without trusted-user
+  rights that takes the narinfo signatures (`sigs`), which is why they are stored, or a path named by
+  its content.
 - A Nix import always brings in its whole Nix closure (`nix_refs`): one record per path, so
   environments that share most of their closure (two Python environments on the same nixpkgs)
   share those records, and copies, roots and pushes work per path.
@@ -3448,7 +3449,7 @@ as nothing roots them. `xin store nix archive` captures both.
 - **Pruned clones warn** about `nix` nodes whose paths are only rooted, not copied: the clone
   then depends on the host's `/nix/store`, and `xin store nix archive` before cloning makes it
   self-contained.
-- **Restoring offline (tested with Nix 2.35, not yet a command).** A locked `github:` flake
+- **Evaluating offline (tested with Nix 2.35; `xin store nix restore` puts the paths back, D-194).** A locked `github:` flake
   ref is not evaluated without network even if its source is in the store, `narHash` or not
   (see "Flake issues" in §9). The
   same source as `path:/nix/store/…-source?narHash=…` evaluates offline to the same `.drv`;
@@ -3456,8 +3457,7 @@ as nothing roots them. `xin store nix archive` captures both.
   sources back into a Nix store (`nix store add`: content-addressed, no trust needed), the
   FOD outputs likewise (they are content-addressed), and evaluates the flake as a `path:`
   ref, which writes the `.drv` files again (the archived ones are the check that it gives the
-  same). A `xin store nix verify-archive` that
-  does this in an empty Nix store without network comes next.
+  same). Doing this in an empty Nix store without network is `verify --eval` (D-193).
 - **Not deduplicated across objects:** each copied path is its own object (cross-object file
   dedup needs a local index, §6.3), so two nixpkgs revisions cost two copies of the source.
 
@@ -5590,3 +5590,120 @@ got no answer until another client disconnected: `xin`, 60 s later, took the ser
   (CVE-2026-66753). Rejected: the fork `tiny_http_dh`, which has these fixes too, but by default
   serves at most 64 connections at once and queues the rest, so an open connection again keeps
   another client waiting.
+
+**D-192. `xin store nix verify`: is an archive whole, and is it enough?** (refines D-106; level 1
+implemented: `verify` in `xin-sandbox/src/nix/archive.rs`, `Store::check_nix_copy`; the tests
+`verify_finds_what_an_archive_lost`, `a_nix_archive_is_checked_against_its_copies`). `archive -n`
+only said that an archive record exists. "Do I have everything to rebuild my tools?" is three
+questions, each dearer than the one before:
+1. **Present and undamaged** (`verify`): for each pin of `xin.lock` (or of the jobs given), every
+   path of its archive, closed over the import records, is a copy here whose NAR hash, computed
+   from the bytes, is the one Nix recorded; its build log is here. No Nix, no network. Each path is
+   read once, however many tools share it.
+   - Never answered from `cache/nar/`: that says what the copy was when it was made.
+   - Every fault is listed, exit status 1. A job named that has no `nix` pin is an error.
+   - It opens the store to read (D-189), so it works on one we can't write.
+2. **Enough to evaluate and to start a build** (`--eval`): D-193.
+3. **It builds** (`--rebuild`): D-195.
+- **`archive` makes an incomplete archive anew.** Import and archive records outlive the objects a GC
+  collects, so a pin whose tool had been dead for a while counted as archived with nothing there. It
+  is archived only if every copy is here.
+- Replacing a damaged copy: D-196.
+
+**D-193. `xin store nix verify --eval`: a tool evaluates from its archive alone** (level 2 of D-192;
+implemented: `xin-sandbox/src/nix/offline.rs`, `verify_eval` in `archive.rs`; the tests
+`verify_eval_needs_nothing_but_the_archive`, `verify_eval_of_nixpkgs` (ignored: network)).
+- **Cut off for real:** the archived sources go into an empty Nix store in a temporary directory
+  (`nix store add`: content-addressed, so each must get its path again). Nix runs on it in a bwrap
+  without network that has only Nix's own closure and that directory. `--offline` alone isn't
+  enough: a `path:` input a lock names, the host's `/nix/store` or its fetcher cache would stand in
+  for what the archive lacks. The host's Nix configuration isn't seen either; its experimental
+  features are passed on.
+- **What it shows:** the pinned node must evaluate to the archived `.drv`. A `.drv`'s name is a hash
+  of all that goes into it, so the build graph is then the archived one. Every derivation and plain
+  source in it, and every FOD's output, must be in the archive. The FODs' outputs aren't put into the
+  temporary store: that they are what Nix had is level 1, which runs first; a node with faults there
+  isn't evaluated.
+- **The flake is a `path:` reference** to its source (§9, "Flake issues"), and must be told what the
+  source doesn't say: `lastModified`, `rev`, `revCount`, `dir`. nixpkgs has the first two in
+  `lib.version`; without them it is `19700101.dirty`, and whatever uses that is another derivation.
+  The lock's `github:` URL has no `lastModified`, so archives keep these as `source_info`, for the
+  flake and each overridden input (locked inputs have theirs in `flake.lock`). An archive without it
+  is a fault that `xin store nix archive` mends.
+- **Import from derivation is refused** (`allow-import-from-derivation = false`) and reported: what
+  is built during evaluation isn't in the build graph, so its inputs aren't archived. Archiving them
+  is open.
+- **Cost:** `hello` from nixpkgs: 8 s, 500 MB in `TMPDIR`. One store serves all nodes, so a nixpkgs
+  they share is put there once.
+- Found with it, and fixed: `archive` gave Nix a relative path for an expression's inputs
+  (`.xin/store/…`), failed for a `builtins.toFile` node, and never came to add a build log to an older
+  archive. An archived path as an expression's input is now read from its copy.
+
+**D-194. `xin store nix restore`: copies go back into a Nix store** (refines D-14, D-106; implemented:
+`xin-sandbox/src/nix/restore.rs`, `content.rs`; the tests `restore_puts_an_archive_back_into_nix`,
+`restore_nixpkgs` (ignored: network)). For each pin of `xin.lock`: its runtime closure; with
+`--all` its whole archive. Into the host's Nix store, or `--to` another.
+- **Nix does the checking.** The copies are written as a binary cache in a temporary directory
+  (at most about 512 MB, or one path, at a time), and `nix copy` takes them, references first. We
+  compute the NAR hash while writing: a damaged copy isn't offered. Rejected: `nix-store --import`,
+  whose format carries no signatures; `nix store add`, which can't give a build's output its path.
+- **Named by content:** Nix takes such a path from anyone, if the narinfo says how (`CA`). Import
+  records don't have it, but it follows from the copy: the name computed from the content as a
+  source, a text or a flat fixed output (SHA-256, SHA-512) must be the path's own. So archives made
+  before this can be restored, and the derivations needn't be evaluated again.
+- **A reference to itself** isn't in our records (D-14), but a signature covers it. It is found as
+  Nix finds it, by the path's hash part in its NAR.
+- **Unsigned builds** (most environments: `withPackages`, `buildEnv`) are left out by default, with
+  whatever refers to them, listed, and the exit status is 1. Two ways on: `--all`, then
+  `nix-store --realise` of the derivation; or `--no-check-sigs`, which Nix grants to its trusted
+  users only. It isn't the default even for them: whoever wrote the xin store would decide what is
+  at that path for everybody on the machine.
+- A signature counts by its key's *name* among `trusted-public-keys`; whether it is right, Nix finds
+  out, and then the command fails.
+- **Roots:** in the host's store a restored tool gets its `roots/nix` link back, which `xin store gc`
+  releases like any other. The rest of `--all` has none: Nix may collect it once it is unused.
+- Jobs don't need any of this; they mount the copies.
+- **Cost:** `hello` from nixpkgs with `--all`, 934 paths, 1.2 GiB: 9 s.
+
+**D-195. `xin store nix verify --rebuild`: a tool builds from its archive alone** (level 3 of D-192;
+implemented: `xin-sandbox/src/nix/rebuild.rs`; the tests `verify_rebuild_builds_from_the_archive`,
+`verify_rebuild_of_nixpkgs` (ignored: network)).
+- **After `--eval`, in the same empty Nix store**, which then has the derivations and plain sources. The
+  downloads the build needs are put in from their copies, and `nix-store --realise` does the rest, in
+  the bwrap without network of D-193: a download the archive lacked couldn't be made up for.
+- **All tools are checked and evaluated before the first is built**: what is missing shows at once, not
+  after hours. They share the store, so what they have in common is built once.
+- **From scratch.** The archived runtime closure isn't used for building. It would save time and
+  hide what is asked: can this be made again? Downloads are used as they are, and what fetched them
+  (curl, …) isn't built.
+- **Compared:** each path of the pinned path's runtime closure that was built, by NAR hash, with the
+  import record. So it shows where a difference comes from: of a tool that is the same itself, only a
+  library may differ. A difference isn't a fault and doesn't change the exit status. The question is
+  whether the archive is enough, and much of nixpkgs doesn't build to the same bytes twice.
+- **Nix's build sandbox inside ours** (`sandbox-fallback = false`: never without): mounting a `/proc` there
+  takes one that nothing is mounted over. For root bwrap covers parts of a new one, so root gets the
+  host's `/proc`, with all capabilities; other users a new one with their own process IDs.
+- The host's `max-jobs` and `cores` hold; the rest of its Nix configuration, remote builders included,
+  doesn't. `/dev/kvm` is there if the host has it.
+- **Ctrl-C** ends the build and removes the temporary store, for `--eval` too. Nothing is kept for a
+  next run. Keeping the store, to go on after a failure, is open.
+- **Tried on nixpkgs:** `minimal-bootstrap.tinycc-mes.compiler`, a C compiler from 6 downloads and
+  a few hundred bytes of machine code: 163 builds, 10 minutes, identical. Not tried: a tool that needs
+  the whole stdenv (`hello`: 442 builds, gcc among them).
+
+**D-196. A damaged copy of a Nix path is replaced by `xin store forget` and `xin store nix archive`**
+(refines D-92, D-106, D-192; the test `a_forgotten_copy_comes_back`). No `repair` command: archiving
+copies whatever is missing already, so all it took was a way to drop a copy by the name `verify` gives.
+- `forget` takes a path in `/nix/store` (the copy of just that path) and a nix node's job id (the
+  copy of its output). A path that is only rooted is an error: there is nothing of ours to remove.
+- `verify` ends with the commands to run. For a path Nix doesn't have any more it says to try getting
+  it first: `forget` can't know whether `archive` will find another, and part of a damaged source
+  tree is better than none.
+- `verify` prints where a damaged copy is, for `diff -r` with the original. It doesn't name the
+  damaged file itself: Nix has one hash for the whole path. Our manifest has the tree, which would tell
+  even without an original; not used for that so far.
+- **An import record outlives its copy**, and builds must cope. Before, a node whose copy was gone kept
+  its `copied` record and couldn't be used, even with the path in `/nix/store`. Now resolving it roots
+  it again, and a job's whole runtime closure is looked at before it starts (`ensure_available`): what
+  has no copy is rooted if the host has it, or else the error names the path and `archive`. Not on every
+  resolve: that would read the records of each tool's closure in each build, also if nothing runs.

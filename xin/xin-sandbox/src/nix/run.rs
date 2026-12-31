@@ -18,6 +18,10 @@ pub(crate) fn nix_cmd() -> Command {
     c
 }
 
+/// How to start a `nix` command: on the host ([`nix_cmd`]), or cut off from it
+/// ([`Offline::nix`](super::offline::Offline::nix)).
+pub(crate) type Nix<'a> = &'a dyn Fn() -> Command;
+
 /// Nix's build log of `path` and where it came from (`daemon` when built here, else a binary
 /// cache's URL), as `nix log` finds it: binary caches are asked too (network). `None` when Nix
 /// has none, or isn't there.
@@ -130,11 +134,12 @@ pub(crate) fn json(cmd: &mut Command) -> Result<Value> {
 /// fetched within the last `tarball-ttl`, however much upstream moved since: pinning means
 /// "what it is now".
 pub(crate) fn flake_metadata(
+    nix: Nix,
     dir: Option<&Path>,
     flake: &str,
     refresh: bool,
 ) -> Result<(String, String)> {
-    let mut cmd = nix_cmd();
+    let mut cmd = nix();
     if let Some(d) = dir {
         cmd.current_dir(d);
     }
@@ -181,6 +186,31 @@ pub(crate) fn flake_metadata(
         return Err(Report::new(bad("no narHash")));
     };
     Ok((url.clone(), nar_hash.clone()))
+}
+
+/// What Nix knows of a locked flake's source beyond its content (D-193): what a `path:`
+/// reference to that source must be told to be the same flake.
+pub(crate) fn source_info(dir: Option<&Path>, locked: &str) -> Result<BTreeMap<String, Value>> {
+    let mut cmd = nix_cmd();
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    cmd.args(["flake", "metadata", "--json", "--no-update-lock-file"])
+        .arg(locked);
+    let v = json(&mut cmd)?;
+    let Value::Object(mut m) = v else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(Value::Object(l)) = m.remove("locked") else {
+        return Err(Report::new(NixError::Parse {
+            cmd: describe(&cmd),
+            why: "no locked".to_owned(),
+        }));
+    };
+    let keep = ["dir", "lastModified", "rev", "revCount"];
+    Ok(l.into_iter()
+        .filter(|(k, _)| keep.contains(&k.as_str()))
+        .collect())
 }
 
 /// Does this `--no-update-lock-file` failure mean the flake's lock file needs changes?
@@ -277,9 +307,11 @@ pub(crate) fn installable(
 /// A flake whose one input, `target`, is the flake `locked` with `overrides` (input path →
 /// locked URL) in place of its own inputs, locked by Nix in a temporary directory: its
 /// `inputs.target` is the flake as `--override-input` would give it, with its inputs (and
-/// what `follows` them) replaced. The directory must outlive the commands that read it; the
+/// what `follows` them) replaced. The directory, in `parent`, must outlive the commands that read it; the
 /// returned URL is locked (`path:…?narHash=…`), so pure evaluation takes it.
 pub(crate) fn wrapper_flake(
+    nix: Nix,
+    parent: &Path,
     locked: &str,
     overrides: &BTreeMap<String, String>,
 ) -> Result<(tempfile::TempDir, String)> {
@@ -289,7 +321,7 @@ pub(crate) fn wrapper_flake(
     };
     let dir = tempfile::Builder::new()
         .prefix("xin-flake-")
-        .tempdir()
+        .tempdir_in(parent)
         .map_err(io("creating a wrapper flake's directory"))?;
     let mut text = format!("{{\n  inputs.target.url = {};\n", nix_string(locked));
     for (path, url) in overrides {
@@ -305,10 +337,10 @@ pub(crate) fn wrapper_flake(
     text.push_str("  outputs = _: { };\n}\n");
     fs::write(dir.path().join("flake.nix"), text).map_err(io("writing a wrapper flake"))?;
     let url = format!("path:{}", dir.path().display());
-    let mut cmd = nix_cmd();
+    let mut cmd = nix();
     cmd.args(["flake", "lock", &url]);
     run(&mut cmd)?;
-    let (locked, _) = flake_metadata(None, &url, false)?;
+    let (locked, _) = flake_metadata(nix, None, &url, false)?;
     Ok((dir, locked))
 }
 

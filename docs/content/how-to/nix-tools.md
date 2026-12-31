@@ -173,6 +173,108 @@ For each tool this copies into the xin store:
   flake's source with all its inputs (nixpkgs included), so it can be built again later;
 - Nix's build log, which `xin job log <nix node>` then shows from the store.
 
-Run it again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
+Later, or after copying the store elsewhere, check that all of it is still there, undamaged:
+
+```console
+$ xin store nix verify             # every nix node of xin.lock
+$ xin store nix verify tools/base  # only the pins these jobs use
+```
+
+This reads every copy and compares it with the hash Nix recorded, without Nix or the network.
+`xin store nix archive` copies again what is missing.
+
+A damaged copy is named by its Nix path. To replace it, forget it and archive again, as the message
+says:
+
+```console
+$ xin store forget /nix/store/…-hello-2.12.3.tar.gz
+$ xin store nix archive
+```
+
+The new copy comes from this machine's `/nix/store`, or Nix downloads or builds it again. If Nix no
+longer has the path, `verify` says so: then see first that Nix can still get it, since the damaged
+copy may be the only one left.
+
+To see which file of it is damaged, compare the copy with the original, if Nix still has it.
+`verify` prints where the copy is:
+
+```console
+$ diff -r --no-dereference /nix/store/…-source /home/me/project/.xin/store/o/3f/3f09…
+```
+
+If `diff` finds nothing, a file has lost or gained its executable bit: the hash covers it, and `diff`
+doesn't look at it.
+
+To check that the archive is also *enough* to build the tools again:
+
+```console
+$ xin store nix verify --eval
+```
+
+This puts the archived sources into an empty, temporary Nix store and evaluates each tool there,
+without network and without seeing the rest of this machine. The result must be exactly the
+derivation that was archived, and every source and download its build starts from must be in the
+archive. It needs Nix, and room for the sources in the temporary directory (nixpkgs: about
+500 MB; set `TMPDIR` to put it elsewhere).
+
+It doesn't build anything, so it can't tell whether the build would succeed. To find out, build
+the tools:
+
+```console
+$ TMPDIR=/scratch xin store nix verify --rebuild tools/base
+```
+
+After the checks above, this builds the tool in the temporary Nix store, without network, from the
+archived sources and downloads alone. Nothing built before is used, so for a tool from nixpkgs it
+starts with building a compiler: expect hours, and tens of GB in `TMPDIR`. The store is removed at the
+end, also when you stop it with Ctrl-C, and the next run starts from the beginning.
+
+`rebuilt: identical` means that the tool and all it needs at run time came out as archived, to the
+byte. With `not identical`, the paths that differ are listed. That is no failure: many builds
+include a date, or the order in which things happened to finish. If the tool isn't in the list
+itself, only something it uses differs.
+
+A tool whose flake builds something while it is being evaluated (import from derivation)
+is reported: the archive doesn't have what that takes.
+
+An archive made by an older xin may lack what this check needs; run `xin store nix archive` once
+more to add it.
+
+## Put archived tools back into Nix
+
+When Nix has deleted a tool, or on another machine, copy it back from the project's store, without
+network:
+
+```console
+$ xin store nix restore -n          # what it would copy
+$ xin store nix restore             # every nix node of xin.lock, with what it needs at run time
+$ xin store nix restore tools/base
+```
+
+Jobs don't need this: they use the copies in the project's store. It is for using a tool outside
+of xin, and for links in `results/` that lead to a Nix path.
+
+Nix checks what it is given. Sources, downloads and derivations are named by their content, and
+what came from a binary cache has its signature. A tool that was built on your machine, such as a
+Python environment with the packages you chose, has neither, and is listed as `INCOMPLETE`. Then
+either build it again:
+
+```console
+$ xin store nix restore --all tools/py   # also its derivations, sources and downloads
+$ nix-store --realise /nix/store/…-python3-env.drv   # as the message says
+```
+
+or, if you trust this store and Nix trusts you (`trusted-users` in its configuration), take the
+copy as it is:
+
+```console
+$ xin store nix restore --no-check-sigs tools/py
+```
+
+`--to` restores into another Nix store: `--to /mnt/nix` (a directory), `--to ssh://host`.
+
+## After updating a pin
+
+Run `archive` again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
 doesn't have any more, the network); using the copies doesn't. A
 [pruned clone](../publish/) warns when a tool is not archived.

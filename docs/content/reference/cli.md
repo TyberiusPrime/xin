@@ -52,6 +52,8 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
     - [`xin store locations makeitso`](#xin-store-locations-makeitso)
   - [`xin store nix`](#xin-store-nix)
     - [`xin store nix archive`](#xin-store-nix-archive)
+    - [`xin store nix verify`](#xin-store-nix-verify)
+    - [`xin store nix restore`](#xin-store-nix-restore)
   - [`xin store attach`](#xin-store-attach)
   - [`xin store mv`](#xin-store-mv)
   - [`xin store upgrade`](#xin-store-upgrade)
@@ -1365,8 +1367,9 @@ them too (also of outputs already gone).
 Takes exports (their jobs, not what they need) and globs over job ids as `xin build` does
 (`'align/*'`, `'qc/**'`): build jobs only, from the latest build with a result (or --snap). And what
 `xin job log` takes: a job id (all its outputs), `job:output`, a path in the result view, a hash
-prefix. An object that another object staying in the store refers to is kept (that one would break);
-ones given together go together.
+prefix. And a path in `/nix/store`: the copy `xin store nix archive` made of it, which `archive`
+makes again. An object that another object staying in the store refers to is kept (that one would
+break); ones given together go together.
 
 Usage: xin store forget [OPTIONS] <WHAT>...
 
@@ -1670,6 +1673,8 @@ Usage: xin store nix [OPTIONS] <COMMAND>
 
 Commands:
   archive  Copy the `nix` nodes' paths into the store, with what they were made from
+  verify   Check that the store still has all of what `archive` copied, undamaged
+  restore  Put archived tools back into a Nix store
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1714,6 +1719,113 @@ Options:
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### xin store nix verify {#xin-store-nix-verify}
+
+```text
+Check that the store still has all of what `archive` copied, undamaged.
+
+For each path pinned in `xin.lock`, reads every copy in its archive (what it needs at run time and
+what it was made from) and compares it with the hash Nix recorded. Needs neither Nix nor the
+network, and doesn't build anything. Exit status 1 if a path isn't archived, or if anything is
+missing or damaged.
+
+With `--eval` it also checks that the archive has what a rebuild starts from: it evaluates each tool
+from the archived sources alone, in an empty Nix store without network. That must give the archived
+derivation, and every source and download its build needs must be in the archive.
+
+With `--rebuild` it then builds each tool there, without network, starting from nothing but the
+archived sources and downloads, and compares the results with the archived copies. For a tool from
+nixpkgs that includes the compiler and everything else its build uses: expect hours and tens of GB.
+A result that differs is listed but is no failure: many builds don't give the same bytes twice.
+
+Usage: xin store nix verify [OPTIONS] [JOBS]...
+
+Arguments:
+  [JOBS]...
+          Only the `nix` nodes these jobs use (job ids, as in `xin.lock`)
+
+Options:
+      --eval
+          Also evaluate the archived sources, cut off from this machine and the network.
+          
+          Needs Nix, and room for the sources (nixpkgs: about 500 MB) in the temporary directory
+          (`TMPDIR`).
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --rebuild
+          Also build the tools again from the archive (includes `--eval`).
+          
+          Starts building once all tools are checked and evaluated. Needs room for all it builds in
+          the temporary directory (`TMPDIR`), which is removed at the end.
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### xin store nix restore {#xin-store-nix-restore}
+
+```text
+Put archived tools back into a Nix store.
+
+For each path pinned in `xin.lock`, copies it and what it needs at run time from this store into
+this machine's Nix store, without network, and keeps Nix from deleting it. What is there already is
+left alone.
+
+Nix checks every copy: sources, downloads and derivations by their content, what a binary cache
+built by the cache's signature. What was built here has neither (a Python environment put together
+for the project, say). It is left out and listed; either build it again with Nix (`--all` restores
+what it was made from), or have Nix take the copy (`--no-check-sigs`). Exit status 1 if anything was
+left out.
+
+Usage: xin store nix restore [OPTIONS] [JOBS]...
+
+Arguments:
+  [JOBS]...
+          Only the `nix` nodes these jobs use (job ids, as in `xin.lock`)
+
+Options:
+      --all
+          Also restore what the tools were made from: derivations, sources and downloads
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --to <NIX_STORE>
+          Another Nix store, as `nix --store` takes it: a directory, `ssh://host`, …
+
+      --no-check-sigs
+          Take copies nobody signed as they are. Nix allows it only to its trusted users
+          (`trusted-users`); do it only for a xin store you trust
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -n, --dry-run
+          Only say what would be restored
 
   -h, --help
           Print help (see a summary with '-h')

@@ -7,19 +7,23 @@
 //! `xin_store::nix`.
 
 pub mod archive;
+mod content;
+pub mod offline;
+pub mod rebuild;
+pub mod restore;
 pub(crate) mod run;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fs_err as fs;
 use serde::{Deserialize, Serialize};
 
 use xin_store::{
-    ImportMode, LockError, LockFile, NixPath, Oh, Pass, Passed, Report, Store, StoreError, Value,
-    from_value, to_value,
+    LockError, LockFile, NixPath, Oh, Pass, Passed, Report, Store, StoreError, Value, from_value,
+    to_value,
 };
 
 use crate::exec::PLATFORM;
@@ -67,6 +71,11 @@ pub enum NixError {
         path: NixPath,
         drvs: Vec<NixPath>,
     },
+    #[error(
+        "{0} is neither in this store nor in Nix's; \
+         `xin store nix archive` has Nix get it again, and copies it"
+    )]
+    Gone(NixPath),
     #[error("input {name}: {why}")]
     Input { name: String, why: String },
     #[error("unexpected output from `{cmd}`: {why}")]
@@ -173,18 +182,34 @@ impl NixSpec {
         overrides: &BTreeMap<String, String>,
         args: &[&str],
     ) -> Result<NixCommand> {
-        let mut cmd = run::nix_cmd();
+        let inputs = input_attrs(store, &self.inputs, &Ok)?;
+        let tmp = std::env::temp_dir();
+        let mut c = self.command_with(&run::nix_cmd, &tmp, locked, overrides, &inputs, args)?;
         if let Some(d) = &self.dir {
-            cmd.current_dir(d);
+            c.cmd.current_dir(d);
         }
+        Ok(c)
+    }
+
+    /// [`command`](Self::command) by `nix`, which finds `tmp`, with the expression's inputs as
+    /// [`input_attrs`] gave them.
+    fn command_with(
+        &self,
+        nix: run::Nix,
+        tmp: &Path,
+        locked: &str,
+        overrides: &BTreeMap<String, String>,
+        inputs: &str,
+        args: &[&str],
+    ) -> Result<NixCommand> {
+        let mut cmd = nix();
         cmd.args(args).arg("--no-update-lock-file");
-        let inputs = input_attrs(store, &self.inputs)?;
         let wrapper = match (&self.select, overrides.is_empty()) {
-            (Select::Expr(_), false) => Some(run::wrapper_flake(locked, overrides)?),
+            (Select::Expr(_), false) => Some(run::wrapper_flake(nix, tmp, locked, overrides)?),
             _ => None,
         };
         let url = wrapper.as_ref().map(|(_, u)| u.as_str());
-        run::installable(&mut cmd, locked, overrides, url, &self.select, &inputs);
+        run::installable(&mut cmd, locked, overrides, url, &self.select, inputs);
         Ok(NixCommand {
             cmd,
             _wrapper: wrapper.map(|(d, _)| d),
@@ -216,7 +241,8 @@ impl NixSpec {
         &self,
         pinned: Option<&Resolved>,
     ) -> Result<(String, String, BTreeMap<String, String>)> {
-        let ask = |r: &str| run::flake_metadata(self.dir.as_deref(), r, !is_local_ref(r));
+        let ask =
+            |r: &str| run::flake_metadata(&run::nix_cmd, self.dir.as_deref(), r, !is_local_ref(r));
         let (url, nar_hash) = match pinned {
             Some(p) if !is_local_ref(&self.flake) => (p.locked.clone(), p.source_nar_hash.clone()),
             _ => ask(&self.flake)?,
@@ -317,8 +343,15 @@ fn locked_tree(path: &str, nar_hash: &str) -> String {
 }
 
 /// The inputs as Nix attributes, each a locked tree (pure mode refuses plain paths, even in
-/// `/nix/store`): `"name" = builtins.fetchTree { … }; …`.
-pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -> Result<String> {
+/// `/nix/store`): `"name" = builtins.fetchTree { … }; …`. `place`: where Nix finds what is at
+/// a path here (`Ok`: there).
+fn input_attrs(
+    store: &Store,
+    inputs: &BTreeMap<String, ExprInput>,
+    place: &dyn Fn(PathBuf) -> Result<PathBuf>,
+) -> Result<String> {
+    // Nix takes no relative path, and the store may be at one (`.xin/store`).
+    let place = |p: PathBuf| place(std::path::absolute(p).pass::<StoreError>().pass()?);
     let mut attrs = String::new();
     for (name, input) in inputs {
         let failed = |why: String| NixError::Input {
@@ -331,7 +364,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
                 if let ExprInput::Inside(_, sub) = input
                     && let Some((path, hash)) = store.nix_file(oh, sub).pass()?
                 {
-                    let tree = locked_tree(&path.to_string_lossy(), &hash);
+                    let tree = locked_tree(&place(path)?.to_string_lossy(), &hash);
                     attrs.push_str(&format!("{} = {tree}; ", nix_string(name)));
                     continue;
                 }
@@ -342,13 +375,14 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
                     )));
                 }
                 let p = store.mount_source(oh).pass()?;
-                (
-                    p.to_string_lossy().into_owned(),
-                    store.object_nar_hash(oh).pass()?,
-                )
+                (p, store.object_nar_hash(oh).pass()?)
             }
             ExprInput::Nix(p) | ExprInput::InsideNix(p, _) => match store.nix_import(p).pass()? {
-                Some(rec) => (p.as_str().to_owned(), rec.nar_hash),
+                // Its copy, if there is one (D-106): Nix may have collected the path.
+                Some(rec) => match store.nix_copy(p) {
+                    Some(oh) => (store.mount_source(&oh).pass()?, rec.nar_hash),
+                    None => (p.as_path().to_owned(), rec.nar_hash),
+                },
                 None => {
                     return Err(Report::new(failed(format!(
                         "{p} is not imported into this store"
@@ -356,7 +390,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
                 }
             },
         };
-        let tree = locked_tree(&path, &nar_hash);
+        let tree = locked_tree(&place(path)?.to_string_lossy(), &nar_hash);
         let value = match input {
             // A path inside it: a string with the tree's context, as `"${tree}/sub"`.
             ExprInput::Inside(_, sub) | ExprInput::InsideNix(_, sub) => {
@@ -397,10 +431,16 @@ impl ExprSpec {
 
     /// A Nix command over the expression, evaluated purely: `args`, then the expression.
     pub(crate) fn command(&self, store: &Store, args: &[&str]) -> Result<Command> {
-        let mut cmd = run::nix_cmd();
+        let attrs = input_attrs(store, &self.inputs, &Ok)?;
+        Ok(self.command_with(&run::nix_cmd, &attrs, args))
+    }
+
+    /// [`command`](Self::command) by `nix`, with the inputs as [`input_attrs`] gave them.
+    fn command_with(&self, nix: run::Nix, attrs: &str, args: &[&str]) -> Command {
+        let mut cmd = nix();
         cmd.args(args)
-            .args(["--pure-eval", "--expr", &self.wrapped(store)?]);
-        Ok(cmd)
+            .args(["--pure-eval", "--expr", &self.wrapped(attrs)]);
+        cmd
     }
 
     /// Evaluate and build the expression; the output paths.
@@ -409,13 +449,12 @@ impl ExprSpec {
     }
 
     /// The expression Nix evaluates: `expr` applied to the inputs and `system`.
-    fn wrapped(&self, store: &Store) -> Result<String> {
-        let attrs = input_attrs(store, &self.inputs)?;
-        Ok(format!(
+    fn wrapped(&self, attrs: &str) -> String {
+        format!(
             "let inputs = {{ {attrs}system = {}; }}; in ({}) inputs",
             nix_string(PLATFORM),
             self.expr
-        ))
+        )
     }
 }
 
@@ -622,7 +661,8 @@ fn present(store: &Store, p: &NixPath) -> bool {
 
 /// Import Nix paths and their closures into `store` as `rooted` (D-14): one import
 /// record per path, one indirect Nix GC root per requested path (Nix keeps the rest
-/// of each closure alive). Paths already copied (D-106) are left as they are.
+/// of each closure alive). Paths already copied (D-106) are left as they are, unless their
+/// copy is gone (`xin store forget`, D-196): then they are rooted again.
 pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
     let paths: Vec<NixPath> = paths
         .iter()
@@ -642,10 +682,11 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
         }
     }
     // A path's closure never changes: once imported, it and its closure have their records
-    // (import records are never collected), and Nix needn't be asked again.
+    // (import records are never collected), and Nix needn't be asked again. But a record may
+    // name a copy that is gone.
     let mut new = Vec::new();
     for p in paths {
-        if store.nix_import(p).pass()?.is_none() {
+        if !store.nix_available(p) {
             new.push(p);
         }
     }
@@ -658,15 +699,28 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
     let infos = run::path_info(&mut cmd)?;
     for rec in infos {
         // An existing copied import stays copied.
-        if store
-            .nix_import(&rec.path)
-            .pass()?
-            .is_none_or(|old| old.mode == ImportMode::Rooted)
-        {
+        if store.nix_copy(&rec.path).is_none() {
             store.put_nix_import(&rec).pass()?;
         }
     }
     Ok(())
+}
+
+/// Make all of `closure`, which a job is to use, available: of a path whose copy is gone (D-196),
+/// the host's Nix may have the original.
+pub fn ensure_available<'a>(
+    store: &Store,
+    closure: impl IntoIterator<Item = &'a NixPath>,
+) -> Result<()> {
+    let gone: Vec<NixPath> = closure
+        .into_iter()
+        .filter(|p| !store.nix_available(p))
+        .cloned()
+        .collect();
+    if let Some(p) = gone.iter().find(|p| !p.as_path().exists()) {
+        return Err(Report::new(NixError::Gone(p.clone())));
+    }
+    import_rooted(store, &gone)
 }
 
 /// Where Nix keeps its indirect GC roots: one link per registered root link.

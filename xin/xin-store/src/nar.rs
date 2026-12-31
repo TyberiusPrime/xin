@@ -9,7 +9,7 @@
 //! `symlink` `target` <target>, for a directory `directory` and per entry, in bytewise name
 //! order, `entry` `(` `name` <name> `node` <node> `)`; and `)`.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -18,31 +18,31 @@ use base64::Engine as _;
 use fs_err as fs;
 use sha2::{Digest as _, Sha256};
 
-fn put(h: &mut Sha256, data: &[u8]) {
-    h.update((data.len() as u64).to_le_bytes());
-    h.update(data);
+fn put(w: &mut impl Write, data: &[u8]) -> io::Result<()> {
+    w.write_all(&(data.len() as u64).to_le_bytes())?;
+    w.write_all(data)?;
     let pad = (8 - data.len() % 8) % 8;
-    h.update(&[0u8; 8][..pad]);
+    w.write_all(&[0u8; 8][..pad])
 }
 
-fn node(h: &mut Sha256, p: &Path) -> io::Result<()> {
+fn node(w: &mut impl Write, p: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(p)?;
-    put(h, b"(");
-    put(h, b"type");
+    put(w, b"(")?;
+    put(w, b"type")?;
     let ft = meta.file_type();
     if ft.is_symlink() {
-        put(h, b"symlink");
-        put(h, b"target");
-        put(h, fs::read_link(p)?.as_os_str().as_bytes());
+        put(w, b"symlink")?;
+        put(w, b"target")?;
+        put(w, fs::read_link(p)?.as_os_str().as_bytes())?;
     } else if ft.is_file() {
-        put(h, b"regular");
+        put(w, b"regular")?;
         if meta.permissions().mode() & 0o100 != 0 {
-            put(h, b"executable");
-            put(h, b"");
+            put(w, b"executable")?;
+            put(w, b"")?;
         }
-        put(h, b"contents");
+        put(w, b"contents")?;
         let len = meta.len();
-        h.update(len.to_le_bytes());
+        w.write_all(&len.to_le_bytes())?;
         let mut f = fs::File::open(p)?;
         let mut buf = vec![0u8; 1 << 20];
         let mut left = len;
@@ -54,25 +54,25 @@ fn node(h: &mut Sha256, p: &Path) -> io::Result<()> {
                     format!("{}: changed while hashing", p.display()),
                 ));
             }
-            h.update(&buf[..n]);
+            w.write_all(&buf[..n])?;
             left -= n as u64;
         }
         let pad = ((8 - len % 8) % 8) as usize;
-        h.update(&[0u8; 8][..pad]);
+        w.write_all(&[0u8; 8][..pad])?;
     } else if ft.is_dir() {
-        put(h, b"directory");
+        put(w, b"directory")?;
         let mut names: Vec<_> = fs::read_dir(p)?
             .map(|e| e.map(|e| e.file_name()))
             .collect::<io::Result<_>>()?;
         names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         for name in names {
-            put(h, b"entry");
-            put(h, b"(");
-            put(h, b"name");
-            put(h, name.as_bytes());
-            put(h, b"node");
-            node(h, &p.join(&name))?;
-            put(h, b")");
+            put(w, b"entry")?;
+            put(w, b"(")?;
+            put(w, b"name")?;
+            put(w, name.as_bytes())?;
+            put(w, b"node")?;
+            node(w, &p.join(&name))?;
+            put(w, b")")?;
         }
     } else {
         return Err(io::Error::new(
@@ -80,20 +80,42 @@ fn node(h: &mut Sha256, p: &Path) -> io::Result<()> {
             format!("{}: not a file, symlink or directory", p.display()),
         ));
     }
-    put(h, b")");
+    put(w, b")")?;
     Ok(())
+}
+
+/// Write the tree at `path` as a NAR.
+pub fn write_nar(path: &Path, w: &mut impl Write) -> io::Result<()> {
+    put(w, b"nix-archive-1")?;
+    node(w, path)
+}
+
+struct Hashing(Sha256);
+
+impl Write for Hashing {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.update(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A SHA-256 as Nix writes a `narHash` (SRI, `sha256-<base64>`).
+pub fn sri(digest: &[u8; 32]) -> String {
+    format!(
+        "sha256-{}",
+        base64::engine::general_purpose::STANDARD.encode(digest)
+    )
 }
 
 /// The NAR hash of the tree at `path`, in Nix's SRI form (`sha256-<base64>`).
 pub fn nar_hash(path: &Path) -> io::Result<String> {
-    let mut h = Sha256::new();
-    put(&mut h, b"nix-archive-1");
-    node(&mut h, path)?;
-    let digest: [u8; 32] = h.finalize().into();
-    Ok(format!(
-        "sha256-{}",
-        base64::engine::general_purpose::STANDARD.encode(digest)
-    ))
+    let mut h = Hashing(Sha256::new());
+    write_nar(path, &mut h)?;
+    Ok(sri(&h.0.finalize().into()))
 }
 
 #[cfg(test)]

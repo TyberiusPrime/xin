@@ -215,6 +215,11 @@ pub struct NixArchive {
     /// What evaluation read: the flake's source (`""`) and its inputs' by input path
     /// (`nixpkgs`, `a/b`).
     pub sources: BTreeMap<String, NixPath>,
+    /// What Nix knows of the flake's source (`""`) and its overridden inputs' beyond their
+    /// content: `lastModified`, `rev`, `revCount`, `dir`. A flake can read them (nixpkgs has
+    /// them in its version), so evaluating it from the sources needs them (D-193). Empty for a
+    /// plain expression, and in records made before.
+    pub source_info: BTreeMap<String, BTreeMap<String, Value>>,
     /// Everything archived for `path`: derivations, plain sources, FOD outputs, sources.
     pub paths: Vec<NixPath>,
     /// When (unix ms).
@@ -232,6 +237,8 @@ struct NixArchiveRec {
     store_path: NixPath,
     drv: Option<NixPath>,
     sources: BTreeMap<String, NixPath>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    source_info: BTreeMap<String, BTreeMap<String, Value>>,
     paths: Vec<NixPath>,
     at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +252,7 @@ impl From<NixArchive> for NixArchiveRec {
             store_path: a.path,
             drv: a.drv,
             sources: a.sources,
+            source_info: a.source_info,
             paths: a.paths,
             at_ms: a.at_ms,
             log: a.log,
@@ -258,11 +266,39 @@ impl From<NixArchiveRec> for NixArchive {
             path: r.store_path,
             drv: r.drv,
             sources: r.sources,
+            source_info: r.source_info,
             paths: r.paths,
             at_ms: r.at_ms,
             log: r.log,
         }
     }
+}
+
+/// What is wrong with a path of a Nix archive (D-192).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NixFault {
+    #[error("not archived")]
+    NotArchived,
+    #[error("not imported into this store")]
+    NotImported,
+    #[error("only rooted in this host's /nix/store, not copied")]
+    Rooted,
+    #[error("its copy {0} is not in the store")]
+    Missing(Oh),
+    #[error("damaged: its NAR hash is {got}, Nix recorded {want}")]
+    Damaged { want: String, got: String },
+    #[error("can't be read: {0}")]
+    Unreadable(String),
+    #[error("its build log {0} is not in the store")]
+    NoLog(Log),
+    #[error("archived without what evaluating its sources again needs")]
+    NoSourceInfo,
+    #[error("evaluating the archived sources fails:\n{0}")]
+    NotEvaluated(String),
+    #[error("the archived sources evaluate to {}", got.iter().map(NixPath::as_str).collect::<Vec<_>>().join(" "))]
+    OtherDerivation { got: Vec<NixPath> },
+    #[error("a rebuild needs it, and it is not in the archive")]
+    NotInArchive,
 }
 
 /// Where the indirect Nix GC roots live (D-14).
@@ -396,6 +432,47 @@ impl Store {
         }
     }
 
+    /// Everything the archive of `p` consists of (D-106): `p` and what it was made from, with
+    /// all they reference. A path without an import record is in it, but leads nowhere.
+    pub fn nix_archive_closure(&self, a: &NixArchive) -> Result<BTreeSet<NixPath>> {
+        crate::walk::reach(a.paths.iter().chain([&a.path]).cloned(), |p| {
+            Ok(self.nix_import(p)?.map_or(vec![], |rec| rec.refs))
+        })
+    }
+
+    /// Is `p` archived, with a copy of every path of its archive here? Import records outlive
+    /// the objects a GC collects, so the archive record alone doesn't say so (D-192).
+    pub fn nix_archived(&self, p: &NixPath) -> Result<bool> {
+        let Some(a) = self.nix_archive(p)? else {
+            return Ok(false);
+        };
+        let closure = self.nix_archive_closure(&a)?;
+        Ok(closure.iter().all(|p| self.nix_copy(p).is_some()))
+    }
+
+    /// Read the copy of `p` again and compare it with the NAR hash Nix recorded (D-192).
+    /// `None`: it is as it was. Never answered from `cache/nar/`, which would say what the
+    /// copy was when it was made.
+    pub fn check_nix_copy(&self, p: &NixPath) -> Result<Option<NixFault>> {
+        let Some(rec) = self.nix_import(p)? else {
+            return Ok(Some(NixFault::NotImported));
+        };
+        let ImportMode::Copied(oh) = rec.mode else {
+            return Ok(Some(NixFault::Rooted));
+        };
+        if !self.available(&oh) {
+            return Ok(Some(NixFault::Missing(oh)));
+        }
+        Ok(match crate::nar::nar_hash(&self.mount_source(&oh)?) {
+            Ok(got) if got == rec.nar_hash => None,
+            Ok(got) => Some(NixFault::Damaged {
+                want: rec.nar_hash,
+                got,
+            }),
+            Err(e) => Some(NixFault::Unreadable(e.to_string())),
+        })
+    }
+
     /// The host directory to bind-mount at `p` in the sandbox.
     pub fn nix_mount_source(&self, p: &NixPath) -> Result<PathBuf> {
         match self.nix_import(p)? {
@@ -514,6 +591,7 @@ mod tests {
                 path: NixPath::new(&path).unwrap(),
                 drv: None,
                 sources: Default::default(),
+                source_info: Default::default(),
                 paths: vec![],
                 at_ms: 0,
                 log,
