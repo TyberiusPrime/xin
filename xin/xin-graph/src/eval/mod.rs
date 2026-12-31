@@ -17,9 +17,11 @@ mod engine;
 mod estimates;
 mod leaf;
 mod lookup;
+mod pins;
 mod plan;
 mod run;
 mod transfers;
+mod twins;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -272,6 +274,8 @@ pub struct Evaluation {
     /// clone keeps only the pins its jobs need. Over a watch session, a job's keys of every
     /// version so far.
     pub lock_used: BTreeMap<String, BTreeSet<Lock>>,
+    /// The locks of nested projects (D-205) after it, by folder.
+    pub nested_locks: BTreeMap<String, Vec<u8>>,
 }
 
 /// A remote was down during a lookup: why, and the jobs that missed everywhere else.

@@ -79,10 +79,13 @@ result: resources, placement). Editing `meta` never causes a rebuild, except swi
 |---|---|---|
 | `xin` | required | format version, `1` |
 | `nodes` | required | object: job id → node |
-| `exports` | optional | export name → job id → output names: what builds are for, and the views |
+| `exports` | optional | export name → its results: what builds are for, and the views |
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` |
 | `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` |
 | `sources` | optional | the files the graph was made from (relative to the project root, or absolute): each snapshot keeps them (`xin snapshot show --source <path>`). Not part of any recipe |
+| `changes` | optional | job id → field → the lines (`"xinfile.py:12"`) that gave the field its value after the job was declared: `xin job show` shows them. Not part of any recipe |
+| `nested` | optional | job id → `{"project": "runs/b", "job": "counts"}`: the node is from a nested project (`xin.nest`), whose folder that is (relative to the project root, or absolute), and unchanged. Its pin is in `runs/b/xin.lock`, as that project makes it: for the job id there, and without `runs/b/` before its path or local flake. Not part of any recipe |
+| `nested_reads` | optional | job ids that are in the graph only because a nested project's program read them: without a `default` export, `results/` doesn't show them |
 | `fetch` | optional | how fetches (and netbuilds with `meta.hosts`) ask servers: `{"hosts": {"example.org": {"concurrent": 2, "delay": "2s"}}}`, each optional. `concurrent`: how many one host gets at once (default 1; at most 4 fetches run in all); `delay`: each starts that long after the last one to the host started and ended (default none). A host as its URLs name it: lowercase, no port |
 | `retention` | optional | which snapshots `xin store gc --trim` keeps the results of and `--prune` keeps: `{"days": 30, "last": 10, "last_per_target": 3, "prune_pins": true}`, each optional; `days: null` turns the activity window off. Read from HEAD's graph |
 | `locations` | optional | job id → where the node was declared, `"<file>:<line>"` each, outermost call first: messages about the node name them. Not part of any recipe |
@@ -330,16 +333,21 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 ## Exports
 ```json
 "exports": {
-  "default": {"report": ["out"], "plot": ["pdf", "png"]},
+  "default": {
+    "counts": {"job": "align/count", "outputs": ["out"]},
+    "plot": ["pdf", "png"]
+  },
   "qc": {"qc/s1": ["out"], "qc/s2": ["out"]}
 }
 ```
-An export names the jobs a build is for, and which of their outputs it shows. A job that
-exports only `out` appears at `<job id>`, otherwise each exported output at
-`<job id>/<output>`: `results/report`, `results/plot/pdf`. Output lists are non-empty
+An export names the results a build is for: result's name → its `job`, and which of the job's
+`outputs` it shows. A list is short for the outputs of the job with that id. A result that is
+only `out` appears at `<name>`, otherwise each exported output at `<name>/<output>`:
+`results/counts`, `results/plot/pdf`. Output lists are non-empty
 and name declared outputs; nix, fetch, ingest, literal and netbuild nodes have only `out`.
 
-Within one export no job id may be a `prefix/` of another (`a` and `a/b`). Export names share
+Names look like job ids. Within one export no name may be a `prefix/` of another (`a` and `a/b`).
+A job may have several names. Export names share
 the namespace of job ids (a node and an export can't have the same id) and can't be `adhoc` or
 end in `-live` or `-partial`; two names whose views collide (`a/b` and `a-b`) are an error.
 

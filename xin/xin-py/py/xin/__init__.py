@@ -9,7 +9,7 @@ What a build is for is an export: a named list of jobs, shown by job id.
 ```python
 import xin
 
-sh = xin.with_base(xin.nix("/tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
+sh = xin.with_base(xin.nix("tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
 reads = xin.ingest("data/reads.fq")  # the job id is the path
 count = sh.build("count", script=t"wc -l < {reads} > n.txt", export=True)
 ```
@@ -27,14 +27,16 @@ those nothing else uses (but not ingested or referenced data: that is in the pro
 
 **Declaring twice.** Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so a library
-offers nodes through functions that can be called from anywhere. A node meant to be shared,
-such as a tool, gets an absolute id, starting with `/`, so that it stays one node inside
-`under`:
+offers nodes through functions that can be called from anywhere:
 
 ```python
 def samtools() -> xin.Node:
-    return xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
+    return xin.nix("tools/samtools", flake=nixpkgs, attr="samtools")
 ```
+
+**Ids are labels.** Inside `with xin.under("qc/a")` every job id is below `qc/a`, also a tool's:
+`qc/a/tools/samtools`. Nothing is done twice for that: the same recipe is built once, whatever
+its ids.
 
 **Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
@@ -56,7 +58,7 @@ if TYPE_CHECKING:
     import asyncio
 
     # Not at run time: a name here would be one of `xin` (D-179).
-    from .types import Caller, Code, Export, Here, Read, Ref, Secret, Store, SubPath
+    from .types import Base, Code, Export, Here, Read, Secret, Store, SubPath
 
 import _xin
 
@@ -64,7 +66,6 @@ from . import _code, _core, _nix
 from . import project as project
 from . import types as types
 from ._core import (
-    CALLER,
     STATE,
     Builder,
     BuildFields,
@@ -82,11 +83,11 @@ from ._core import (
     where,
 )
 from ._io import read_csv, read_dir, read_json, read_lines, read_text, read_toml, read_tsv
+from ._nest import nest
 from ._nix import Flake
 from ._write import build_text, pick_file, symlink_join
 
 __all__ = [
-    "CALLER",
     "Builder",
     "Flake",
     "Node",
@@ -101,6 +102,7 @@ __all__ = [
     "here",
     "ingest",
     "literal",
+    "nest",
     "netbuild",
     "nix",
     "node",
@@ -132,9 +134,9 @@ def flake(name: str, url: str, *, override_inputs: Mapping[str, str | Flake] | N
 
     ```python
     nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")
-    python = nixpkgs.pkg("python3")                    # the job /nixpkgs/python3
-    base = nixpkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")
-    unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+    python = nixpkgs.pkg("python3")                    # the job nixpkgs/python3
+    base = nixpkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")
+    unfree = nixpkgs.with_(under="unfree", allow_unfree=True)
     ```
 
     `name` isn't a job id but the key `xin.project.follow` matches: one word. A library pins its own flake
@@ -171,8 +173,8 @@ def nix(
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
     ```python
-    samtools = xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
-    py = xin.nix("/tools/py", flake=nixpkgs,
+    samtools = xin.nix("tools/samtools", flake=nixpkgs, attr="samtools")
+    py = xin.nix("tools/py", flake=nixpkgs,
                  expr="pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])")
     ```
 
@@ -350,8 +352,7 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
         stack = user_stack()
         file = _there(kind, f"{id!r}, {path!r}", path, stack)
         return STATE.declare(id, kind, _source(kind, path, file, name, stack), stack)
-    # One argument: the path, which is also the job id. Not under the current prefix: the data
-    # is the same wherever it is used, so it is one node.
+    # One argument: the path, which is also the job id.
     path = os.fspath(id)
     parts = [p for p in path.split("/") if p not in ("", ".")]
     if path.startswith("/") or ".." in parts or not parts or not all(_ID_SEGMENT.fullmatch(p) for p in parts):
@@ -362,7 +363,7 @@ def _project_data(kind: str, id: str | os.PathLike[str], path: str | os.PathLike
     path = "/".join(parts)
     stack = user_stack()
     file = _there(kind, repr(os.fspath(id)), path, stack)
-    return STATE.declare("/" + path, kind, _source(kind, path, file, name, stack), stack)
+    return STATE.declare(path, kind, _source(kind, path, file, name, stack), stack)
 
 
 def _source(kind: str, path: str, file: bool, name: str | None, stack: _core.Stack) -> dict[str, object]:
@@ -409,7 +410,7 @@ def ingest(
 
     Its identity is its content: editing the data rebuilds what uses it. `path` is relative to the
     project's root, or absolute, and may be a `pathlib.Path` (any `os.PathLike`). With one argument
-    the path is also the job id, even inside `under`; an absolute path, or one leaving the project,
+    the path is also the job id; an absolute path, or one leaving the project,
     needs an id of its own.
 
     **A file keeps its name in jobs**: they see it as `…/tool.py`, alone in its directory
@@ -665,22 +666,11 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
 def _build(
     id: str, fields: dict[str, object], export: Export, builder: Builder | None, kind: str = "build"
 ) -> Node:
-    caller = isinstance(fields.get("base"), _core.Caller)
-    if caller:  # D-65: the base of the innermost `under(base=)`, if any
-        given = _core._under_base.get()  # pyright: ignore[reportPrivateUsage]
-        if given is None:
-            del fields["base"]
-        else:
-            fields["base"] = given
-    if "store" not in fields and (store := _core._under_store.get()) is not None:  # pyright: ignore[reportPrivateUsage]
-        fields["store"] = store  # D-65: a default; the build's own store= wins
     n = _core.build_node(id, fields, user_stack(), builder, kind)
-    if caller:
-        STATE.nodes[n.id].caller = True
     return _core.export_as(n, export)
 
 
-def with_base(base: Ref | Caller) -> Builder:
+def with_base(base: Base) -> Builder:
     """A builder for shell scripts with `base` bound.
 
     ```python
@@ -689,12 +679,15 @@ def with_base(base: Ref | Caller) -> Builder:
     py = sh.builder(python, "bin/python3")  # an interpreter, with the same base
     ```
 
-    Every build names its base; there is no project-wide default, so a library's jobs always
-    get the base the library chose. Bind it once per library (or project) this way.
+    Bind it once per library or project this way: there is no project-wide default. For a library's
+    jobs it is the default: whoever uses the library may give another, `with xin.under(…, base=other)`.
+    A library whose jobs have no base at all (`xin.build`) needs one from there.
 
-    `xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
-    `with xin.under(prefix, base=…)` where the library is used."""
-    if not isinstance(base, _core.Caller):
+    `base` may be a function that makes it: `xin.with_base(base)` after `def base(): return nixpkgs.expr(…)`.
+    It is called where a job is declared. A library needs it so, for a module declares nothing
+    while it is imported.
+    """
+    if not callable(base):
         _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
     return Builder(None, None, base)
 
@@ -806,6 +799,11 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
 
     The module's name is the file's (or the job's last segment), unless `name` is given. Editors find
     these modules through `.xin/py/`.
+
+    A module offers functions. Only `xinfile.py` declares jobs at its top level: in a module, jobs,
+    `set`, `replace`, `clone` and `export` outside a function are an error, because they would run
+    once, wherever the module is used, out of reach of `under`. Flakes (`xin.flake`) are no jobs,
+    and `xin.use(xin.fetch(…))` is allowed, to load another library.
     """
     stack = user_stack()
     if isinstance(source, _core.Here) and source.at is not None:
@@ -835,6 +833,8 @@ def use(source: str | os.PathLike[str] | Node | Output, *, name: str | None = No
     else:
         job, out = _core.job_output(source)
         ids = STATE.freeze(job, stack)
+        if STATE.importing:  # D-202: what it takes to load a library may be declared by one
+            STATE.importing[-1].code.update(ids)
         g = STATE.graph(ids)
         reply = json.loads(_xin.request(json.dumps({"t": "use", "graph": g, "job": job, "output": out})))
         if "err" in reply:

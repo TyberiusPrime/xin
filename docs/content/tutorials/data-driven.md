@@ -20,7 +20,7 @@ python = sh.builder(nixpkgs.pkg("python3"), "bin/python3")
 ```
 
 `nixpkgs.pkg("python3")` declares the package `python3` from your nixpkgs as a node
-(its job id is `/nixpkgs/python3`). `sh.builder(…, "bin/python3")` makes a *builder*:
+(its job id is `nixpkgs/python3`). `sh.builder(…, "bin/python3")` makes a *builder*:
 `python.build(…)` declares jobs whose scripts are Python, run by that interpreter, on the
 same base as `sh`.
 
@@ -94,7 +94,8 @@ control 2 5.05
 treated 3 7.1
 ```
 
-Each export has its own results directory: `results-<name>/`, laid out by job id.
+Each export has its own results directory: `results-<name>/`, laid out by job id
+(or by the name you give a result: `count.export(name="counts")`).
 
 To see the script as it ran, with `{samples}` filled in:
 

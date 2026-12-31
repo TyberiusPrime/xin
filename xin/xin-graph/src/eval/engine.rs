@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
-use xin_store::{ClaimOutcome, Forbidden, Ih, LockFile, Oh, Pass, Report, StoreError, passed};
+use xin_store::{ClaimOutcome, Forbidden, Ih, Oh, Pass, Report, StoreError, passed};
 
 use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
 use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_netbuilds, put_recipe};
+use super::pins::{NodePins, Pins};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
+use super::twins::{Twin, Twins};
 use super::{
     Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Task,
     Version, Watch, failed_status,
@@ -59,7 +61,7 @@ pub(super) enum Done {
         id: String,
         token: Option<u64>,
         result: NodeResult,
-        lock: LockFile,
+        pins: NodePins,
     },
     Build {
         task: u64,
@@ -163,7 +165,7 @@ pub(super) struct Engine<'a, 'f> {
     cx: &'a Context<'a>,
     forbidden: &'a [Forbidden],
     on: Callbacks<'f>,
-    lock: LockFile,
+    pins: Pins,
     estimates: Estimates,
     /// The current version.
     run: Run,
@@ -188,6 +190,10 @@ pub(super) struct Engine<'a, 'f> {
     /// Stops starting new work; running jobs finish, then it is returned.
     fatal: Option<Report<EvalError>>,
     transfers: Transfers,
+    /// Jobs waiting for another one with the same recipe (D-201).
+    twins: Twins,
+    /// Leaves whose twin succeeded: they find what it made, all at once.
+    after_twin: HashSet<String>,
     /// Builds run again alone after an OOM kill (D-51).
     retried: BTreeSet<String>,
     /// The last round ended with work queued and nothing running (see [`Engine::stalled`]).
@@ -279,14 +285,14 @@ fn cpu_count(req: Cpus, budget: &Budget) -> usize {
 /// D-147), with the lock keys its jobs used (D-100).
 fn deliver(
     cx: &Context,
-    lock: &mut LockFile,
+    pins: &mut Pins,
     done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
     version: &Version,
     mut e: Evaluation,
 ) -> EvalResult<()> {
-    e.lock_used = lock.used().clone();
+    e.lock_used = pins.used();
     if cx.plan.is_none() {
-        lock.save().pass()?;
+        e.nested_locks = pins.save()?;
     }
     done(version, e)
 }
@@ -305,14 +311,14 @@ impl<'a, 'f> Engine<'a, 'f> {
             Mode::Threads { more } => (more, None),
             Mode::Sim(sim) => (!sim.versions.is_empty(), Some(sim)),
         };
-        let lock = LockFile::load(cx.lock).pass()?;
+        let pins = Pins::load(cx, &first.graph)?;
         let mut estimates = Estimates::default();
         let run = Run::new(cx, first, &mut estimates)?;
         Ok(Engine {
             cx,
             forbidden,
             on,
-            lock,
+            pins,
             estimates,
             run,
             queue: Vec::new(),
@@ -329,6 +335,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             remakes: HashMap::new(),
             fatal: None,
             transfers: Transfers::new(cx.remotes.len()),
+            twins: Twins::default(),
+            after_twin: HashSet::new(),
             retried: BTreeSet::new(),
             stalled_once: false,
             more,
@@ -456,13 +464,13 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
         if let Some(e) = self.fatal {
             if self.cx.plan.is_none() {
-                let _ = self.lock.save();
+                let _ = self.pins.save();
             }
             return Err(e);
         }
         // Not reported, so not saved yet: the pins of what finished for it.
         if self.run.version.starts_nothing && cx.plan.is_none() {
-            self.lock.save().pass()?;
+            self.pins.save()?;
         }
         Ok(())
     }
@@ -513,6 +521,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.fetches.clear();
         self.run.sched.leaves.clear();
         self.run.sched.lookups.clear();
+        self.twins.forget(|_| false);
         self.transfers.stop();
         self.more = false;
         stop.store(true, Ordering::Relaxed);
@@ -596,7 +605,48 @@ impl<'a, 'f> Engine<'a, 'f> {
     }
 
     fn finish(&mut self, id: String, s: Status, v: Option<BTreeMap<String, Ref>>) {
+        for twin in self.twins.done(&id) {
+            match twin {
+                // Its result is found, or its pin. With other resources, a job that failed is
+                // tried again: more memory may be all it lacked.
+                Twin::Build(r) if s.ok() || self.other_resources(&id, &r.id) => {
+                    self.run.sched.lookups.push(*r);
+                }
+                Twin::Leaf(id) if s.ok() => {
+                    self.after_twin.insert(id.clone());
+                    self.run.sched.leaves.push_back(id);
+                }
+                twin => {
+                    let id = twin.id().to_owned();
+                    self.run
+                        .sched
+                        .finish(id, s.clone(), v.clone(), self.on.progress);
+                }
+            }
+        }
         self.run.sched.finish(id, s, v, self.on.progress);
+    }
+
+    fn other_resources(&self, a: &str, b: &str) -> bool {
+        let nodes = &self.run.graph().nodes;
+        match (&nodes[a], &nodes[b]) {
+            (Node::Build(a), Node::Build(b)) => a.resources != b.resources,
+            _ => false,
+        }
+    }
+
+    /// Whether the ready leaf `id` starts now: not while another one like it is under way (D-201).
+    fn leaf_starts(&mut self, id: &str) -> bool {
+        // A literal is written as fast as it is found.
+        let node = &self.run.graph().nodes[id];
+        if self.cx.check.is_some()
+            || matches!(node, Node::Literal { .. })
+            || self.after_twin.remove(id)
+        {
+            return true;
+        }
+        let key = format!("{node:?} {:?}", self.run.sched.leaf_inputs.get(id));
+        self.twins.ready(key, Twin::Leaf(id.to_owned())).is_some()
     }
 
     /// A job whose downloads are done (or not needed) goes on.
@@ -624,6 +674,9 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// Ready leaves wait for the machine (fetches for a fetch slot).
     fn queue_leaves(&mut self) {
         while let Some(id) = self.run.sched.leaves.pop_front() {
+            if !self.leaf_starts(&id) {
+                continue;
+            }
             let reserve = match &self.run.graph().nodes[&id] {
                 Node::Fetch { spec, .. } => {
                     let spec = spec.clone();
@@ -662,7 +715,10 @@ impl<'a, 'f> Engine<'a, 'f> {
         if !self.run.lazy.contains(id) || cx.check.is_some_and(|c| c.jobs.contains_key(id)) {
             return Ok(None);
         }
-        let Some(pin) = xin_sandbox::fetch::pin_of(&self.lock, spec).ok().flatten() else {
+        let Some(pin) = xin_sandbox::fetch::pin_of(self.pins.of(self.run.graph(), id), spec)
+            .ok()
+            .flatten()
+        else {
             return Ok(None);
         };
         let ih = xin_sandbox::fetch::ih_of(spec, &pin);
@@ -760,7 +816,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             let id = self.fetches.remove(i).expect("i is in range");
             let node = self.run.graph().nodes[&job].clone();
-            let (mut lock, tx) = (self.lock.fork(), self.tx.clone());
+            let mut pins = self.pins.fork(self.run.graph(), &job);
+            let tx = self.tx.clone();
             self.fetches_running += 1;
             let task = self.new_task();
             self.hold_hosts(task, hosts);
@@ -771,13 +828,13 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.run.tasks.insert(task, id.clone());
             }
             self.spawn(scope, move || {
-                let result = check::fetch(cx, &mut lock, &job, &node);
+                let result = check::fetch(cx, &mut pins, &job, &node);
                 let _ = tx.send(Done::Leaf {
                     task,
                     id,
                     token: None,
                     result,
-                    lock,
+                    pins,
                 });
             });
         }
@@ -807,8 +864,26 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// or queued to run.
     fn look_up(&mut self) {
         let mut wave = std::mem::take(&mut self.run.sched.lookups);
+        if self.cx.check.is_none() {
+            wave = wave
+                .into_iter()
+                .filter_map(|r| {
+                    // Before pinning: a netbuild's recipe hash.
+                    let key = r.ih.to_string();
+                    match self.twins.ready(key, Twin::Build(Box::new(r)))? {
+                        Twin::Build(r) => Some(*r),
+                        Twin::Leaf(_) => unreachable!("a build went in"),
+                    }
+                })
+                .collect();
+        }
         self.report_load(wave.len());
-        let unpinned = pin_netbuilds(&mut self.lock, &mut wave, &mut self.run.sched.ihs);
+        let unpinned = pin_netbuilds(
+            &mut self.pins,
+            &self.run.version.graph,
+            &mut wave,
+            &mut self.run.sched.ihs,
+        );
         // After pinning: a pinned netbuild's IH names its identity, not its recipe (D-83).
         let put = wave
             .iter()
@@ -1173,7 +1248,8 @@ impl<'a, 'f> Engine<'a, 'f> {
         'a: 's,
     {
         let cx = self.cx;
-        let (node, mut lock) = (self.run.graph().nodes[&id].clone(), self.lock.fork());
+        let node = self.run.graph().nodes[&id].clone();
+        let mut pins = self.pins.fork(self.run.graph(), &id);
         let inputs = self.run.sched.leaf_inputs.remove(&id);
         self.run.tasks.insert(task, id.clone());
         let tx = self.tx.clone();
@@ -1185,13 +1261,13 @@ impl<'a, 'f> Engine<'a, 'f> {
             if pin {
                 pin_thread(&cpus);
             }
-            let result = check::leaf(cx, &mut lock, &id, &node, inputs);
+            let result = check::leaf(cx, &mut pins, &id, &node, inputs);
             let _ = tx.send(Done::Leaf {
                 task,
                 id,
                 token: Some(token),
                 result,
-                lock,
+                pins,
             });
         });
     }
@@ -1203,7 +1279,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
         self.run.reported = true;
         let e = self.run.evaluation(self.cx, &mut self.transfers, false);
-        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
     }
@@ -1221,7 +1297,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let mut e = self.run.evaluation(self.cx, &mut self.transfers, false);
         e.interrupted = true;
         e.cancelled = cancelled;
-        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
         true
@@ -1243,7 +1319,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let mut e = self.run.evaluation(self.cx, &mut self.transfers, false);
         e.interrupted = true;
         e.drained = true;
-        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
     }
@@ -1357,14 +1433,14 @@ impl<'a, 'f> Engine<'a, 'f> {
                 id,
                 token,
                 result,
-                lock,
+                pins,
             } => {
                 self.task_ended(task);
                 match token {
                     Some(t) => self.admission.release(t),
                     None => self.fetches_running -= 1,
                 }
-                self.lock.merge(lock);
+                self.pins.merge(pins);
                 if let Some(job) = remake_of(&id) {
                     let job = job.to_owned();
                     self.remakes.remove(&task);
@@ -1447,7 +1523,8 @@ impl<'a, 'f> Engine<'a, 'f> {
         } = built;
         // Pinned whether or not this version still wants it (as for leaves).
         if let Some((key, oh)) = pin {
-            self.lock.pin(&key, netbuild_pin_value(&oh), Some(id));
+            self.pins
+                .pin(&self.run.version.graph, id, &key, netbuild_pin_value(&oh));
         }
         if let Some(l) = used
             && let Some(Node::Build(b)) = self.run.graph().nodes.get(id)
@@ -1619,6 +1696,9 @@ impl<'a, 'f> Engine<'a, 'f> {
         // What waited for the old version's nodes is evaluated anew.
         self.queue.clear();
         self.fetches.clear();
+        self.after_twin.clear();
+        let run = &self.run;
+        self.twins.forget(|id| run.tasks.values().any(|t| t == id));
         self.transfers.forget_jobs();
         // A job's run again belongs to its version: it is kept only for a job the new version
         // took over as it was (resolution spec, O-5).
@@ -1628,14 +1708,14 @@ impl<'a, 'f> Engine<'a, 'f> {
         if !old.reported {
             let mut e = old.evaluation(self.cx, &mut self.transfers, true);
             e.cancelled = cancelled;
-            if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &old.version, e) {
+            if let Err(e) = deliver(self.cx, &mut self.pins, self.on.done, &old.version, e) {
                 self.fatal = Some(e);
                 return;
             }
         }
         // Pins as they are now: `xin lock update`, an IFD round's (D-108).
-        if let Err(e) = self.lock.reload() {
-            self.fatal = Some(passed(e));
+        if let Err(e) = self.pins.reload(self.cx, &self.run.version.graph) {
+            self.fatal = Some(e);
             return;
         }
         let mut carried: Vec<Carried> = self
@@ -1698,7 +1778,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .filter(|s| matches!(s, Status::Skipped { .. }))
                 .count(),
             running,
-            queued: self.queue.len(),
+            queued: self.queue.len() + self.twins.waiting(),
             deciding,
             downloading: self.transfers.waiting(),
             fetching: fetching + self.fetches.len(),

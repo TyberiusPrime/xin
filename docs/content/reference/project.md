@@ -21,7 +21,7 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 | `.xin/editor.json` | the roots whose `pyproject.toml` entries `xin.project.editor` wrote | no |
 | `.xin/views/xin-ifd/` | what the program read (`await xin.read…`) | no |
 | `.xin/views/xin-editor/` | the environments of `xin.project.editor` | no |
-| `results/` | the `default` export's results, by job id: links into the store | no |
+| `results/` | the `default` export's results, by name (the job id, unless you gave another): links into the store | no |
 | `results-<export>/` | another export's results | no |
 | `results-adhoc/` | what `xin build <job ids or patterns>` built | no |
 | `results-partial/` | a build that didn't complete: what it could make | no |
@@ -71,10 +71,11 @@ change: the jobs whose pins it removed run again and pin anew.
 graph, and names the same job across versions of the program: history, diffs and the result
 layout go by it.
 
-- An id given inside `xin.under("qc/a")` is relative to it: `count` is `qc/a/count`. A
-  leading `/` makes an id absolute.
+- An id given inside `xin.under("qc/a")` is below it: `count` is `qc/a/count`. So are the default
+  ids below. No id starts with `/`.
 - `xin.ingest("data/a.tsv")` and `xin.reference(…)` with one argument use the path as the id.
-- `nixpkgs.pkg("samtools")` is `/nixpkgs/samtools`.
+- `nixpkgs.pkg("samtools")` is `nixpkgs/samtools`.
+- The same recipe under several ids is built once, and has one line in the output (`(3 ids)`).
 - An output is `<job id>:<output>`, as in `xin job log plot:png`.
 
 ## Patterns

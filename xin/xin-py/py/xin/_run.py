@@ -178,7 +178,14 @@ class UserLoader(importlib.abc.Loader):
         problems = _lint.check(src, _core_show_path(self.path))
         if problems:
             raise LintError("\n".join(problems))
-        exec(compile(src, self.path, "exec", dont_inherit=True), module.__dict__)
+        from . import _core
+
+        code = compile(src, self.path, "exec", dont_inherit=True)
+        if self.path == _core.PROGRAM:
+            exec(code, module.__dict__)
+            return
+        with _core.importing(module.__name__, self.path):
+            exec(code, module.__dict__)
 
     def get_source(self, fullname: str) -> str:
         return _code.SOURCES[self.path]
@@ -353,7 +360,7 @@ def _run_async(main: Coroutine[Any, Any, object]) -> None:
     tasks: list[asyncio.Task[Any]] = []
 
     def start(loop: asyncio.AbstractEventLoop, coro: Any, **kw: Any) -> asyncio.Task[Any]:
-        tasks.append(asyncio.Task(coro, loop=loop, **kw))
+        tasks.append(_task(loop, coro, **kw))
         return tasks[-1]
 
     loop = asyncio.new_event_loop()
@@ -607,17 +614,31 @@ def _locals(scope: dict[str, object]) -> list[str]:
     return ["    locals:"] + out if out else []
 
 
-def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
+def _task(loop: Any, coro: Any, *, context: Any = None, **kwargs: Any) -> Any:
+    """A task that remembers whose code started it (D-200): its own stack begins with it."""
+    import asyncio
+    import contextvars
+
+    from . import _core
+
+    chain = _core.code_chain()
+    context = contextvars.copy_context() if context is None else context
+    context.run(_core._caller.set, chain)  # pyright: ignore[reportPrivateUsage]
+    return asyncio.Task(coro, loop=loop, context=context, **kwargs)
+
+
+def main(project: str, program: str, stubs: bool, profile: bool = False, nested: str | None = None) -> int:
     """Run the graph program `program` (`xinfile.py`, D-74) and send the graph to the parent.
     `stubs`: send the stubs too (`.xin/py/xin/__init__.pyi`). `profile`: under cProfile, and
-    send where its time went (D-131), also when it fails."""
+    send where its time went (D-131), also when it fails. `nested`: for the program of another
+    project, which has this one in that folder (D-205): send the nodes for `xin.nest` instead."""
     global PROJECT
     PROJECT = project
     import _xin
 
     from . import _core
 
-    _core.PROJECT = project
+    _core.PROJECT, _core.PROGRAM, _core.SHOWN = project, program, nested or ""
     sys.stdout, sys.stderr = _Lines("stdout"), _Lines("stderr")
     prof = None
     if profile:
@@ -658,13 +679,21 @@ def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
         for root, (job, _, stack) in _core.STATE.editors.items():
             if job not in graph["nodes"]:
                 raise _core.XinError(f"xin.project.editor: {job} (for {root!r}) is not a node of the graph\n{_core.where(stack, 'declared')}")
-        for w in _core.STATE.flake_warnings() + _core.STATE.same_leaves() + _core.STATE.redeclared():
+        packed = None
+        if nested is not None:
+            from . import _nest
+
+            packed = _nest.pack(graph)
+        for w in () if nested is not None else _core.STATE.flake_warnings() + _core.STATE.replace_warnings() + _core.STATE.redeclared():
             _message("warning", w.removeprefix("warning: "))
     except BaseException as e:  # noqa: BLE001
         _report(e)
         _send_profile(prof, program)
         return 1
     _send_profile(prof, program)
+    if packed is not None:
+        _xin.send(json.dumps({"t": "done", "nested": packed}))
+        return 0
     modules = [{"name": n, "path": p} for n, p in sorted(_core.STATE.modules.items())]
     msg: dict[str, Any] = {
         "t": "done",

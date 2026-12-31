@@ -118,12 +118,12 @@ PAGES = [
     Page("files", "Files and links", "Small files written from the program, and nodes put together or taken apart.", ("literal", "build_text", "symlink_join", "pick_file")),
     Page("nix", "Tools from Nix", "Packages and Nix expressions, pinned.", ("nix", "flake", "Flake")),
     Page("reads", "Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ("read", "read_text", "read_lines", "read_tsv", "read_csv", "read_json", "read_toml", "read_dir")),
-    Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "node", "CALLER")),
+    Page("graph", "Organising the graph", "Prefixes, exports, changing many nodes at once, code in other files.", ("under", "tree", "export", "unexport", "exports", "use", "nest", "node")),
     Page("nodes", "Nodes and outputs", "What the declaring functions return.", ("Node", "Output", "XinError")),
     Page("project", "Project settings", "`xin.project`: stores, servers and rules for the whole project. They declare no job, and belong in the project's `xinfile.py`, not in a library.", ("store", "remote", "follow", "configure_fetch", "retention", "editor"), "project"),
     Page(
         "types", "Types", "`xin.types`: for annotations in libraries; a program rarely names them.",
-        ("Arg", "Caller", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "NixValue", "Read", "Ref", "Remote", "Secret", "Selection", "Store", "SubPath", "Tree", "Packages"),
+        ("Arg", "Base", "Code", "Export", "ExportMap", "ExportRef", "Exportable", "Exports", "Here", "InputValue", "Nested", "NixValue", "Read", "Ref", "Remote", "Results", "Secret", "Selection", "Store", "SubPath", "Tree", "Packages"),
         "types",
     ),
 ]
@@ -131,7 +131,7 @@ PAGES = [
 OPTIONS = "job-options"  # the page of `build`'s options
 
 COMMON = {
-    "id": "The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Relative to the enclosing `xin.under`, unless it starts with `/`.",
+    "id": "The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Below the enclosing `xin.under`.",
     "export": "Adds the node to an export: `True` its output `out` to `default` (what `xin build` builds), `\"qc\"` to the export `qc`, `{\"pdf\": True}` those outputs to `default`. The same as `node.export(…)` afterwards.",
     "base": "The base environment (`/bin/sh` and basic tools) of the job that does the work, as a job's `base`. A builder's methods (`sh.build_text(…)`) use the builder's.",
 }
@@ -161,7 +161,7 @@ def is_overload(node: ast.AST) -> bool:
 
 def find(name: str) -> tuple[ast.stmt, str]:
     """The definition of a public name, and the docstring written after it (a type alias's)."""
-    for mod in ("__init__", "project", "_core", "_nix", "_io", "_write"):
+    for mod in ("__init__", "project", "_core", "_nest", "_nix", "_io", "_write"):
         body = MODS[mod].body
         for i, node in enumerate(body):
             named = (
@@ -327,7 +327,9 @@ def groups(fields: str) -> list[str]:
 def options_note(fields: str) -> str:
     page = f"{OPTIONS}.md"
     only = [o.name for g in groups(fields) if g in ("BuildOnlyFields", "NetbuildOnlyFields") for o in options(g)]
-    extra = f", with {', '.join(f'[`{n}`]({page}#{n})' for n in only)}" if fields != "Fields" else ""
+    extra = f", with {', '.join(f'[`{n}`]({page}#{n})' for n in only)}" if fields not in ("Fields", "UnderFields") else ""
+    if fields == "UnderFields":
+        extra = ", but for `script` and `args`; each may be a function of the old value"
     return f"`**options`: the [job options]({page}){extra}.\n"
 
 

@@ -8,6 +8,7 @@ use xin_store::{
     Ingested, LockFile, NixPath, Oh, Pass, Report, Store, StoreError, Value, passed_as,
 };
 
+use super::pins::NodePins;
 use super::{Context, EvalError, NodeResult, Plan, Planned, Source, Status, failed, out};
 use crate::format::Node;
 
@@ -72,7 +73,7 @@ fn package_name<'a>(names: &[&'a str]) -> &'a str {
 /// Evaluate a node that is no build: `inputs` are those of a `nix` expression node (D-84).
 pub(super) fn eval_leaf(
     cx: &Context,
-    lock: &mut LockFile,
+    lock: &mut NodePins,
     id: &str,
     node: &Node,
     inputs: Option<BTreeMap<String, ExprInput>>,
@@ -108,8 +109,9 @@ pub(super) fn eval_leaf(
                 return failed(why);
             }
             // Keyed by the path as written: relative to the project root where it is (D-62).
-            let spec = reference_key(path);
-            let pin = reference_pin(lock, path);
+            let own = lock.own_path(path);
+            let spec = reference_key(&own);
+            let pin = reference_pin(&lock.lock, &own);
             match cx
                 .store
                 .reference(&p, name.as_deref(), pin.as_ref())
@@ -118,7 +120,9 @@ pub(super) fn eval_leaf(
                 Ok((oh, how)) => {
                     // The data's hash, not its directory's: the pin holds whatever the name.
                     let data = cx.store.reference_data(&oh, name.as_deref());
-                    lock.pin(&spec, Value::object([("oh", Value::id(data))]), Some(id));
+                    let job = lock.job(id).to_owned();
+                    let pin = Value::object([("oh", Value::id(data))]);
+                    lock.lock.pin(&spec, pin, Some(&job));
                     Ok((Status::Referenced { oh, how }, out(Ref::Object(oh))))
                 }
                 Err(c) => failed(format!(
@@ -135,14 +139,9 @@ pub(super) fn eval_leaf(
             override_inputs,
             ..
         } => {
-            let spec = NixSpec {
-                flake: flake.clone(),
-                select: select.clone(),
-                dir: Some(cx.root.to_owned()),
-                inputs: inputs.unwrap_or_default(),
-                overrides: override_inputs.clone(),
-            };
-            match xin_sandbox::resolve(cx.store, lock, &spec, Some(id)) {
+            let spec = nix_spec(cx, lock, flake, select, inputs, override_inputs);
+            let job = lock.job(id).to_owned();
+            match xin_sandbox::resolve(cx.store, &mut lock.lock, &spec, Some(&job)) {
                 Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {
                     Ok([path]) => Ok((
                         Status::Resolved {
@@ -164,7 +163,8 @@ pub(super) fn eval_leaf(
                 expr: expr.clone(),
                 inputs: inputs.unwrap_or_default(),
             };
-            match xin_sandbox::resolve_expr(cx.store, lock, &spec, Some(id)) {
+            let job = lock.job(id).to_owned();
+            match xin_sandbox::resolve_expr(cx.store, &mut lock.lock, &spec, Some(&job)) {
                 Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {
                     Ok([path]) => Ok((
                         Status::Resolved {
@@ -195,16 +195,17 @@ pub(super) fn eval_leaf(
                 Ok(s) => s,
                 Err(why) => return failed(why),
             };
-            if let Some(found) = from_remotes(cx, lock, spec, target, store)? {
+            if let Some(found) = from_remotes(cx, &lock.lock, spec, target, store)? {
                 return Ok(found);
             }
+            let job = lock.job(id).to_owned();
             match xin_sandbox::fetch::fetch_into(
                 cx.store,
                 target,
                 cx.attached,
-                lock,
+                &mut lock.lock,
                 spec,
-                Some(id),
+                Some(&job),
             ) {
                 Ok(f) => Ok((
                     Status::Fetched {
@@ -241,7 +242,7 @@ pub(super) fn eval_leaf(
 fn plan_leaf(
     cx: &Context,
     plan: &Plan,
-    lock: &mut LockFile,
+    lock: &mut NodePins,
     id: &str,
     node: &Node,
     inputs: Option<BTreeMap<String, ExprInput>>,
@@ -293,7 +294,7 @@ fn plan_leaf(
             if let Some(why) = not_a_file(&p, name) {
                 return failed(why);
             }
-            let pin = reference_pin(lock, path);
+            let pin = reference_pin(&lock.lock, &lock.own_path(path));
             match cx
                 .store
                 .reference_hash(&p, name.as_deref(), pin.as_ref())
@@ -317,14 +318,8 @@ fn plan_leaf(
             override_inputs,
             ..
         } => {
-            let spec = NixSpec {
-                flake: flake.clone(),
-                select: select.clone(),
-                dir: Some(cx.root.to_owned()),
-                inputs: inputs.unwrap_or_default(),
-                overrides: override_inputs.clone(),
-            };
-            match xin_sandbox::nix::planned(lock, &spec) {
+            let spec = nix_spec(cx, lock, flake, select, inputs, override_inputs);
+            match xin_sandbox::nix::planned(&lock.lock, &spec) {
                 Ok(Some(paths)) => match <[NixPath; 1]>::try_from(paths) {
                     Ok([path]) => pinned_nix(path),
                     Err(paths) => failed(several_outputs(select, &paths)),
@@ -338,7 +333,7 @@ fn plan_leaf(
                 expr: expr.clone(),
                 inputs: inputs.unwrap_or_default(),
             };
-            match xin_sandbox::nix::planned_expr(lock, &spec) {
+            match xin_sandbox::nix::planned_expr(&lock.lock, &spec) {
                 Ok(Some(paths)) => match <[NixPath; 1]>::try_from(paths) {
                     Ok([path]) => pinned_nix(path),
                     Err(paths) => failed(format!(
@@ -350,8 +345,29 @@ fn plan_leaf(
                 Err(e) => failed(e.to_string()),
             }
         }
-        Node::Fetch { spec, .. } => plan_fetch(cx, plan, lock, id, spec),
+        Node::Fetch { spec, .. } => plan_fetch(cx, plan, &lock.lock, id, spec),
         Node::Build(_) => unreachable!("builds are not leaves"),
+    }
+}
+
+/// A flake node's spec, as the project its pin is of has it (D-205).
+fn nix_spec(
+    cx: &Context,
+    pins: &NodePins,
+    flake: &str,
+    select: &xin_sandbox::Select,
+    inputs: Option<BTreeMap<String, ExprInput>>,
+    overrides: &BTreeMap<String, String>,
+) -> NixSpec {
+    NixSpec {
+        flake: pins.own_flake(flake),
+        select: select.clone(),
+        dir: Some(pins.root(cx)),
+        inputs: inputs.unwrap_or_default(),
+        overrides: overrides
+            .iter()
+            .map(|(at, f)| (at.clone(), pins.own_flake(f)))
+            .collect(),
     }
 }
 

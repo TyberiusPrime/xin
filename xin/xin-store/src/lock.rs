@@ -308,6 +308,11 @@ impl LockFile {
         Ok(())
     }
 
+    /// Whether this process pinned or removed something since it last read or wrote the file.
+    pub fn pinned_anew(&self) -> bool {
+        self.touched.values().any(|t| *t != Touch::Used)
+    }
+
     /// The deterministic serialization: entries sorted by key, pretty-printed (D-40).
     pub fn render(&self) -> Vec<u8> {
         let entries = self

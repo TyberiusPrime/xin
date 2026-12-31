@@ -94,6 +94,8 @@ enum Cmd {
         stubs: bool,
         #[arg(long)]
         profile: bool,
+        #[arg(long)]
+        nested: Option<String>,
     },
     // D-36, D-60, D-61
     /// Build a graph, and link the target export's results.
@@ -195,7 +197,8 @@ fn run(cli: Cli) -> Res<ExitCode> {
             program,
             stubs,
             profile,
-        } => xin_py::child(&project, &program, stubs, profile),
+            nested,
+        } => xin_py::child(&project, &program, stubs, profile, nested.as_deref()),
         Cmd::Build(a) => build::build(&cx, a, show_status),
         Cmd::Watch(a) => build::watch(&cx, a, show_status),
         Cmd::Job(c) => job::run(&cx, c),

@@ -78,14 +78,14 @@ Prefixes, exports, changing many nodes at once, code in other files.
 
 | | |
 |---|---|
-| [`xin.under`](graph.md#under) | Defaults for what is declared inside: a prefix, a base, a store, where exports go. |
+| [`xin.under`](graph.md#under) | A prefix, and changes, for everything declared inside: how a library is used more than once, and made to fit. |
 | [`xin.tree`](graph.md#tree) | All nodes, by job id, to change many at once: `xin.tree["align/*"].set(cpus=4)`. |
 | [`xin.export`](graph.md#export) | Add jobs to the export `name`: what `xin build <name>` builds. |
 | [`xin.unexport`](graph.md#unexport) | Take out of the export `name` what was added to it, here or by a library. |
 | [`xin.exports`](graph.md#exports) | All exports, by name, to take one into another: `xin.exports["qc"]`. |
 | [`xin.use`](graph.md#use) | Make Python code importable, then `import` it as usual. |
+| [`xin.nest`](graph.md#nest) | Another xin project, with its jobs and results, as part of this one. |
 | [`xin.node`](graph.md#node) | The node with the job id `path`, which may be declared later. |
-| [`xin.CALLER`](graph.md#CALLER) | A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`. |
 
 ## [Nodes and outputs](nodes.md)
 
@@ -117,7 +117,7 @@ What the declaring functions return.
 | | |
 |---|---|
 | [`xin.types.Arg`](types.md#Arg) | One item of a job's `args=`: one argument, or one per path for a list or dict of nodes. |
-| [`xin.types.Caller`](types.md#Caller) | A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`. |
+| [`xin.types.Base`](types.md#Base) | What `base=` takes: a node with `/bin/sh`, or a function that makes it, called where a job is declared. |
 | [`xin.types.Code`](types.md#Code) | Python code made importable by `use`. |
 | [`xin.types.Export`](types.md#Export) | Where a node goes: what `export=` and [`Node.export`](nodes.md#Node.export) take. |
 | [`xin.types.ExportMap`](types.md#ExportMap) | What `xin.under(export=)` takes. |
@@ -126,10 +126,12 @@ What the declaring functions return.
 | [`xin.types.Exports`](types.md#Exports) | All exports, by name, to take one into another: `xin.exports["qc"]`. |
 | [`xin.types.Here`](types.md#Here) | A path next to the code that wrote it, from [`xin.here`](data.md#here). |
 | [`xin.types.InputValue`](types.md#InputValue) | One of a job's `inputs=`: a reference, or a list or dict of them. |
+| [`xin.types.Nested`](types.md#Nested) | A nested project, from [`xin.nest`](graph.md#nest): the results of its `default` export, by name. |
 | [`xin.types.NixValue`](types.md#NixValue) | What a Nix expression's t-string takes as a value: data, or Nix code as a t-string. |
 | [`xin.types.Read`](types.md#Read) | A question to xin about a node's output, to await: from [`xin.read`](reads.md#read), `node.version`, …. |
 | [`xin.types.Ref`](types.md#Ref) | What stands for a job's output: a node, one of its outputs, code from [`xin.use`](graph.md#use), or a job id. |
 | [`xin.types.Remote`](types.md#Remote) | A xin server, from [`xin.project.remote`](project.md#remote). |
+| [`xin.types.Results`](types.md#Results) | The results of an export of a nested project, by their place in its `results/`. |
 | [`xin.types.Secret`](types.md#Secret) | A secret, by name, from [`xin.secret`](jobs.md#secret). |
 | [`xin.types.Selection`](types.md#Selection) | The nodes a `tree[...]` pattern matches. |
 | [`xin.types.Store`](types.md#Store) | One of the project's other stores, from [`xin.project.store`](project.md#store). |
@@ -141,7 +143,7 @@ What the declaring functions return.
 
 Many functions take these; they mean the same everywhere.
 
-- `id`: The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Relative to the enclosing [`xin.under`](graph.md#under), unless it starts with `/`.
+- `id`: The job id: the node's name, `/`-separated segments of `[A-Za-z0-9._+-]`. Below the enclosing [`xin.under`](graph.md#under).
 - `export`: Adds the node to an export: `True` its output `out` to `default` (what `xin build` builds), `"qc"` to the export `qc`, `{"pdf": True}` those outputs to `default`. The same as `node.export(…)` afterwards.
 - `base`: The base environment (`/bin/sh` and basic tools) of the job that does the work, as a job's `base`. A builder's methods (`sh.build_text(…)`) use the builder's.
 
@@ -158,7 +160,7 @@ What a build is for is an export: a named list of jobs, shown by job id.
 ```python
 import xin
 
-sh = xin.with_base(xin.nix("/tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
+sh = xin.with_base(xin.nix("tools/base", flake="github:NixOS/nixpkgs/<rev>", attr="busybox"))
 reads = xin.ingest("data/reads.fq")  # the job id is the path
 count = sh.build("count", script=t"wc -l < {reads} > n.txt", export=True)
 ```
@@ -176,14 +178,16 @@ those nothing else uses (but not ingested or referenced data: that is in the pro
 
 **Declaring twice.** Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so a library
-offers nodes through functions that can be called from anywhere. A node meant to be shared,
-such as a tool, gets an absolute id, starting with `/`, so that it stays one node inside
-`under`:
+offers nodes through functions that can be called from anywhere:
 
 ```python
 def samtools() -> xin.Node:
-    return xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
+    return xin.nix("tools/samtools", flake=nixpkgs, attr="samtools")
 ```
+
+**Ids are labels.** Inside `with xin.under("qc/a")` every job id is below `qc/a`, also a tool's:
+`qc/a/tools/samtools`. Nothing is done twice for that: the same recipe is built once, whatever
+its ids.
 
 **Reading results.** If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.

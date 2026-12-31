@@ -60,42 +60,38 @@ for i, (id, times, stack) in enumerate([
 told = [w.split(":")[0] for w in s.redeclared()]
 eq(told, ["c (7 times), d (6 times), b (6 times) and 1 more", "f (6 times)", "g (6 times)"])
 
-# One recipe under several ids, one of them relative inside `under`.
+# One recipe under several ids: every id is below its `under`, what is the same is so by content.
 s = State()
 x, y = {"files": {"x": "x"}}, {"files": {"y": "y"}}
 s.declare("a", "literal", x, ())
-s.declare("/b", "literal", x, ())
 with xin.under("p"):
-    s.declare("/c", "literal", x, ())
-    s.declare("d", "literal", x, (), absolute=True)
+    s.declare("c", "literal", x, ())
+    s.declare("d", "literal", x, (), full=True)
     s.declare("e", "literal", y, ())
-    s.declare("j1", "build", {"argv": ["x"]}, ())
-    s.declare("j2", "build", {"argv": ["x"]}, ())
-eq((sorted(s.nodes), s.same_leaves()), (["a", "b", "c", "d", "p/e", "p/j1", "p/j2"], []))
-with xin.under("q"):
-    s.declare("e", "literal", y, ())
-(w,) = s.same_leaves()
-assert w.startswith("warning: one literal recipe under 2 job ids: p/e, q/e (called inside `under`?"), w
+eq(sorted(s.nodes), ["a", "d", "p/c", "p/e"])
+assert s.recipe("a") == s.recipe("p/c") == s.recipe("d") != s.recipe("p/e")
+fails("a job id doesn't start with `/`", s.declare, "/b", "literal", x, ())
 
 
-# Sets: the last one wins only with override, and once.
+# Sets: over the declaration, a job's by its id over a pattern's; a tie of two values is an error.
 def cpus(*sets, given=None):
     s = State()
     s.nodes["n"] = NodeDef("n", "build", {"script": "x", "base": "oh_1"} | ({} if given is None else {"cpus": given}), ())
-    for value, override in sets:
-        s.add_set("n", {"cpus": value}, override, (), exact=True)
+    for pattern, value in sets:
+        s.add_set(pattern, {"cpus": value}, (), exact=pattern == "n")
     return s.effective(s.nodes["n"])["cpus"]
 
 
-eq(cpus((1, False)), 1)
-eq(cpus((1, False), (1, False), given=1), 1)
-eq(cpus((2, True), given=1), 2)
-eq(cpus((2, True), (3, False), given=1), 2)
-eq(cpus((3, False), (2, True)), 2)
-eq(cpus((1, True), (3, False), given=1), 1)  # said again with override: it holds
-eq(cpus((2, True), (2, True), given=1), 2)
-for sets, given in [([(2, False)], 1), ([(1, False), (2, False)], None), ([(2, True), (3, True)], 1), ([(1, False), (2, False)], 1)]:
-    fails("n: cpus is set twice (rule 2; mark one `override=True`)", cpus, *sets, given=given)
+eq(cpus(("n", 1)), 1)
+eq(cpus(("n", 1), ("n", 1), given=1), 1)
+eq(cpus(("n", 2), given=1), 2)
+eq(cpus(("?", 2), given=1), 2)
+eq(cpus(("n", 2), ("?", 3), given=1), 2)
+eq(cpus(("?", 3), ("n", 2)), 2)
+eq(cpus(("?", 3), ("*", 4), ("n", 1), given=1), 1)
+for sets in [[("n", 1), ("n", 2)], [("?", 1), ("*", 2)]]:
+    fails("n: cpus is set twice, differently, and neither wins", cpus, *sets, given=1)
+fails("set has no override= any more", State().add_set, "n", {"cpus": 1, "override": True}, (), exact=True)
 
 # What was read stays as it was, but for where it runs.
 s = State()
@@ -103,10 +99,10 @@ s.nodes["n"] = NodeDef("n", "build", {"script": "x", "base": "oh_1"}, ())
 s.nodes["f"] = NodeDef("f", "fetch", {"url": "https://x.org"}, ())
 s.freeze("n", ())
 s.freeze("f", ())
-s.add_set("n", {"cpus": 2}, False, (), exact=True)
-s.add_set("f", {"ephemeral": True}, False, (), exact=True)
-fails("n can't be changed: the program read it before", s.add_set, "n", {"base": "oh_2"}, True, (), exact=True)
-fails("f can't be changed: the program read it before", s.add_set, "f", {"cpus": 2}, True, (), exact=True)
+s.add_set("n", {"cpus": 2}, (), exact=True)
+s.add_set("f", {"ephemeral": True}, (), exact=True)
+fails("n can't be changed: the program read it before", s.add_set, "n", {"base": "oh_2"}, (), exact=True)
+fails("f can't be changed: the program read it before", s.add_set, "f", {"cpus": 2}, (), exact=True)
 
 
 class Later:
@@ -114,7 +110,7 @@ class Later:
         yield
 
 
-fails("n: env is", State().add_set, "n", {"env": {"a": Later()}}, False, frames(1), exact=True)
+fails("n: env is", State().add_set, "n", {"env": {"a": Later()}}, frames(1), exact=True)
 fails("n: args is Later(…), which wasn't awaited: write `await Later(…)`\n  declared:\n    xinfile.py:1", State().declare, "n", "build", {"args": Later()}, frames(1))
 
 # Stores: the line that names one, among several.
@@ -124,16 +120,16 @@ s.declare_store(_core.Store("lab", "/lab", None, True, ()))
 s.declare_store(_core.Store("old", "/old", None, False, ()))
 s.nodes["n"] = NodeDef("n", "build", {"script": "x", "base": "oh_1"}, frames(1))
 s.nodes["m"] = NodeDef("m", "build", {"script": "x", "base": "oh_1"}, frames(1))
-s.add_set("n", {"store": "nope"}, False, frames(2), exact=True)
-s.add_set("n", {"cpus": 1}, False, frames(3), exact=True)
-s.add_set("m", {"store": "lab"}, False, frames(4), exact=True)
+s.add_set("n", {"store": "nope"}, frames(2), exact=True)
+s.add_set("n", {"cpus": 1}, frames(3), exact=True)
+s.add_set("m", {"store": "lab"}, frames(4), exact=True)
 fails("n: store='nope' is not declared: `xin.project.store('nope', path)` (declared: lab, old)\n  given:\n    xinfile.py:2", s.graph, ["n"])
 eq(s.graph(["m"])["defaults"], {"meta": {"store": "lab"}})
 
 # `xin.under(export=…)` maps.
 for bad in [3, {"a": 1}, {1: "a"}, {"": "a"}, {"a": "/"}, ""]:
-    fails("xin.under(export=", _core._check_export_map, bad, ())
-eq(_core._check_export_map({"/a": "/b", "*": True, "c": False}, ()), {"a": "b", "*": True, "c": False})
+    fails("xin.under(export=", _core._check_export_map, bad, "under", ())
+eq(_core._check_export_map({"/a": "/b", "*": True, "c": False}, "under", ()), {"a": "b", "*": True, "c": False})
 
 
 async def main():

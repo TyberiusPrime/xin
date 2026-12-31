@@ -25,8 +25,8 @@ pub use eval::{
     evaluate, evaluate_with,
 };
 pub use format::{
-    BuildNode, Cpus, Export, FormatError, Graph, InputExpr, Leaf, Needs, Node, RefExpr, RemoteDecl,
-    Resources, StoreDecl, Target, parse, topo_order,
+    BuildNode, Cpus, Export, Exported, FormatError, Graph, InputExpr, Leaf, Needs, Node, RefExpr,
+    RemoteDecl, Resources, StoreDecl, Target, parse, topo_order,
 };
 pub use sched::Budget;
 pub use world::{Builder, RemoteTier};

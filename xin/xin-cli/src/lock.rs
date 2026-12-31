@@ -1,17 +1,18 @@
 //! `xin lock list|show|update|adopt` (D-23): the lock file's pins (TOFU); `adopt` takes
 //! data as a netbuild's output (D-159).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
+use fs_err as fs;
 use xin_graph::adopt::{Pin, adopt_netbuild};
 use xin_graph::{Node, shell_word};
 use xin_store::{Ih, Ingested, Lock, LockEntry, LockFile, Pass, Store, Value};
 
-use crate::context::Ctx;
+use crate::context::{Ctx, LOCK};
 use crate::format::short;
 use crate::snapshot::parse_id;
 use crate::suggest::did_you_mean;
@@ -73,7 +74,12 @@ pub(crate) fn run(cx: &Ctx, cmd: LockCmd) -> Res<ExitCode> {
         LockCmd::Adopt { job, path } => return adopt(cx, job, path),
         LockCmd::List { lock } | LockCmd::Show { lock, .. } | LockCmd::Update { lock, .. } => lock,
     };
-    if !lock.exists() {
+    let elsewhere = match &cmd {
+        LockCmd::Show { job, .. } => home(lock, job).0 != *lock,
+        LockCmd::Update { jobs, .. } => jobs.iter().any(|j| home(lock, j).0 != *lock),
+        _ => false,
+    };
+    if !elsewhere && !lock.exists() {
         return Err(err!(
             "{}: no lock file here; a build writes it when it pins a download or a Nix flake",
             lock.display()
@@ -87,9 +93,10 @@ pub(crate) fn run(cx: &Ctx, cmd: LockCmd) -> Res<ExitCode> {
             }
         }
         LockCmd::Show { job, lock } => {
+            let (lock, theirs) = home(&lock, &job);
             let l = LockFile::load(&lock).pass()?;
             let mut found = false;
-            for (_, e) in l.entries().filter(|(_, e)| e.used_by.contains(&job)) {
+            for (_, e) in l.entries().filter(|(_, e)| e.used_by.contains(&theirs)) {
                 print_entry(e);
                 found = true;
             }
@@ -98,34 +105,61 @@ pub(crate) fn run(cx: &Ctx, cmd: LockCmd) -> Res<ExitCode> {
             }
         }
         LockCmd::Update { jobs, all, lock } => {
-            let mut l = LockFile::load(&lock).pass()?;
-            // Said before anything is removed: jobs may share a pin, which goes with the first.
-            let missing: Vec<&String> = jobs
-                .iter()
-                .filter(|j| !l.entries().any(|(_, e)| e.used_by.contains(*j)))
-                .collect();
-            for j in &missing {
-                eprintln!("xin: {}", not_found(&l, j));
+            let mut by_lock: BTreeMap<PathBuf, Vec<(&String, String)>> = BTreeMap::new();
+            for j in &jobs {
+                let (at, theirs) = home(&lock, j);
+                by_lock.entry(at).or_default().push((j, theirs));
             }
-            let n: usize = if all {
-                l.unpin_all()
-            } else {
-                jobs.iter().map(|j| l.unpin_job(j)).sum()
-            };
+            if all {
+                by_lock.entry(lock.clone()).or_default();
+            }
+            let (mut n, mut missing) = (0, 0);
+            for (at, jobs) in by_lock {
+                let mut l = LockFile::load(&at).pass()?;
+                // Said before anything is removed: jobs may share a pin, which goes with the first.
+                for (j, theirs) in &jobs {
+                    if !l.entries().any(|(_, e)| e.used_by.contains(theirs)) {
+                        eprintln!("xin: {}", not_found(&l, j));
+                        missing += 1;
+                    }
+                }
+                let gone: usize = if all && at == lock {
+                    l.unpin_all()
+                } else {
+                    jobs.iter().map(|(_, theirs)| l.unpin_job(theirs)).sum()
+                };
+                if gone > 0 {
+                    l.save().pass()?;
+                }
+                n += gone;
+            }
             if n > 0 {
-                l.save().pass()?;
                 println!("removed {n} pin(s); the next build pins again");
             }
-            if n == 0 && missing.is_empty() {
+            if n == 0 && missing == 0 {
                 println!("no pins to remove");
             }
-            if !missing.is_empty() {
+            if missing > 0 {
                 return Ok(ExitCode::FAILURE);
             }
         }
         LockCmd::Adopt { .. } => unreachable!("handled above"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The lock with the pins of `job`, and its id there: those of a nested project's jobs are in its
+/// own (D-205), says the graph next to `lock`.
+fn home(lock: &Path, job: &str) -> (PathBuf, String) {
+    let root = lock.parent().unwrap_or(Path::new(""));
+    let graph = fs::read_to_string(root.join("xin.json")).ok();
+    match graph
+        .and_then(|text| xin_graph::parse(&text).ok())
+        .and_then(|g| g.nested.get(job).cloned())
+    {
+        Some(n) => (root.join(n.project).join(LOCK), n.job),
+        None => (lock.to_owned(), job.to_owned()),
+    }
 }
 
 /// `xin lock adopt <job> <path>` (D-159).
@@ -160,17 +194,18 @@ fn adopt(cx: &Ctx, job: &str, path: &Path) -> Res<ExitCode> {
         return Err(err!("{}: no such directory", path.display()));
     }
     let store = cx.open()?;
-    let lock_path = project.lock();
+    // Named by the ids of the project whose lock it is.
+    let (lock_path, theirs) = home(&project.lock(), job);
     let mut lock = LockFile::load(&lock_path).pass()?;
     let pin = match b.expect {
         Some(oh) => Pin::Graph(oh),
         None => Pin::Lock {
-            recipe: recipe_of(&store, &lock, job)?,
+            recipe: recipe_of(&store, &lock, job, &theirs)?,
             lock: &mut lock,
         },
     };
     let graph_pinned = matches!(pin, Pin::Graph(_));
-    let a = adopt_netbuild(&store, job, path, pin).pass()?;
+    let a = adopt_netbuild(&store, &theirs, path, pin).pass()?;
     let oh = a.oh.to_string();
     if a.previous == Some(a.oh) && a.claimed_before {
         println!("{job}: already pinned to {oh}: nothing to do");
@@ -218,7 +253,7 @@ fn adopt(cx: &Ctx, job: &str, path: &Path) -> Res<ExitCode> {
 
 /// The recipe hash of netbuild `job`: its lock key (D-83). The recipe its latest build ran
 /// without a pin, else the pin that build used, else the one pin of a netbuild that names it.
-fn recipe_of(store: &Store, lock: &LockFile, job: &str) -> Res<Ih> {
+fn recipe_of(store: &Store, lock: &LockFile, job: &str, theirs: &str) -> Res<Ih> {
     let recipe_in = |e: &LockEntry| match &e.spec {
         Value::Object(m) if m.get("kind") == Some(&Value::str("netbuild")) => match m.get("recipe")
         {
@@ -261,7 +296,7 @@ fn recipe_of(store: &Store, lock: &LockFile, job: &str) -> Res<Ih> {
     }
     let named: Vec<Ih> = lock
         .entries()
-        .filter(|(_, e)| e.used_by.contains(job))
+        .filter(|(_, e)| e.used_by.contains(theirs))
         .filter_map(|(_, e)| recipe_in(e))
         .collect();
     match named[..] {
@@ -335,7 +370,7 @@ mod tests {
         let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
         let key = xin_graph::eval::netbuild_key(&old);
         lock.pin(&key, xin_graph::eval::netbuild_pin_value(&oh), Some("net"));
-        assert_eq!(recipe_of(&store, &lock, "net").unwrap(), old);
+        assert_eq!(recipe_of(&store, &lock, "net", "net").unwrap(), old);
 
         for used in [vec![], vec![LockFile::key(&key)]] {
             let failed = Status::Failed {
@@ -360,7 +395,7 @@ mod tests {
                 ephemeral: &[],
             };
             record(&store, &input, None, &eval).unwrap();
-            assert_eq!(recipe_of(&store, &lock, "net").unwrap(), new);
+            assert_eq!(recipe_of(&store, &lock, "net", "net").unwrap(), new);
         }
     }
 }

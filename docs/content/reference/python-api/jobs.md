@@ -74,7 +74,7 @@ again is checked against its pin.
 ## `xin.with_base` {#with_base}
 
 ```python
-def with_base(base: Ref | Caller) -> Builder
+def with_base(base: Base) -> Builder
 ```
 
 A builder for shell scripts with `base` bound.
@@ -85,11 +85,13 @@ sh.build("count", script=t"…")  # xin.build("count", base=base, script=t"…")
 py = sh.builder(python, "bin/python3")  # an interpreter, with the same base
 ```
 
-Every build names its base; there is no project-wide default, so a library's jobs always
-get the base the library chose. Bind it once per library (or project) this way.
+Bind it once per library or project this way: there is no project-wide default. For a library's
+jobs it is the default: whoever uses the library may give another, `with xin.under(…, base=other)`.
+A library whose jobs have no base at all ([`xin.build`](#build)) needs one from there.
 
-`xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
-`with xin.under(prefix, base=…)` where the library is used.
+`base` may be a function that makes it: `xin.with_base(base)` after `def base(): return nixpkgs.expr(…)`.
+It is called where a job is declared. A library needs it so, for a module declares nothing
+while it is imported.
 
 ## `xin.Builder` {#Builder}
 
@@ -107,7 +109,7 @@ the builder alone.
 
 - `program: SubPath | None`: The interpreter: a path inside a node's output (`None`: the base's `/bin/sh`).
 - `lang: str`: Its language: `python`, `R`, `perl` or `sh`.
-- `base: Ref | Caller | None`: The base environment of its jobs, unless a job gives `base=`; [`xin.CALLER`](graph.md#CALLER): the base of the enclosing `xin.under(…, base=)`.
+- `base: Base | None`: The base environment of its jobs, unless a job gives `base=` the enclosing `xin.under(…, base=)`.
 
 ### `Builder.build` {#Builder.build}
 
@@ -149,7 +151,7 @@ def Builder.script(
     *,
     name: str | None = None,
     path: Node | Output | Sequence[Node | Output] | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node
 ```
@@ -192,7 +194,7 @@ def Builder.build_text(
     *,
     filename: str | None = None,
     executable: bool | Sequence[str] = False,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node
 ```
@@ -206,7 +208,7 @@ def Builder.symlink_join(
     id: str,
     nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
     *,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node
 ```
@@ -221,7 +223,7 @@ def Builder.pick_file(
     file: Node | Output | SubPath,
     *,
     name: str | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> SubPath
 ```

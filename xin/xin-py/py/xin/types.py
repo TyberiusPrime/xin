@@ -7,7 +7,7 @@ What a program makes and passes around is in `xin` itself: `xin.Node`, `xin.Outp
 
 from ._core import (
     Arg,
-    Caller,
+    Base,
     Code,
     Export,
     ExportMap,
@@ -25,11 +25,12 @@ from ._core import (
     SubPath,
     Tree,
 )
+from ._nest import Nested, Results
 from ._nix import NixValue, Packages
 
 __all__ = [
     "Arg",
-    "Caller",
+    "Base",
     "Code",
     "Export",
     "ExportMap",
@@ -38,11 +39,13 @@ __all__ = [
     "Exports",
     "Here",
     "InputValue",
+    "Nested",
     "NixValue",
     "Packages",
     "Read",
     "Ref",
     "Remote",
+    "Results",
     "Secret",
     "Selection",
     "Store",

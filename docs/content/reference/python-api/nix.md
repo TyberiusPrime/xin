@@ -27,8 +27,8 @@ def nix(
 Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
 ```python
-samtools = xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
-py = xin.nix("/tools/py", flake=nixpkgs,
+samtools = xin.nix("tools/samtools", flake=nixpkgs, attr="samtools")
+py = xin.nix("tools/py", flake=nixpkgs,
              expr="pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])")
 ```
 
@@ -85,9 +85,9 @@ A named, pinned flake, to take packages from.
 
 ```python
 nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")
-python = nixpkgs.pkg("python3")                    # the job /nixpkgs/python3
-base = nixpkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")
-unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+python = nixpkgs.pkg("python3")                    # the job nixpkgs/python3
+base = nixpkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")
+unfree = nixpkgs.with_(under="unfree", allow_unfree=True)
 ```
 
 `name` isn't a job id but the key [`xin.project.follow`](project.md#follow) matches: one word. A library pins its own flake
@@ -132,10 +132,10 @@ def Flake.pkg(
 ) -> Node
 ```
 
-One package of the flake: `nixpkgs.pkg("python3")`, under `/<flake name>/` (here
-`/nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`.
+One package of the flake: `nixpkgs.pkg("python3")`, under `<flake name>/` (here
+`nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`.
 Without `attr`, the flake's default package (`packages.<system>.default`), at
-`/<flake name>`: `xin.flake("caveman", url).pkg()` is `/caveman`.
+`<flake name>`: `xin.flake("caveman", url).pkg()` is `caveman`.
 
 ### `Flake.expr` {#Flake.expr}
 
@@ -149,7 +149,7 @@ def Flake.expr(
 ) -> Node
 ```
 
-A Nix function of the flake's package set: `nixpkgs.expr("/tools/base", "pkgs:
+A Nix function of the flake's package set: `nixpkgs.expr("tools/base", "pkgs:
 pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake=, expr=, inputs=)`.
 
 ### `Flake.source_node` {#Flake.source_node}
@@ -159,8 +159,8 @@ def Flake.source_node(id: str | None = None, *, export: Export = False) -> Node
 ```
 
 The flake's source tree, as Nix fetched it (its `outPath`), as a job: to export,
-read, or give to a job as input. At `/flakes/<flake name>` unless `id=` names it:
-`xin.flake("caveman", url).source_node(export=True)` is `/flakes/caveman`. It follows
+read, or give to a job as input. At `flakes/<flake name>` unless `id=` names it:
+`xin.flake("caveman", url).source_node(export=True)` is `flakes/caveman`. It follows
 [`xin.project.follow`](project.md#follow) as the flake's packages do. The same as
 `xin.nix(id, flake=, expr="_: f.outPath")`.
 

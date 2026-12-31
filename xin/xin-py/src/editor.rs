@@ -704,6 +704,9 @@ root = "mine"
     struct Notes(Vec<String>);
 
     impl Host for Notes {
+        fn nest(&mut self, _: &str, _: &Path, _: &str) -> crate::Nested {
+            unreachable!()
+        }
         fn ifd_asked(&mut self, _: &[&str]) {
             unreachable!()
         }

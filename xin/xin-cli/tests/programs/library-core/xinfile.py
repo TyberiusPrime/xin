@@ -44,7 +44,6 @@ for v, text in [
     (xin.here(".") / "x" / "y", "xin.here('./x/y')"),
     (_core.Here(None, "") / "x", "xin.here('x')"),
     (_core.Here(tree, "x") / "y", "xin.here(Node('tree'), 'x/y')"),
-    (xin.CALLER, "xin.CALLER"),
     (token, "xin.secret('token')"),
     (mod, "Code('mod')"),
     (xin.with_base(node), "with_base(Node('base'))"),
@@ -80,8 +79,8 @@ fails("/etc/x.py is neither a file of the project nor code from a node", _core.h
 sh = xin.with_base(node)
 job = sh.build("job", script=t"cat {mod} {pkg}")
 assert fields(job)["inputs"] == {"mod": "code/mod:out/mod.py", "pkg": "code/pkg"}, fields(job)
-assert fields(xin.node("/code/mod")) == {"path": "lib/mod.py", "name": "mod.py"}
-assert fields(xin.node("/code/pkg")) == {"path": "lib/pkg"}
+assert fields(xin.node("code/mod")) == {"path": "lib/mod.py", "name": "mod.py"}
+assert fields(xin.node("code/pkg")) == {"path": "lib/pkg"}
 sh.build("job2", script=t"cat {mod}")
 assert not STATE.nodes["code/mod"].also
 
@@ -120,11 +119,12 @@ assert fields(py.build("inherited", script="x", base=None))["base"] == "base"
 assert fields(py.netbuild("net", script="x"))["base"] == "base"
 fails("only a Python builder has a prelude", sh.prelude, "p", "x")
 fails("only a Python builder has a prelude", tree.builder("bin/perl").prelude, "p", "x")
-for bad in ["", "/", "a//b", "a/../b", "a b"]:
+for bad in ["", "a//b", "a/../b", "a b"]:
     fails("the id is a job id: `/`-separated segments", py.prelude, bad, "x")
 fails("the prelude is a t-string, a plain string or a file (a node), not int", py.prelude, "p", 3)
 with xin.under("lab"):
-    assert (py.prelude("p", "x").host, py.prelude("/p", "x").host) == ("lab/p", "p")
+    assert py.prelude("p", "x").host == "lab/p"
+    fails("a job id doesn't start with `/`", py.prelude, "/p", "x")
 twice = py.prelude("p", "x").prelude("q", t"y")
 assert len(twice.preludes) == 2 and twice.host == "q" and not py.preludes
 

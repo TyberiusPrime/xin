@@ -60,7 +60,7 @@ eq(render(t"{labelled} {labelled:labels}")[:2], ("$in_labelled $in_labelled_labe
 eq(render(t"{'x y':env} {3:env} {('q',)!r:env} {1.5:.2f} {'v'!r} {'ü'!a} {'t':>3}"), ("\"$p_x_y\" \"$p_3\" \"$p_q\" 1.50 'v' '\\xfc'   t", {}, {"p_x_y": "x y", "p_3": "3", "p_q": "('q',)"}, ["<env:p_x_y>", " ", "<env:p_3>", " ", "<env:p_q>", " ", "<text>", " ", "<text>", " ", "<text>", " ", "<text>"]))
 # The same expression with another value: named after its job, then numbered.
 inputs = {}
-for n in (a, b, b, xin.node("/other/b"), xin.node("/third/b")):
+for n in (a, b, b, xin.node("other/b"), xin.node("third/b")):
     _core.render(t"{n}", inputs, {})
 eq(inputs, {"n": "in/a", "b": "in/b", "b_2": "other/b", "b_3": "third/b"})
 inputs = {"xs_1": "other"}
@@ -121,44 +121,44 @@ for bad, kind in [("x", "a string"), (t"x", "a t-string"), (3, "int")]:
 for bad in [True, None, [1], b"x"]:
     fails(f"args[1] is {bad!r} ({type(bad).__name__}): an argument is a string", _core._check_args, ["x", bad])
 
-# `set`: given once, or with override.
+# `set`: a job's by its id wins over a pattern's, both over the declaration.
 job = sh.build("job", script=t"cat {a}", cpus=1, outputs=["out", "log"])
 job.set(memory="1G")
-xin.tree["jo?"].set(cpus=2, override=True)
-xin.tree["job"].set(cpus=3)
-eq((eff(job)["cpus"], eff(job)["memory"]), (2, "1G"))
-job.set(cpus=2, override=True)
+xin.tree["jo?"].set(cpus=3)
+eq((eff(job)["cpus"], eff(job)["memory"]), (3, "1G"))
+job.set(cpus=2)
 eq(eff(job)["cpus"], 2)
 assert STATE.effective(STATE.nodes["job"]) is eff(job)
-job.set(script=t"cat {b}", override=True)
+job.set(script=t"cat {b}")
 eq((eff(job)["script"], eff(job)["inputs"]), ("cat $in_b\n", {"b": "in/b"}))
 twice = sh.build("twice", script="x")
 twice.set(cpus=1)
 twice.set(cpus=1)
 eq(eff(twice)["cpus"], 1)
-fails("base=xin.CALLER is a builder's", job.set, base=xin.CALLER)
 clash = State()
 clash.nodes = {"n": _core.NodeDef("n", "build", {"cpus": 1}, ())}
-clash.add_set("n", {"cpus": 2}, False, (), exact=True)
-fails("n: cpus is set twice (rule 2; mark one `override=True`)", clash.effective, clash.nodes["n"])
-clash.sets.clear()
-clash.add_set("n", {"cpus": 2}, True, (), exact=True)
-clash.add_set("n", {"cpus": 3}, True, (), exact=True)
-fails("n: cpus is set twice", clash.effective, clash.nodes["n"])
+clash.add_set("n", {"cpus": 2}, (), exact=True)
+clash.add_set("n", {"cpus": 3}, (), exact=True)
+fails("n: cpus is set twice, differently", clash.effective, clash.nodes["n"])
 fails("'nope' is used but never declared", State().closure, ["nope"])
+# `replace` of a node that stands for its one file, a literal's too: the new one's file, whatever its name.
+old, new = xin.literal("r/old", "1", filename="a.toml"), xin.literal("r/new", "2", filename="b.toml")
+user = sh.build("r/job", script="true", inputs={"x": old}).replace(old, new)
+eq(eff(user)["inputs"], {"x": "r/new:out/b.toml"})
 
 # `under`.
 lab = xin.project.store("lab", "/lab")
 with xin.under("u", base=b, store=lab):
-    caller = xin.with_base(xin.CALLER)
-    inner = caller.build("x", script="x")
+    inner = xin.build("x", script="x")
     assert (inner.id, eff(inner)["base"], eff(inner)["store"].name) == ("u/x", "in/b", "lab")
     with xin.under("v", base=a):
-        eq((xin.node("y").id, xin.node("/y").id, eff(caller.build("z", script="x"))["base"]), ("u/v/y", "y", "in/a"))
+        eq((xin.node("y").id, eff(xin.build("z", script="x"))["base"]), ("u/v/y", "in/a"))
+        eq(eff(sh.build("given", script="x"))["base"], "in/a")  # a library's own is a default
         eq(xin.tree["*"].pattern, "u/v/*")
     with xin.under(base=a):
         eq(xin.node("y").id, "u/y")
-    eq(eff(caller.build("w", script="x"))["base"], "in/b")
+        eq(eff(xin.build("over", script="x"))["base"], "in/a")
+    eq(eff(xin.build("w", script="x"))["base"], "in/b")
 eq(xin.node("y").id, "y")
 assert "store" not in eff(sh.build("plain", script="x"))
 
@@ -169,9 +169,9 @@ def under(**kw):
 
 
 srv = xin.project.remote("srv", "https://x.org", keys=["k:" + "A" * 43 + "="])
-fails("xin.under(): give a prefix, base=, store= or export=", under)
+fails("xin.under(): give a prefix, or something to change", under)
 fails("xin.under(store='srv'): a remote: outputs get there with `xin push`", under, store=srv)
-fails("not a reference: 3 (int)", under, base=3)
+fails("base is 3 (int), not a node, an output", under, base=3)
 fails("maps 'plots', but nothing inside exported to it", under, export={"plots": False, "*": True})
 fails("`**` only as a whole segment", lambda: xin.tree["a**"])
 
@@ -185,7 +185,7 @@ def exported(f):
         f()
         for name in STATE.unexports:
             assert name in STATE.exports, name
-        return {name: STATE._export(name) for name in sorted(STATE.exports)}
+        return {name: {as_: sorted(r.outputs) for as_, r in STATE._export(name).items()} for name in sorted(STATE.exports)}
     finally:
         STATE.exports, STATE.unexports = kept
 

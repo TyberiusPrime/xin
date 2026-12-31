@@ -33,6 +33,9 @@ written automatically. Its known problems are each dealt with:
 - *It hides what's going on*: every entry says which jobs used it, and every snapshot records
   the lock before and after the build.
 
+A project [nested](../../how-to/combine-projects/) in yours keeps its own lock, also for the pins your
+build makes for it. Only what you change in it is pinned in yours: that project alone never has such a job.
+
 To make a pin explicit, copy it into the program (`sha256=`, `rev=`, `oh=`): the lock entry
 is then not needed.
 

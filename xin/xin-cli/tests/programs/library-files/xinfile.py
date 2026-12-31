@@ -50,7 +50,7 @@ fails("a path next to the code", xin.literal, "l", t"{xin.here('x')}")
 # Files of the project.
 assert fields(xin.ingest("./data//a.txt")) == {"path": "data/a.txt", "name": "a.txt"}
 with xin.under("prefix"):
-    assert xin.ingest("data/a.txt").id == "data/a.txt"
+    assert xin.ingest("data/a.txt").id == "prefix/data/a.txt"
     assert xin.ingest("raw", "data").id == "prefix/raw"
 assert fields(xin.ingest("link", pathlib.Path("data/link.txt"))) == {"path": "data/link.txt", "name": "link.txt"}
 assert fields(xin.reference("ref", "data/a.txt", name="b.txt")) == {"path": "data/a.txt", "name": "b.txt"}
@@ -102,7 +102,7 @@ data = xin.ingest("data")
 def script(n):
     """What the job runs, without the helpers in front."""
     long = fields(n).get("inputs", {}).get("script")  # a long one is a literal
-    code = fields(xin.node("/" + long))["files"]["script.sh"] if long else fields(n)["script"]
+    code = fields(xin.node(long))["files"]["script.sh"] if long else fields(n)["script"]
     return code.partition("exit 1\n  fi\n}\n")[2]
 
 

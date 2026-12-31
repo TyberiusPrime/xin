@@ -76,7 +76,7 @@ def build_text(
     *,
     filename: str | None = None,
     executable: bool | Sequence[str] = False,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node
 ```
@@ -121,7 +121,7 @@ def symlink_join(
     id: str,
     nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
     *,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> Node
 ```
@@ -151,7 +151,7 @@ def pick_file(
     file: Node | Output | SubPath,
     *,
     name: str | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
     export: Export = False,
 ) -> SubPath
 ```

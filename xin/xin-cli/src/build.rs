@@ -3,6 +3,7 @@
 
 use crate::format::{Block, duration, human, outs, short, status};
 use std::cell::{Cell, RefCell};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -170,6 +171,16 @@ pub(crate) struct Rounds<'a> {
     /// Held (shared) while the program's builds evaluate: they may be using an ephemeral
     /// job's outputs, which the build's versions then leave alone (D-151).
     busy: RwLock<()>,
+    /// For the program of a project nested in ours (D-205).
+    nested: Option<NestedIn>,
+}
+
+/// The builds of a nested project's program (D-205) are ours: in our store.
+struct NestedIn {
+    /// Our project root, which is registered in the stores used.
+    outer: PathBuf,
+    /// The nested project's own store, looked into first of the attached ones.
+    store: Option<PathBuf>,
 }
 
 impl<'a> Rounds<'a> {
@@ -187,6 +198,38 @@ impl<'a> Rounds<'a> {
             built: Mutex::default(),
             built_for: Mutex::default(),
             busy: RwLock::default(),
+            nested: None,
+        }
+    }
+
+    pub(crate) fn store(&self) -> &'a Store {
+        self.store
+    }
+
+    /// For the program of the project in `root`, nested in ours (D-205), with a store of its own
+    /// or not.
+    pub(crate) fn nested(&self, root: PathBuf, store: Option<PathBuf>) -> Rounds<'a> {
+        let outer = self
+            .nested
+            .as_ref()
+            .map_or(&self.root, |n| &n.outer)
+            .clone();
+        Rounds {
+            nested: Some(NestedIn { outer, store }),
+            ..Rounds::new(self.sup, self.store, root, self.budget.clone())
+        }
+    }
+
+    /// What was built for the program of the project nested below `id` was built for ours.
+    pub(crate) fn take_builds_of(&self, id: &str, nested: &Rounds) {
+        let theirs = std::mem::take(&mut *guard(&nested.built));
+        let mut ours = guard(&self.built);
+        for (job, st) in theirs.nodes {
+            ours.nodes.entry(format!("{id}/{job}")).or_insert(st);
+        }
+        for (job, keys) in theirs.lock_used {
+            let used = ours.lock_used.entry(format!("{id}/{job}")).or_default();
+            used.extend(keys);
         }
     }
 
@@ -342,7 +385,7 @@ impl<'a> Rounds<'a> {
     /// last version failed. What settles is kept for the snapshot (D-145).
     fn evaluate(
         &self,
-        g: Graph,
+        mut g: Graph,
         export: &str,
         stop: &AtomicBool,
         watch: Option<&mut dyn xin_graph::eval::Watch>,
@@ -362,6 +405,18 @@ impl<'a> Rounds<'a> {
         };
         let targets = [export.to_owned()];
         let (store, root) = (self.store, self.root.as_path());
+        if let Some(path) = self.nested.as_ref().and_then(|n| n.store.clone()) {
+            g.stores.insert(
+                0,
+                xin_graph::format::StoreDecl {
+                    name: format!("its-own-{}", g.stores.len()),
+                    path,
+                    id: None,
+                    aliases: vec![],
+                },
+            );
+        }
+        let home = self.nested.as_ref().map_or(root, |n| &n.outer);
         let attached = g.open_stores(root, store).map_err(|e| e.to_string())?;
         let open = g.open_remotes(&xin_remote::default_marks_dir());
         let remotes = xin_graph::world::tiers(&open);
@@ -402,10 +457,13 @@ impl<'a> Rounds<'a> {
             live: RefCell::new(None),
             journal: RefCell::new(None),
             current: RefCell::new(first.graph.clone()),
+            twins: RefCell::default(),
+            told: RefCell::default(),
             before: RefCell::new(snapshot::Before::new(store)),
             start_again: Cell::new(false),
             rounds: None,
             for_program: true,
+            home,
         };
         let r = xin_graph::eval::evaluate_versions(
             &ecx,
@@ -433,7 +491,7 @@ impl<'a> Rounds<'a> {
                 report.done(version, eval)
             },
         );
-        refresh_roots(store, &attached, root, &report.current.borrow());
+        refresh_roots(store, &attached, home, &report.current.borrow());
         r.map_err(|e| e.to_string())?;
         Ok(report.failed_nodes.get())
     }
@@ -723,10 +781,13 @@ fn run(
             live: RefCell::new(None),
             journal: RefCell::new(None),
             current: RefCell::new(first.graph.clone()),
+            twins: RefCell::default(),
+            told: RefCell::default(),
             before: RefCell::new(snapshot::Before::new(&store)),
             start_again: Cell::new(false),
             rounds: Some(&rounds),
             for_program: false,
+            home: &root,
         };
         let result = xin_graph::eval::evaluate_versions(
             &ecx,
@@ -798,6 +859,10 @@ struct Progress<'a> {
     /// The version being evaluated needs other stores or remotes: `xin watch` starts again
     /// once what runs is done (D-53).
     start_again: Cell<bool>,
+    /// Its nodes with one recipe under several ids (D-201).
+    twins: RefCell<BTreeMap<String, Arc<Vec<String>>>>,
+    /// Those that have their line, by their first id: whether it went well.
+    told: RefCell<BTreeMap<String, bool>>,
     /// What each job gave before, to say when a job that ran gave the same outputs again.
     before: RefCell<snapshot::Before<'a>>,
     /// The program's builds: what they built goes into each version's snapshot (D-145).
@@ -805,6 +870,9 @@ struct Progress<'a> {
     /// A build for the program's reads or editors: its runs may end up in no snapshot, so its
     /// `built` lines name the ih (D-153).
     for_program: bool,
+    /// The project root the stores know us by: `root`, but for a nested project's (D-205), which
+    /// gets no view either.
+    home: &'a Path,
 }
 
 impl Progress<'_> {
@@ -819,7 +887,9 @@ impl Progress<'_> {
         {
             eprintln!("xin: {id}: can't write to the snapshot's journal: {e}");
         }
-        if !(self.how.quiet && unremarkable(st)) {
+        if !(self.how.quiet && unremarkable(st))
+            && let Some(line) = self.once(id, st, line)
+        {
             println!("{}", style::status(&line));
         }
         // Its results can be looked at now, not only when the whole graph is done.
@@ -830,11 +900,38 @@ impl Progress<'_> {
         }
     }
 
+    /// The line of a job whose recipe has several ids (D-201): one for all of them, with their
+    /// number. `None` for the others, unless something else happened to them.
+    fn once(&self, id: &str, st: &Status, line: String) -> Option<String> {
+        let twins = self.twins.borrow();
+        let Some(ids) = twins.get(id) else {
+            return Some(line);
+        };
+        // Whose fault it is differs.
+        if matches!(st, Status::Skipped { .. }) {
+            return Some(line);
+        }
+        match self.told.borrow_mut().entry(ids[0].clone()) {
+            Entry::Vacant(e) => {
+                e.insert(st.ok());
+                let (first, rest) = line.split_at(line.find('\n').unwrap_or(line.len()));
+                Some(format!("{first}  ({} ids){rest}", ids.len()))
+            }
+            Entry::Occupied(e) if *e.get() == st.ok() => None,
+            Entry::Occupied(_) => Some(line),
+        }
+    }
+
     /// A version started: a new result view.
     fn started(&self, version: &Version, carried: &[Carried]) {
         self.status.version_started();
         self.start_again.set(version.starts_nothing);
         self.current.replace(version.graph.clone());
+        // An error here is one of the evaluation's, which says it.
+        *self.twins.borrow_mut() =
+            xin_graph::format::twins(&version.graph, version.targets.as_deref())
+                .unwrap_or_default();
+        self.told.borrow_mut().clear();
         self.before.borrow_mut().refresh();
         *self.journal.borrow_mut() = version.snapshot.and_then(|snap| {
             self.store
@@ -844,6 +941,9 @@ impl Progress<'_> {
         });
         let mut live = self.live.borrow_mut();
         *live = None;
+        if self.home != self.root {
+            return;
+        }
         let t = match version.graph.target(self.targets) {
             Ok(t) => t,
             Err(e) => {
@@ -889,7 +989,7 @@ impl Progress<'_> {
             }
             return Ok(());
         }
-        refresh_roots(store, self.attached, self.root, &version.graph);
+        refresh_roots(store, self.attached, self.home, &version.graph);
         let view = match self.live.borrow_mut().take() {
             Some(l) => Some(
                 l.finish(store, &eval)

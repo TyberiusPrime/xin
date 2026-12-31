@@ -90,8 +90,8 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         Some(&["which language is 'run'? pass lang="]),
     ),
     (
-        "caller-without-base",
-        Some(&["qc/count: no base: it takes the caller's"]),
+        "library-without-base",
+        Some(&["with xin.under(…, base=base):` around the call"]),
     ),
     (
         "changed-after-read",
@@ -103,7 +103,11 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ),
     (
         "conflict",
-        Some(&["a/one: cpus is set twice", "xinfile.py:3", "xinfile.py:4"]),
+        Some(&[
+            "a/one: cpus is set twice, differently, and neither wins",
+            "xinfile.py:4",
+            "xinfile.py:5",
+        ]),
     ),
     (
         "dangling",
@@ -1249,6 +1253,95 @@ fn configure_fetch_twice() {
     );
 }
 
+/// `export(name=)`: results have names of their own (D-204).
+#[test]
+fn exports_name_their_results() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    let head = r#"import xin
+a = xin.ingest("raw/a", "a.txt")
+b = xin.literal("deep/b", "b\n")
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        let graph: String = fs::read_to_string(dir.join("xin.json"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        (o.status.success(), text(&o), graph)
+    };
+    let (ok, out, graph) = eval(
+        r#"
+a.export(name="counts").export("qc", name="tables/a").export("qc")
+with xin.under("lib"):
+    b.out("out").export(name="b")
+xin.export("all", xin.exports["default"], xin.exports["qc"])
+xin.unexport("all", a)
+b.export("two", name="x")
+b.export("two", name="y")
+xin.unexport("two", xin.exports["one"])
+b.export("one", name="x")
+"#,
+    );
+    assert!(ok, "{out}");
+    for want in [
+        r#""default":{"counts":{"job":"raw/a","outputs":["out"]},"lib/b":{"job":"deep/b","outputs":["out"]}}"#,
+        r#""qc":{"raw/a":["out"],"tables/a":{"job":"raw/a","outputs":["out"]}}"#,
+        r#""all":{"lib/b":{"job":"deep/b","outputs":["out"]}}"#,
+        r#""two":{"y":{"job":"deep/b","outputs":["out"]}}"#,
+    ] {
+        assert!(graph.contains(want), "{want}: {graph}");
+    }
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("results/counts/a.txt")).unwrap(),
+        "a"
+    );
+    assert!(fs::exists(dir.join("results/lib/b")).unwrap());
+    assert!(!fs::exists(dir.join("results/raw")).unwrap());
+    let o = xin(dir, &["build", "qc", "deep/b"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(fs::exists(dir.join("results-adhoc/tables/a/a.txt")).unwrap());
+    let o = xin(dir, &["job", "show", "raw/a"]);
+    assert!(
+        text(&o).contains("exports  default as counts, qc as raw/a and tables/a"),
+        "{}",
+        text(&o)
+    );
+
+    for (program, says) in [
+        (
+            "a.export(name='n')\nb.export(name='n')",
+            &[
+                "export 'default': two results are named 'n', the jobs raw/a and deep/b",
+                "xinfile.py:4",
+                "xinfile.py:5",
+            ][..],
+        ),
+        (
+            "a.export(name='n')\nb.export(name='n/m')",
+            &["'n/m' lies inside 'n'"],
+        ),
+        ("a.export(name='/n')", &["doesn't start with `/`"]),
+        (
+            "a.export(name='n m')",
+            &["Node('raw/a').export('n m'): want the result's name"],
+        ),
+    ] {
+        let (ok, out, _) = eval(program);
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
+}
+
 /// `export=` on every kind of node, and `node.export()` (D-90).
 #[test]
 fn export_from_any_node() {
@@ -1263,10 +1356,10 @@ fn export_from_any_node() {
         r#"import xin
 p = xin.flake("nixpkgs", "github:a/b")
 p.pkg("hello", export=True)
-p.with_(under="/u", allow_unfree=True).pkg("jq").export("tools")
+p.with_(under="u", allow_unfree=True).pkg("jq").export("tools")
 p.pkg("curl").export(True)
 p.pkg("wget").export(False)
-p.expr("/tools/e", "pkgs: pkgs.hello", export="tools")
+p.expr("tools/e", "pkgs: pkgs.hello", export="tools")
 xin.nix("x/hi", flake=p, attr="hello", export="tools")
 xin.ingest("a.txt", export=True)
 xin.reference("r", "a.txt").export()
@@ -1490,7 +1583,7 @@ fn package_sets() {
         ),
         (
             "xin.flake('flakes/caveman', 'github:a/b')",
-            "caveman.source_node() (at /flakes/caveman)",
+            "caveman.source_node() (at flakes/caveman)",
         ),
         ("xin.flake('ext', '')", "the second argument is a flake url"),
         (
@@ -1508,17 +1601,17 @@ fn package_sets() {
         );
     }
 
-    // Ids: `/<flake name>/<attr>`, `under=` absolute or relative to `xin.under`; the default
-    // package at `/<flake name>`.
+    // Ids: `<flake name>/<attr>`, `under=` instead of the flake name, below `xin.under`; the default
+    // package at `<flake name>`.
     fs::write(
         dir.join("xinfile.py"),
         r#"import xin
 p = xin.flake("ext", "github:a/b")
 p.pkg()
 p.source_node()
-p.source_node(id="/src")
+p.source_node(id="src")
 p.pkg("tool")
-p.with_(under="/mine").pkg("a.b")
+p.with_(under="mine").pkg("a.b")
 with xin.under("lib"):
     p.with_(under="rel", config={"x": 1}).pkg("tool")
 "#,
@@ -1572,16 +1665,16 @@ with xin.under("lib"):
         r#"import xin
 p = xin.flake("ext", "./flakes/ext")
 xin.export("default", p.pkg("tool"))
-patched = p.with_(under="/patched", overlays=[t"final: prev: {{ msg = {'patched, '} + builtins.readFile inputs.msg; }}"],
+patched = p.with_(under="patched", overlays=[t"final: prev: {{ msg = {'patched, '} + builtins.readFile inputs.msg; }}"],
                   inputs={"msg": xin.ingest("msg")})
 xin.export("default", patched.pkg("tool"))
-xin.export("config", p.with_(under="/c", config={"x": True}).pkg("tool"))
-written = p.with_(under="/written", overlays=["final: prev: { msg = builtins.readFile inputs.msg; }"],
+xin.export("config", p.with_(under="c", config={"x": True}).pkg("tool"))
+written = p.with_(under="written", overlays=["final: prev: { msg = builtins.readFile inputs.msg; }"],
                   inputs={"msg": xin.literal("text", "a literal's file")})
 xin.export("default", written.pkg("tool"))
 plain = xin.flake("plain", "./flakes/plain")
 xin.export("plain-tool", plain.pkg("tool"))
-xin.export("plain-ov", plain.with_(under="/o", overlays=["final: prev: { }"]).pkg("tool"))
+xin.export("plain-ov", plain.with_(under="o", overlays=["final: prev: { }"]).pkg("tool"))
 plain.pkg(export="plain-default")
 plain.source_node(export="source")
 "#,
@@ -2253,9 +2346,9 @@ a, b, python = (sh.build(x, script=t"true") for x in ["tools/a", "tools/b", "pyt
 py = sh.builder(python, "bin/python3")
 sh.build("added", script=t"true", export=True).set(path=[a, b.out("out")])
 sh.build("one", script=t"true", export=True).set(path=a)
-sh.build("replaced", script=t"true", path=[a], export=True).set(path=[b], override=True)
-sh.build("used", script=t"cat {{a}}/x", path=[a], export=True).set(path=[b], override=True)
-sh.build("script", script=t"cat {{a}}/x", path=[b], export=True).set(path=[a], script=t"cat {{b}}/x", override=True)
+sh.build("replaced", script=t"true", path=[a], export=True).set(path=[b])
+sh.build("used", script=t"cat {{a}}/x", path=[a], export=True).set(path=[b])
+sh.build("script", script=t"cat {{a}}/x", path=[b], export=True).set(path=[a], script=t"cat {{b}}/x")
 py.build("py", script=t"print({{a}})", export=True)
 xin.tree["p?"].set(path=[b])
 sh.build("twice", script=t"true", export=True).set(path=[a]).set(path=[xin.node("tools/a")])
@@ -2576,7 +2669,7 @@ sh.build("awk", script="  awk '{ print $1 }' $in_d > out.txt", inputs={"d": data
 py = sh.builder(xin.ingest("base"), "bin/python3")
 py.build("py", script="print({1: 2})")
 sh.build("later", script=t"echo {data}")
-xin.tree["later"].set(script="echo set", override=True)
+xin.tree["later"].set(script="echo set")
 "#,
     )
     .unwrap();
@@ -2601,6 +2694,1010 @@ xin.tree["later"].set(script="echo set", override=True)
         "{}",
         text(&o)
     );
+}
+
+/// `set(path=…)` takes what `path=` of a build takes (D-199): the new tools become inputs, those
+/// only the old `path=` brought in go, and a builder's own tools stay first.
+#[test]
+fn set_path() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+old, new, other = (xin.ingest(f"{v}/tool", "base") for v in ("old", "new", "other"))
+one, two = xin.ingest("one", "base"), xin.ingest("two", "base")
+py = sh.builder(xin.ingest("python", "base"), "bin/python3")
+
+sh.build("list", script=t"true", path=[one]).set(path=[two, one])
+sh.build("single", script=t"true", path=one).set(path=two)
+sh.build("none-before", script=t"true").set(path=[two])
+sh.build("name", script=t"true", path=[one, two]).set(path="two")
+sh.build("in-script", script=t"{one}/bin/x", path=[one]).set(path=[two])
+sh.build("explicit", script=t"true", inputs={"x": one}, path=[one]).set(path=[two])
+sh.build("with-script", script=t"{one}/bin/x", path=[one]).set(script=t"{two}/bin/y", path=[two])
+py.build("python-job", script=t"1", path=[one]).set(path=[two])
+py.build("python-script", script=t"1", path=[one]).set(script=t"{one}", path=[two])
+
+# Two nodes whose ids end the same are two inputs, not one.
+sh.build("same-name", script=t"{old}/bin/x", path=[one]).set(path=[new, other])
+tool = old
+sh.build("same-name-declared", script=t"{tool}/bin/x", path=[new])
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for (id, inputs, path) in [
+        ("list", r#"{"one":"one","two":"two"}"#, r#"["two","one"]"#),
+        ("single", r#"{"two":"two"}"#, r#"["two"]"#),
+        ("none-before", r#"{"two":"two"}"#, r#"["two"]"#),
+        ("name", r#"{"two":"two"}"#, r#"["two"]"#),
+        ("in-script", r#"{"one":"one","two":"two"}"#, r#"["two"]"#),
+        ("explicit", r#"{"two":"two","x":"one"}"#, r#"["two"]"#),
+        ("with-script", r#"{"two":"two"}"#, r#"["two"]"#),
+        (
+            "python-job",
+            r#"{"builder":"python","two":"two"}"#,
+            r#"["builder","two"]"#,
+        ),
+        (
+            "python-script",
+            r#"{"builder":"python","one":"one","two":"two"}"#,
+            r#"["builder","two"]"#,
+        ),
+        (
+            "same-name",
+            r#"{"old":"old/tool","tool":"new/tool","tool_2":"other/tool"}"#,
+            r#"["tool","tool_2"]"#,
+        ),
+        (
+            "same-name-declared",
+            r#"{"tool":"old/tool","tool_2":"new/tool"}"#,
+            r#"["tool_2"]"#,
+        ),
+    ] {
+        let node = &graph[graph.find("\n  \"nodes\"").unwrap()..];
+        let node = &node[node.find(&format!("\n    \"{id}\": {{")).unwrap() + 5..];
+        let node = &node[..node.find("\n    },").unwrap_or(node.len())];
+        let compact: String = node.split_whitespace().collect();
+        assert!(
+            compact.contains(&format!(r#""inputs":{inputs},"path":{path}"#)),
+            "{id}: {node}"
+        );
+    }
+
+    // What isn't a tool is an error that names the job and the line, not a TypeError.
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nb = xin.ingest(\"base\")\nxin.build(\"x\", base=b, script=t\"true\").set(path=[3])\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(
+        !o.status.success() && text(&o).contains("x: path[0] is 3 (int), not a node"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// `set` with functions, and who wins without `override=` (D-200).
+#[test]
+fn set_functions_and_who_wins() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("inner.py"),
+        r#"import xin
+
+
+def tune(at):
+    xin.node(at).set(cpus=2, memory="2G", env=lambda old: old | {"BY": old.get("BY", "") + "inner "})
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("lib.py"),
+        r#"import inner
+import xin
+
+
+def tune(at, env=True):
+    inner.tune(at)
+    xin.tree[at.rsplit("/", 1)[0] + "/*"].set(cpus=3)
+    if env:
+        xin.node(at).set(env=lambda old: old | {"BY": old.get("BY", "") + "lib "})
+
+
+def call(fn):
+    fn()
+
+
+def swap(at, old, new):
+    xin.node(at).replace(old, new)
+
+
+async def later(at):
+    await xin.read(xin.ingest("r", "a.txt"))
+    xin.node(at).set(cpus=5)
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("a.txt"), "x\n").unwrap();
+    let head = r#"import asyncio
+
+import xin
+
+xin.use("inner.py")
+xin.use("lib.py")
+import lib
+
+sh = xin.with_base(xin.ingest("base"))
+one, two, three = (xin.ingest(n, "base") for n in ("one", "two", "three"))
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let compact = |id: &str, at: &str| {
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let section = &graph[graph.find(&format!("\n  \"{at}\": {{")).unwrap()..];
+        let node = &section[section.find(&format!("\n    \"{id}\": {{")).unwrap() + 5..];
+        let node = &node[..node.find("\n    }").unwrap_or(node.len())];
+        node.split_whitespace().collect::<String>()
+    };
+
+    let (ok, out) = eval(
+        r#"
+job = sh.build("env", script=t"echo {'x':env}", env={"LC_ALL": "C"})
+job.set(env=lambda old: old | {"X": "1"})
+sh.build("no-env", script=t"true")
+xin.tree["*env"].set(env=lambda old: {**old, "Y": "2"})
+sh.build("plain-env", script=t"echo {'x':env}", env={"LC_ALL": "C"}).set(env={"X": "1"})
+
+# The script's inputs and the builder's tools are not the function's business; nodes are nodes.
+py = sh.builder(three, "bin/python3")
+py.build("python", script=t"{one}", path=[one], inputs={"d": two}).set(
+    path=lambda old: [t for t in old if t != one] + [two],
+    inputs=lambda old: {"e": old["d"]} if list(old) == ["d"] else old["wrong"],
+)
+sh.build("inputs", script=t"{one}", path=[two], inputs={"d": two}).set(inputs={"e": three})
+sh.build("same-name", script=t"{one}", inputs={"one": one}).set(inputs={})
+sh.build("swap", script=t"{one}").set(inputs={"one": two})
+# Declared by the function itself.
+sh.build("new-node", script=t"true").set(path=lambda old: [xin.ingest("made/late", "base")])
+sh.build("scalars", script=t"true", cpus=2).set(cpus=lambda old: old * 2, memory=lambda old: old or "1G")
+sh.build("base-fn", script=t"true").set(base=lambda old: two if old == xin.node("base") else 1)
+
+# Library against library against project, whatever the order.
+for at in ["lib/a", "lib/b", "lib/c"]:
+    sh.build(at, script=t"true", cpus=1)
+xin.tree["lib/*"].set(memory="9G")
+xin.node("lib/b").set(cpus=4, env={"BY": "project"})
+for at in ["lib/a", "lib/b", "lib/c"]:
+    lib.tune(at, env=at != "lib/c")
+xin.node("lib/c").set(env=lambda old: old | {"BY": old["BY"] + "project"})
+
+# A function of the program is the program's, whoever calls it.
+sh.build("back/a", script=t"true")
+lib.tune("back/a")
+lib.call(lambda: xin.node("back/a").set(cpus=7))
+
+# The args go with the script they came with.
+sh.build("args", script=t"true", args=["declared"])
+xin.tree["arg?"].set(script=t"glob", args=["glob"])
+xin.node("args").set(script=t"exact")
+
+sh.build("swapped/a", script=t"{one}")
+xin.tree["swapped/*"].replace(one, three)
+lib.swap("swapped/a", one, two)
+
+sh.build("task/a", script=t"true")
+sh.build("task/b", script=t"true")
+
+
+async def grow(name):
+    await xin.read(xin.ingest("r", "a.txt"))
+    xin.node("task/b").set(env=lambda old: old | {name: "1"})
+
+
+async def main():
+    # Started from the program, but the library's code: the program wins.
+    xin.node("task/a").set(cpus=6)
+    await asyncio.gather(lib.later("task/a"), grow("A"), grow("B"))
+"#,
+    );
+    assert!(ok, "{out}");
+    for (id, has) in [
+        ("env", r#""env":{"LC_ALL":"C","X":"1","Y":"2","p_x":"x"}"#),
+        ("no-env", r#""env":{"Y":"2"}"#),
+        // Without a function: what `env=` gave goes, the script's stays.
+        ("plain-env", r#""env":{"X":"1","p_x":"x"}"#),
+        (
+            "python",
+            r#""inputs":{"builder":"three","e":"two","one":"one"},"path":["builder","e"]"#,
+        ),
+        (
+            "inputs",
+            r#""inputs":{"e":"three","one":"one","two":"two"},"path":["two"]"#,
+        ),
+        ("same-name", r#""inputs":{"one":"one"}"#),
+        ("swap", r#""inputs":{"one":"two"}"#),
+        ("new-node", r#""inputs":{"late":"made/late"}"#),
+        ("scalars", r#""cpus":4,"memory":"1G""#),
+        ("base-fn", r#""base":"two""#),
+        // The outer library's glob wins over the inner one's id; the project over both.
+        ("lib/a", r#""env":{"BY":"innerlib"}"#),
+        ("lib/a", r#""cpus":3,"memory":"9G""#),
+        ("lib/b", r#""env":{"BY":"project"}"#),
+        ("lib/b", r#""cpus":4"#),
+        ("lib/c", r#""env":{"BY":"innerproject"}"#),
+        ("back/a", r#""cpus":7"#),
+        ("args", r#""script":"exact\n""#),
+        ("swapped/a", r#""inputs":{"one":"three"}"#),
+        ("task/a", r#""cpus":6"#),
+        ("task/b", r#""env":{"A":"1","B":"1"}"#),
+    ] {
+        let node = compact(id, "nodes");
+        assert!(node.contains(has), "{id}: {has}: {node}");
+    }
+    assert!(!compact("args", "nodes").contains("args\":["));
+    // Who gave each field its value, for `xin job show`.
+    assert_eq!(
+        compact("lib/a", "changes"),
+        r#""lib/a":{"cpus":["lib.py:7"],"env":["inner.py:5","lib.py:9"],"memory":["xinfile.py:35"]"#
+    );
+
+    let job = r#"sh.build("j", script=t"true", env={"A": "1"}, cpus=1)
+"#;
+    for (program, says) in [
+        (
+            r#"xin.node("j").set(cpus=2, override=True)"#,
+            &["j: set has no override= any more", "xinfile.py:12"][..],
+        ),
+        (
+            r#"xin.node("j").set(cpus=2).set(cpus=3)"#,
+            &[
+                "j: cpus is set twice, differently, and neither wins",
+                "cpus = 2:",
+                "cpus = 3:",
+            ],
+        ),
+        (
+            r#"xin.node("j").set(script=lambda old: old)"#,
+            &["j: script= can't be a function", "replace(old, new)"],
+        ),
+        (
+            r#"xin.tree["*"].set(env=lambda old: old.update(X="1"))"#, // skips the ingests
+            &["j: env: the function given to `set` returned None"],
+        ),
+        (
+            r#"xin.node("j").set(env=lambda old: old.update(X="1"))"#,
+            &[
+                "j: env: the function given to `set` returned None for {'A': '1', 'X': '1'}: does it `return`?",
+                "xinfile.py:12",
+            ],
+        ),
+        (
+            r#"xin.node("j").set(memory=lambda old: old * 2)"#,
+            &[
+                "j: memory: the function given to `set` failed on None: TypeError",
+                "xinfile.py:12",
+            ],
+        ),
+        (
+            r#"xin.node("j").set(path=lambda old: [3])"#,
+            &["j: path[0] is 3 (int), not a node", "xinfile.py:12"],
+        ),
+        (
+            r#"xin.node("j").set(pathh=lambda old: old)"#,
+            &["j: unknown field 'pathh' for a node of kind build"],
+        ),
+        (
+            r#"xin.node("j").set(cpus=lambda old: xin.node("j").set(memory="1G") and 1)"#,
+            &["set inside a function given to `set`"],
+        ),
+        (
+            r#"
+async def add(name):
+    await xin.read(xin.ingest("r", "a.txt"))
+    xin.node("j").set(path=lambda old: [*old, name])
+
+async def main():
+    await asyncio.gather(add(one), add(two))"#,
+            &[
+                "j: path is changed by functions in several tasks",
+                "xinfile.py:15",
+            ],
+        ),
+    ] {
+        let (ok, out) = eval(&format!("{job}{program}\n"));
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
+}
+
+/// `clone` (D-200): a copy as the job is now, after which each goes its own way.
+#[test]
+fn clone_of_a_job_and_of_a_subtree() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for d in ["base", "old", "new", "third"] {
+        fs::create_dir(dir.join(d)).unwrap();
+    }
+    for f in ["a.txt", "b.txt"] {
+        fs::write(dir.join(f), "x\n").unwrap();
+    }
+    let head = r#"import xin
+
+base = xin.ingest("base")
+sh = xin.with_base(base)
+old, new, third = (xin.ingest(f"{v}/tool", v) for v in ("old", "new", "third"))
+a, b = xin.ingest("a.txt"), xin.ingest("b.txt")
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let node = |id: &str| {
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let node = &graph[graph.find("\n  \"nodes\"").unwrap()..];
+        let node = &node[node
+            .find(&format!("\n    \"{id}\": {{"))
+            .unwrap_or_else(|| panic!("no {id}"))
+            + 5..];
+        let node = &node[..node.find("\n    }").unwrap_or(node.len())];
+        let node: String = node.split_whitespace().collect();
+        node[node.find(':').unwrap()..].to_owned()
+    };
+
+    let (ok, out) = eval(
+        r#"
+# A subtree: its copies use each other, and share what is outside.
+with xin.under("qc/a"):
+    count = sh.build("count", script=t"x {a}", path=[old], env={"L": "C"}, outputs=["out", "dev"])
+    sh.build("summary", script=t"y {count} {count.out('dev')}", inputs={"l": [count, a]})
+sh.build("reader", script=t"{count}")
+xin.tree["qc/a/**"].clone("qc/a_old").replace(old, new)
+
+# As it is now: what was changed is in it, once; what comes later isn't.
+one = sh.build("one", script=t"x {a}", path=[old], env={"L": "C"}, cpus=1).export()
+xin.tree["on*"].set(cpus=lambda n: n + 1)
+one.replace(old, new)
+two = one.clone("one_b")
+one.set(cpus=8)
+one.replace(a, b)
+two.set(env=lambda e: e | {"X": "1"})
+
+# A plain copy is the same recipe.
+sh.build("same", script=t"x {a}", path=[old]).clone("same_b")
+
+# `set` after `clone` starts from the clone's: its given path, not the original's.
+sh.build("p", script=t"x {a}", path=[old]).replace(old, new)
+xin.node("p").clone("p_b").set(path=lambda ps: [*ps, xin.ingest("third2/more", "base")])
+
+# A new script keeps the interpreter that `replace` gave.
+py = sh.builder(old, "bin/python3")
+py.build("py", script=t"1").replace(old, new)
+xin.node("py").clone("py_b").set(script=t"print({a})")
+
+# A copy of a copy, a relative id, patterns written later, and a file.
+with xin.under("deep"):
+    two.clone("one_c").clone("one_d")
+xin.tree["**/one_c"].set(memory="1G")
+a.clone("a_too").set(store=None)
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(!out.contains("warning"), "{out}");
+    for (id, has) in [
+        ("qc/a/count", r#""tool":"old/tool""#),
+        ("qc/a_old/count", r#""tool":"new/tool""#),
+        ("qc/a_old/count", r#""a":"a.txt:out/a.txt""#),
+        ("qc/a_old/summary", r#""l":["qc/a_old/count","#),
+        ("qc/a_old/summary", r#""qc/a_old/count:dev""#),
+        ("qc/a/summary", r#""l":["qc/a/count","#),
+        ("reader", r#""qc/a/count""#),
+        ("one", r#""cpus":8"#),
+        ("one", r#""b.txt:out/b.txt""#),
+        ("one_b", r#""cpus":2"#),
+        ("one_b", r#""a.txt:out/a.txt""#),
+        ("one_b", r#""tool":"new/tool""#),
+        ("one_b", r#""env":{"L":"C","X":"1"}"#),
+        ("p_b", r#""tool":"new/tool""#),
+        ("p_b", r#"third2/more"#),
+        ("py_b", "new/tool"),
+        ("deep/one_c", r#""memory":"1G""#),
+        ("deep/one_c", r#""X":"1""#),
+        ("deep/one_d", r#""X":"1""#),
+    ] {
+        assert!(node(id).contains(has), "{id}: {has}\n{}", node(id));
+    }
+    assert!(!node("py_b").contains("old/tool"), "{}", node("py_b"));
+    let copy = node("deep/one_d");
+    assert!(!copy.contains("memory"), "{copy}");
+    assert_eq!(node("same"), node("same_b"));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let exports = &graph[graph.find("\n  \"exports\"").unwrap()..];
+    assert!(!exports[..exports.find("\n  }").unwrap()].contains("one_b"));
+
+    for (program, want) in [
+        (
+            "sh.build('x', script=t'true')\nsh.build('y', script=t'false')\nxin.node('x').clone('y')\n",
+            "y is taken already",
+        ),
+        (
+            "xin.node('nope').clone('y')\n",
+            "nope isn't declared (yet), so there is nothing to clone",
+        ),
+        (
+            "xin.node('a.txt').clone('a.txt')\n",
+            "a clone needs an id of its own",
+        ),
+        ("a.clone('*')\n", "want the copy's job id"),
+        (
+            "xin.tree['x/**'].clone('y')\n",
+            "clone the jobs after declaring them",
+        ),
+        (
+            "xin.tree['x/*'].clone('y')\n",
+            "a group of jobs is cloned by its prefix",
+        ),
+        (
+            "sh.build('x', script=t'true').set(cpus=lambda n: a.clone('q') and 1)\n",
+            "inside a function given to `set`",
+        ),
+        (
+            "sh.build('x', script=t'true').clone('y').set(cpus='many')\n",
+            "as a copy of x, declared",
+        ),
+    ] {
+        let (ok, out) = eval(program);
+        assert!(!ok && out.contains(want), "{program}\n{out}");
+    }
+}
+
+/// `under` (D-203): a prefix and a `set` for what is declared inside.
+#[test]
+fn under_changes_what_is_declared_inside() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for d in ["base", "libbase", "old", "new", "third", "lib"] {
+        fs::create_dir(dir.join(d)).unwrap();
+        fs::write(dir.join(d).join("f"), d).unwrap();
+    }
+    fs::write(
+        dir.join("lib/lib.py"),
+        r#"import xin
+
+def own_base(): return xin.ingest("own_base", "libbase")
+def tool(): return xin.ingest("tool", "old")
+
+def bare(): return xin.build("bare", script=t"{tool()}/f", cpus=1)
+
+def own():
+    sh = xin.with_base(own_base)
+    j = sh.build("own", script=t"true", path=[tool()], memory="1G")
+    xin.node("own").set(timeout="1m", cpus=3)
+    return j
+
+def built_tool(): return xin.with_base(own_base).build("btool", script=t"echo tool")
+def uses_built(): return xin.build("uses", script=t"{built_tool()}/x")
+
+def nested():
+    with xin.under("in", cpus=5, env={"WHO": "lib"}):
+        bare()
+"#,
+    )
+    .unwrap();
+    let head = r#"import xin
+xin.use("lib/lib.py")
+import lib
+base, new, third = (xin.ingest(d) for d in ("base", "new", "third"))
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let (ok, out) = eval(
+        r#"
+sh = xin.with_base(base)
+with xin.under("a", base=base, cpus=4, replace={lib.tool(): new}):
+    lib.bare()
+    lib.own()
+sh.build("a/other", script=t"true")                 # below the prefix, declared elsewhere
+with xin.under("fn", base=base, path=lambda old: [*old, third]):
+    lib.own()
+with xin.under("plain"):
+    lib.own()
+with xin.under("outer", base=third, env={"WHO": "outer"}, memory="2G"):
+    with xin.under("inner", base=base, env=lambda old: old | {"MORE": "1"}):
+        lib.bare()
+    lib.nested()
+    xin.tree["in/*"].set(memory="3G")
+    xin.node("in/bare").set(env={"WHO": "id"})
+with xin.under("built", base=base, replace={lib.built_tool(): new}):
+    lib.uses_built()
+with xin.under("both", cpus=2):
+    lib_job = sh.build("j", script=t"true")
+with xin.under(memory="6G"):
+    with xin.under("both"):
+        sh.build("j", script=t"true")
+with xin.under("copy", cpus=9):
+    copy = xin.node("bare")                          # an id is below the prefix here too
+    lib_job.clone("j")
+
+async def main():
+    with xin.under("read", replace={third: new}):
+        d = xin.ingest("d", "old")
+        await xin.read(d, "f")
+        with xin.under("x", base=base):
+            await xin.read_dir(xin.ingest("e", "old"))
+            sh.build("k", script=t"{third}")
+"#,
+    );
+    assert!(ok, "{out}");
+    use xin_store::Value;
+    let graph = Value::decode_lenient(&fs::read(dir.join("xin.json")).unwrap()).unwrap();
+    // The value at `at` in the node `id`, as text; `None` if it isn't there.
+    let find = |id: &str, at: &str| -> Option<String> {
+        let mut v = &graph;
+        for k in ["nodes", id]
+            .into_iter()
+            .chain(at.split('/').filter(|s| !s.is_empty()))
+        {
+            v = match v {
+                Value::Object(m) => m.get(k)?,
+                Value::Array(a) => a.get(k.parse::<usize>().ok()?)?,
+                _ => return None,
+            };
+        }
+        Some(match v {
+            Value::Str(s) => s.clone(),
+            v => String::from_utf8(v.encode()).unwrap(),
+        })
+    };
+    for (id, at, want) in [
+        ("a/bare", "/drv/base", "base"),
+        ("a/bare", "/meta/resources/cpus", "4"), // over the job's own
+        ("a/bare", "/drv/inputs/tool", "new"),
+        ("a/own", "/drv/base", "base"), // over the library's default
+        ("a/own", "/meta/resources/cpus", "4"), // over the library's `set`, by id
+        ("a/own", "/meta/resources/timeout", "1m"),
+        ("a/other", "/meta/resources/cpus", "none"),
+        ("fn/own", "/drv/path/1", "third"),
+        ("plain/own", "/drv/base", "plain/own_base"),
+        ("outer/inner/bare", "/drv/base", "base"),
+        ("outer/inner/bare", "/drv/env/WHO", "outer"),
+        ("outer/inner/bare", "/drv/env/MORE", "1"),
+        ("outer/in/bare", "/drv/base", "third"),
+        ("outer/in/bare", "/meta/resources/cpus", "5"), // the library's own under
+        ("outer/in/bare", "/drv/env/WHO", "id"),        // by id over a pattern over under
+        ("outer/in/bare", "/meta/resources/memory", "3G"),
+        ("built/uses", "/drv/inputs/built_tool", "new"), // a tool that is a job, whose base is a default
+        ("both/j", "/meta/resources/cpus", "2"),         // in both
+        ("both/j", "/meta/resources/memory", "6G"),
+        ("copy/j", "/meta/resources/cpus", "9"), // a copy is declared where it is made
+        ("copy/j", "/meta/resources/memory", "6G"),
+        ("read/x/k", "/drv/inputs/third", "new"),
+    ] {
+        let node = find(id, "").unwrap_or_else(|| panic!("no {id}"));
+        assert_eq!(
+            find(id, at).as_deref().unwrap_or("none"),
+            want,
+            "{id} {at}: {node}"
+        );
+    }
+    // A default base whose place was taken isn't made, nor a tool only there to be replaced.
+    for id in ["a/own_base", "a/tool", "tool", "btool", "own_base"] {
+        assert_eq!(find(id, ""), None, "{id}");
+    }
+
+    for (program, says) in [
+        (
+            "with xin.under('q'): lib.bare()",
+            &[
+                "q/bare: no base: give base=",
+                "with xin.under(…, base=base):",
+                "xinfile.py:5",
+                "lib/lib.py:6",
+            ][..],
+        ),
+        (
+            "with xin.under('q', cpus=2): xin.ingest('d', 'old')",
+            &[
+                "xin.under('q'): cpus= fits nothing: what is declared inside is of kind ingest",
+                "xinfile.py:5",
+            ],
+        ),
+        (
+            "with xin.under('q', cpus=2): pass",
+            &["xin.under('q') declares nothing inside"],
+        ),
+        (
+            "with xin.under('q', base=base, replace={third: new}): lib.bare()",
+            &["xin.under('q'): no job declared inside uses third (no job uses it)"],
+        ),
+        (
+            "with xin.under(script=t'x'): pass",
+            &["xin.under(script=…): that is one job's"],
+        ),
+        (
+            "with xin.under('q', cpu=2): pass",
+            &["under() got an unexpected keyword argument 'cpu'. Did you mean 'cpus'?"],
+        ),
+        (
+            "with xin.under(): pass",
+            &["give a prefix, or something to change"],
+        ),
+        (
+            "with xin.under('q', base=lambda: base): lib.bare()",
+            &["q/bare: base: the function given to `set` failed on None"],
+        ),
+        (
+            // Two blocks side by side: neither is inside the other.
+            "sh = xin.with_base(base)\nfor n in 2, 3:\n    with xin.under(cpus=n): sh.build('j', script=t'true')",
+            &[
+                "j: cpus is set twice, differently, and neither wins",
+                "cpus = 2:",
+                "cpus = 3:",
+            ],
+        ),
+        (
+            "xin.tree['*'].set(cpus=2)",
+            &["'*': cpus= fits nothing: what it matches is of kind ingest"],
+        ),
+        (
+            "xin.tree['*'].set(cpu=2)",
+            &["'*': unknown field 'cpu'. Did you mean 'cpus'?"],
+        ),
+        (
+            // A job read before, then declared in an `under` that changes it.
+            "sh = xin.with_base(base)\nd = xin.ingest('d', 'old')\nasync def main():\n    await xin.read(d, 'f')\n    with xin.under(path='third'): xin.ingest('d', 'old')",
+            &[
+                "d was changed after the program read it",
+                "changed:\n    xinfile.py:9",
+            ],
+        ),
+    ] {
+        let (ok, out) = eval(program);
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
+    // What a pattern's node hasn't is skipped, if another has it.
+    let (ok, out) = eval(
+        "with xin.under('q', base=base): lib.bare()\nxin.tree['**'].set(cpus=2, path=[new], store=xin.project.store('s', '/nowhere/s'))",
+    );
+    assert!(ok, "{out}");
+}
+
+/// A module declares nothing while it is imported (D-202), but what it loads code from; `base=`
+/// takes a function.
+#[test]
+fn libraries_declare_in_functions() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("base")).unwrap();
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/helper.py"), "WHO = 'helper'\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.use('lib/lib.py')\nwith xin.under('p'):\n    import lib\nfor at in 'ab':\n    with xin.under(at):\n        lib.make()\n",
+    )
+    .unwrap();
+    let eval = |lib: &str| {
+        fs::write(dir.join("lib/lib.py"), format!("import xin\n{lib}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let (ok, out) = eval(
+        r#"
+xin.use(xin.ingest("helper", "lib/helper.py"))
+from helper import WHO
+flake = xin.flake("nixpkgs", "github:a/b")
+def base(): return xin.ingest("tools/base", "base")
+sh = xin.with_base(base)
+def make():
+    for i in range(20):
+        sh.build(f"{WHO}{i}", script=t"true")
+    sh.builder(base(), "bin/python3").build("py", script=t"1")
+    xin.build("own", base=base, script=t"true")
+"#,
+    );
+    assert!(ok && !out.contains("again and again"), "{out}");
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for id in ["lib/helper", "a/tools/base", "b/helper19", "b/own", "a/py"] {
+        assert!(
+            graph.contains(&format!("\n    \"{id}\": {{")),
+            "{id}: {graph}"
+        );
+    }
+    assert!(!graph.contains("\"p/"), "{graph}");
+
+    for (lib, says) in [
+        (
+            "b = xin.ingest('b', 'base')\n",
+            &["lib/lib.py declares b while it is imported", "lib/lib.py:2"][..],
+        ),
+        (
+            "sh = xin.with_base(xin.nix('tools/base', flake='github:a/b', attr='x'))\n",
+            &["declares tools/base", "like `def base(): return …`"],
+        ),
+        (
+            "xin.tree['**'].set(cpus=2)\n",
+            &["calls `set` while it is imported"],
+        ),
+        (
+            "xin.export('default', 'x')\n",
+            &["calls `export` while it is imported"],
+        ),
+        (
+            "def make(): xin.build('j', script=t'true', base=lambda old: old)\n",
+            &["j: base: a function that makes the base takes no arguments"],
+        ),
+        (
+            "def make(): xin.build('j', script=t'true', base=lambda: None)\n",
+            &["j: base: what <lambda>() returned is None"],
+        ),
+    ] {
+        let (ok, out) = eval(lib);
+        assert!(!ok, "{lib}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{lib}\n{s}\n{out}");
+        }
+    }
+}
+
+/// `replace(old, new)` (D-200): references change in the jobs it is called on and nowhere else,
+/// under the names they had, wherever a job has them.
+#[test]
+fn replace() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for d in ["base", "old", "new", "third"] {
+        fs::create_dir(dir.join(d)).unwrap();
+    }
+    for f in ["a.txt", "b.txt"] {
+        fs::write(dir.join(f), "x\n").unwrap();
+    }
+    let head = r#"import xin
+
+base = xin.ingest("base")
+sh = xin.with_base(base)
+old, new, third = (xin.ingest(f"{v}/tool", v) for v in ("old", "new", "third"))
+a, b = xin.ingest("a.txt"), xin.ingest("b.txt")
+"#;
+    let eval = |program: &str| {
+        fs::write(dir.join("xinfile.py"), format!("{head}{program}")).unwrap();
+        let o = xin(dir, &["eval"]);
+        (o.status.success(), text(&o))
+    };
+    let drv = |id: &str| {
+        let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let node = &graph[graph.find("\n  \"nodes\"").unwrap()..];
+        let node = &node[node.find(&format!("\n    \"{id}\": {{")).unwrap() + 5..];
+        let node = &node[..node.find("\n    }").unwrap_or(node.len())];
+        node.split_whitespace().collect::<String>()
+    };
+
+    let (ok, out) = eval(
+        r#"
+sh.build("two", script=t"true", outputs=["out", "dev"])
+sh.build("two-new", script=t"true #", outputs=["out", "dev"])
+two, two_new = xin.node("two"), xin.node("two-new")
+
+# Before the jobs it is about are declared.
+xin.tree["here/**"].replace(old, new)
+for at in ["here", "there"]:
+    with xin.under(at):
+        sh.build("path", script=t"true", path=[old])
+        sh.build("script", script=t"{old / 'bin/x'} {a}")
+        sh.build("lists", script=t"true", inputs={"l": [old, a], "d": {"k": old}})
+        sh.builder(old, "bin/python3").build("deep/python", script=t"1", args=[old])
+xin.node("there/script").replace(a, b)            # a file for a file, each under its name
+
+sh.build("base-job", script=t"true").replace(base, new)
+sh.build("outputs", script=t"{two} {two.out('dev')}").replace(two, two_new)
+sh.build("one-output", script=t"{two} {two.out('dev')}").replace(two.out("dev"), new)
+
+# After every `set`, all at once, and a job by its id before a pattern.
+later = sh.build("later", script=t"true", path=[a])
+later.replace(old, new)
+later.set(path=[old])
+sh.build("chain", script=t"true", inputs={"x": old, "y": new}).replace(old, new).replace(new, third)
+sh.build("exact/one", script=t"true", path=[old]).replace(old, third)
+xin.tree["exact/*"].replace(old, new)
+
+# What the new one is made from stays.
+wrapper = sh.build("wrap/tool", script=t"{old}/bin/x")
+sh.build("wrap/user", script=t"true", path=[old])
+xin.tree["wrap/*"].replace(old, wrapper)
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(!out.contains("still in a tool"), "{out}");
+    for (id, has) in [
+        (
+            "here/path",
+            r#""inputs":{"tool":"new/tool"},"path":["tool"]"#,
+        ),
+        ("there/path", r#""inputs":{"tool":"old/tool"}"#),
+        (
+            "here/script",
+            r#""inputs":{"a":"a.txt:out/a.txt","old":"new/tool"}"#,
+        ),
+        ("here/script", r#"$in_old/bin/x$in_a"#),
+        (
+            "there/script",
+            r#""inputs":{"a":"b.txt:out/b.txt","old":"old/tool"}"#,
+        ),
+        (
+            "here/lists",
+            r#""inputs":{"d":{"k":"new/tool"},"l":["new/tool","a.txt:out/a.txt"]}"#,
+        ),
+        ("here/deep/python", r#""builder":"new/tool""#),
+        ("base-job", r#""base":"new/tool""#),
+        ("outputs", r#""two-new","#),
+        ("outputs", r#":"two-new:dev""#),
+        ("one-output", r#":"two","#),
+        ("one-output", r#":"new/tool""#),
+        ("later", r#""tool":"new/tool""#),
+        ("chain", r#""inputs":{"x":"new/tool","y":"third/tool"}"#),
+        ("exact/one", r#""tool":"third/tool""#),
+        ("wrap/tool", r#""old":"old/tool""#),
+        ("wrap/user", r#""tool":"wrap/tool""#),
+    ] {
+        assert!(drv(id).contains(has), "{id}: {has}: {}", drv(id));
+    }
+    assert!(!drv("here/deep/python").contains("old/tool"));
+
+    // By content (D-201): whatever the id. What was only there to be replaced isn't in the graph.
+    let (ok, out) = eval(
+        r#"
+def tool(): return xin.ingest("tools/old", "old")
+def lib(): return sh.build("count", script=t"true", path=[tool()])
+for at in ["one", "two"]:
+    with xin.under(at):
+        lib()
+xin.tree["one/**"].replace(tool(), new)
+sh.build("made", script=t"cat {xin.ingest('a2', 'a.txt')}")
+sh.build("user", script=t"cat {xin.node('made')}").replace(sh.build("made-too", script=t"cat {xin.ingest('a2', 'a.txt')}"), b)
+with xin.under("fn"):
+    sh.build("j", script=t"true", path=[old]).set(path=lambda _: [tool()])
+xin.export("default", xin.tree["*/count"], xin.node("user"), xin.node("fn/j"))
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(drv("one/count").contains(r#""new/tool""#));
+    assert!(drv("two/count").contains(r#""two/tools/old""#));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for (id, there) in [
+        ("two/tools/old", true),
+        ("one/tools/old", false),
+        ("tools/old", false),
+        ("old/tool", false),
+        ("fn/tools/old", true),
+        ("made-too", false),
+        ("a2", false),
+    ] {
+        assert_eq!(
+            graph.contains(&format!("\n    \"{id}\": {{")),
+            there,
+            "{id}: {graph}"
+        );
+    }
+
+    // A tool that isn't matched keeps `old` inside: a warning. Not for data made with it, nor
+    // for what the tool was only made with.
+    let (ok, out) = eval(
+        r#"
+env = sh.build("env", script=t"ln -s {old} x")
+made = sh.build("made", script=t"true", path=[old])
+data = sh.build("data", script=t"true", path=[old])
+sh.build("qc/a", script=t"cat {data}", path=[old, env])
+sh.build("qc/b", script=t"cat {data}", path=[old, made])
+xin.tree["qc/*"].replace(old, new)
+"#,
+    );
+    assert!(ok, "{out}");
+    assert!(
+        out.contains(
+            "old/tool is replaced in 'qc/*', but still in a tool used there: qc/a → env → old/tool."
+        ),
+        "{out}"
+    );
+    assert_eq!(drv("env").matches("old/tool").count(), 1);
+
+    for (program, says) in [
+        (
+            r#"sh.build("j", script=t"true", path=[old])
+xin.tree["k/*"].replace(old, new)"#,
+            &["'k/*' matches no node", "xinfile.py:8"][..],
+        ),
+        (
+            r#"sh.build("j", script=t"true", path=[old])
+sh.build("k", script=t"true").replace(old, new)"#,
+            &[
+                "'k': no matching job uses old/tool (used by j)",
+                "xinfile.py:8",
+            ],
+        ),
+        (
+            r#"w = sh.build("w", script=t"{old}")
+w.replace(old, w)"#,
+            &["'w': no matching job uses old/tool (only w, which w is made from (or is)"],
+        ),
+        (
+            r#"sh.build("j", script=t"true", path=[old]).replace(old, new).replace(old, third)"#,
+            &[
+                "j: old/tool is replaced twice, differently",
+                "by new/tool:",
+                "by third/tool:",
+            ],
+        ),
+        (
+            "xin.node(\"j\").replace(old, old)",
+            &["old and new are both old/tool", "xinfile.py:7"],
+        ),
+        (
+            "xin.node(\"j\").replace(old, 3)",
+            &["j: replace: new is 3 (int), not a node", "xinfile.py:7"],
+        ),
+        (
+            r#"sh.build("j", script=t"true", path=[old]).replace(old, xin.node("nowhere"))"#,
+            &["j: refers to 'nowhere', which is never declared"],
+        ),
+        (
+            r#"two = sh.build("two", script=t"true", outputs=["out", "dev"])
+sh.build("j", script=t"{two.out('dev')}").replace(two, new.out("out"))"#,
+            &["j uses two:dev, and new/tool is one output"],
+        ),
+        (
+            r#"async def main():
+    await xin.read(a)
+    a.replace(old, new)"#,
+            &[
+                "a.txt can't be changed: the program read it before",
+                "xinfile.py:9",
+            ],
+        ),
+    ] {
+        let (ok, out) = eval(program);
+        assert!(!ok, "{program}\n{out}");
+        for s in says {
+            assert!(out.contains(s), "{program}\n{s}\n{out}");
+        }
+    }
 }
 
 /// A builder with a prelude (D-91): the job's script runs the runner with the prelude and the
@@ -3291,7 +4388,7 @@ for i in range(5):
     assert!(o.status.success(), "{out}");
     assert!(
         out.contains("warning: helper.sh (6 times), tool.sh (6 times): declared again and again")
-            && out.contains("@functools.cache")
+            && out.contains("before the loop")
             && out.contains("xinfile.py:14")
             && out.matches("declared again and again").count() == 1,
         "{out}"
@@ -3471,7 +4568,8 @@ fn job_show_says_what_a_job_is() {
 
 sh = xin.with_base(xin.ingest("base"))
 reads = xin.ingest("reads")
-sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MODE": "fast"}, export=True)
+sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MODE": "fast"}, export=True).set(
+    cpus=1, env=lambda old: old | {"MORE": "1"})
 "#,
     )
     .unwrap();
@@ -3488,8 +4586,8 @@ sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MO
     assert_eq!(
         heads,
         [
-            "job", "state", "trace", "exports", "ih", "recipe", "base", "inputs", "args", "env",
-            "outputs", "ran", "used", "script"
+            "job", "state", "trace", "changed", "exports", "ih", "recipe", "base", "inputs",
+            "args", "env", "outputs", "ran", "used", "script"
         ],
         "{out}"
     );
@@ -3501,6 +4599,7 @@ sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MO
     };
     assert_eq!(line("exports"), "exports  default");
     assert_eq!(line("trace"), "trace    xinfile.py:5");
+    assert_eq!(line("changed"), "changed  cpus  xinfile.py:5");
     assert!(
         line("ih").starts_with("ih       ih_") && line("ih").len() == 9 + 67,
         "{out}"
@@ -3890,7 +4989,7 @@ fn use_and_py_tree() {
     fs::create_dir(dir.join("lib")).unwrap();
     fs::write(
         dir.join("lib/tools.py"),
-        "import xin\n\ndef busybox() -> xin.Node:\n    return xin.nix(\"/tools/base\", flake=\"github:NixOS/nixpkgs/x\", attr=\"busybox\")\n",
+        "import xin\n\ndef busybox() -> xin.Node:\n    return xin.nix(\"tools/base\", flake=\"github:NixOS/nixpkgs/x\", attr=\"busybox\")\n",
     )
     .unwrap();
     fs::write(

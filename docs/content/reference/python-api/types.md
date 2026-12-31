@@ -18,11 +18,14 @@ type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secre
 
 One item of a job's `args=`: one argument, or one per path for a list or dict of nodes.
 
-## `xin.types.Caller` {#Caller}
+## `xin.types.Base` {#Base}
 
-A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`.
+```python
+type Base = Ref | Callable[[], Ref]
+```
 
-The base is that of the enclosing `xin.under(prefix, base=…)`, where the library is used.
+What `base=` takes: a node with `/bin/sh`, or a function that makes it, called where a job is
+declared.
 
 ## `xin.types.Code` {#Code}
 
@@ -101,6 +104,12 @@ type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
 
 One of a job's `inputs=`: a reference, or a list or dict of them.
 
+## `xin.types.Nested` {#Nested}
+
+A nested project, from [`xin.nest`](graph.md#nest): the results of its `default` export, by name.
+
+- `exports: Mapping[str, Results]`: The results of each of its exports: `r.exports["qc"]["counts"]`.
+
 ## `xin.types.NixValue` {#NixValue}
 
 ```python
@@ -137,6 +146,27 @@ Its signed results count as built and are downloaded where needed. Not a place f
 - `keys: tuple[str, ...]`: The public keys (`<name>:<base64>`, as `xin key public` prints them) the project trusts.
 - `ssh: str | None`: Where `xin push` copies to: `[user@]host:/absolute/path/of/the/store`.
 
+## `xin.types.Results` {#Results}
+
+The results of an export of a nested project, by their place in its `results/`.
+
+### `Results[…]` {#Results.__getitem__}
+
+```python
+def Results.__getitem__(name: str) -> Node | Output
+```
+
+The result at `name`: `r["counts"]`, or `r["plot/pdf"]` for one of a job's several
+outputs.
+
+### `Results.get` {#Results.get}
+
+```python
+def Results.get(name: str, default: Any = None) -> Any
+```
+
+The result at `name`, or `default` if there is none.
+
 ## `xin.types.Secret` {#Secret}
 
 A secret, by name, from [`xin.secret`](jobs.md#secret).
@@ -161,7 +191,7 @@ The nodes a `tree[...]` pattern matches.
 ### `Selection.set` {#Selection.set}
 
 ```python
-def Selection.set(*, override: bool = False, **options) -> None
+def Selection.set(**options) -> None
 ```
 
 `**options`: the [job options](job-options.md).
@@ -169,9 +199,76 @@ def Selection.set(*, override: bool = False, **options) -> None
 Change fields of every matching node; takes the keyword arguments of `build` (of a
 fetch: `ephemeral` and `store`).
 
-The pattern is matched when the graph is written, so nodes declared later are included.
-A pattern that matches nothing is an error. As for [`Node.set`](nodes.md#Node.set), changing a field that is
-already given needs `override=True`.
+```python
+xin.tree["align/*"].set(cpus=8)
+xin.tree["qc/**"].set(path=lambda old: [*old, pigz])
+```
+
+A value may be a function, which gets the field as it is and returns the new one: `env`,
+`inputs` and `path` as a dict or list (empty if the job has none), without what the script
+itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+The change wins over what the job was declared with. Of several, the project's
+(`xinfile.py`) wins over a library's, and a job named by its id over a pattern, which wins
+over `under`; otherwise two different values are an error naming both lines.
+
+A field that a matching node doesn't have is skipped (an ingest has no `cpus`); one that none
+of them has is an error. The pattern is matched when the graph is written, so nodes declared later are included.
+A pattern that matches nothing is an error.
+
+### `Selection.replace` {#Selection.replace}
+
+```python
+def Selection.replace(old: Ref, new: Ref) -> None
+```
+
+Make every matching job use `new` wherever it uses `old`: in its script, `args`, `path`,
+`inputs` and `base`. The jobs keep their ids, and what uses them sees the new results.
+
+`old` is known by its recipe, not its id: every node declared like it is replaced, so a
+library's samtools is found by calling the library's function for it, or declaring the same.
+Naming it doesn't build it.
+
+```python
+xin.tree["qc/a/**"].replace(samtools, old_samtools)  # only the jobs below qc/a
+xin.tree["**"].replace(samtools, old_samtools)       # everywhere
+```
+
+A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+using `old`, so `new` may be made from it.
+
+Only matching jobs change. If one of them still gets `old` inside a tool that doesn't match
+(a shared environment on its `path`), a warning says so.
+
+The pattern is matched when the graph is written, after every `set`, so nodes declared
+later are included. It is an error if no matching job uses `old`. Of two replacements of
+the same node, the one naming a job by its id wins over a pattern; otherwise it's an error.
+
+### `Selection.clone` {#Selection.clone}
+
+```python
+def Selection.clone(prefix: str) -> Selection
+```
+
+A copy of a whole group of jobs under another prefix, to change while the originals stay.
+The pattern is `<their prefix>/**`:
+
+```python
+xin.tree["qc/a/**"].clone("qc/a_old").replace(samtools, old_samtools)
+# qc/a/count, qc/a/summary → qc/a_old/count, qc/a_old/summary
+```
+
+The copies use each other: `qc/a_old/summary` reads `qc/a_old/count`. What they use from
+outside the group, such as data and tools, is shared.
+
+The copy is of the job as it is now, with every `set` and `replace` made so far; what
+happens to the original later doesn't reach it. Afterwards it is a job like any other:
+`set`, `replace` and patterns written later change it too. It is in no export.
+
+Unlike with `set` and `replace`, the pattern is matched now: jobs declared later aren't
+copied. `prefix` is relative to the current `under`. The selection of the copies, for
+chaining.
 
 ## `xin.types.Store` {#Store}
 
@@ -212,7 +309,7 @@ zero or more segments; everything else is literal (no `[...]` or `{a,b}`).
 `tree["align/*"]` matches `align/s1`, not `align/s1/bam`; `qc/**` everything below `qc`
 (not `qc` itself); `a/**/b` matches `a/b` and `a/x/y/b`; `**/report` every `report`.
 
-Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
+Relative to the current `under`. Matched when the graph
 is written, so nodes declared later are included; matching nothing is an error.
 
 ## `xin.types.Packages` {#Packages}
@@ -220,8 +317,8 @@ is written, so nodes declared later are included; matching nothing is an error.
 A flake's package set, configured (nixpkgs' `config`, overlays): from [`Flake.with_`](nix.md#Flake.with_).
 
 ```python
-unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
-unfree.pkg("ipmiview")          # /unfree/ipmiview
+unfree = nixpkgs.with_(under="unfree", allow_unfree=True)
+unfree.pkg("ipmiview")          # unfree/ipmiview
 ```
 
 Declares nix nodes with `pkg` and `expr`, as the flake does.
@@ -236,7 +333,7 @@ uses them. Which flakes take them:
 - a plain attribute set takes neither (Nix reports it when it evaluates the node).
 
 - `flake: Flake`
-- `under: str`: The prefix of default ids, as [`xin.under`](graph.md#under)'s: absolute with a leading `/`.
+- `under: str`: The prefix of default ids, below the [`xin.under`](graph.md#under) where a package is declared.
 - `config: dict[str, Any]`
 - `overlays: tuple[str, ...]`: Each rendered to Nix code.
 - `inputs: dict[str, Node | Output]`
@@ -255,8 +352,8 @@ def Packages.with_(
 ```
 
 These packages, changed (this set stays as it is):
-- `under`: the prefix of default ids (`/unfree` → `/unfree/<attr>`), as [`xin.under`](graph.md#under)'s
-  (relative: under the [`xin.under`](graph.md#under) where a package is declared). Only ids change:
+- `under`: the prefix of default ids (`unfree` → `unfree/<attr>`), below the
+  [`xin.under`](graph.md#under) where a package is declared. Only ids change:
   [`xin.project.follow`](project.md#follow) still matches the flake's name;
 - `config`: nixpkgs' config, over this set's (`{"cudaSupport": True}`);
   `allow_unfree=True` is `config={"allowUnfree": True}`;
@@ -296,4 +393,4 @@ def Packages.expr(
 ```
 
 A node from `expr`, a Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
-[`xin.nix`](nix.md#nix)): `pkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")`.
+[`xin.nix`](nix.md#nix)): `pkgs.expr("tools/base", "pkgs: pkgs.buildEnv { … }")`.

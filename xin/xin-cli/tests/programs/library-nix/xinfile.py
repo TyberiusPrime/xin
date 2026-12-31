@@ -101,7 +101,8 @@ def fields(n):
 
 assert fields(pkgs.pkg("hello")) == ("nixpkgs/hello", "hello", None, None)
 assert fields(pkgs.pkg("perl^out,dev")) == ("nixpkgs/perl", "perl^out,dev", None, None)
-assert fields(pkgs.pkg("a.b", id="/ab")) == ("ab", "a.b", None, None)
+assert fields(pkgs.pkg("a.b", id="ab")) == ("ab", "a.b", None, None)
+fails("a job id doesn't start with `/`", pkgs.pkg, "a.b", id="/ab")
 assert fields(pkgs.pkg()) == ("nixpkgs", None, None, None)
 assert fields(pkgs.pkg(id="d")) == ("d", None, None, None)
 assert fields(pkgs.source_node()) == ("flakes/nixpkgs", None, "_: f.outPath", None)
@@ -115,7 +116,7 @@ pkgs.expr("unexported", "_: 1")
 assert len(STATE.exports) == exported
 
 conf = pkgs.with_(config={"cudaSupport": True}, allow_unfree=True)
-assert repr(conf) == f"Packages({pkgs!r}, under='/nixpkgs', config={{'cudaSupport': True, 'allowUnfree': True}})"
+assert repr(conf) == f"Packages({pkgs!r}, under='nixpkgs', config={{'cudaSupport': True, 'allowUnfree': True}})"
 assert pkgs.with_(config={"a": 1}).with_(config={"b": 2}).config == {"a": 1, "b": 2}
 assert conf.with_(allow_unfree=False).config["allowUnfree"] is False
 over = pkgs.with_(under="u/v", overlays="aa").with_(overlays=[t"b {2}", "c"])
@@ -142,7 +143,7 @@ fails("a dict of names to nodes, not list", pkgs.with_, inputs=[src])
 fails("a node (xin.fetch, xin.ingest, …), not str", pkgs.with_, inputs={"src": "src"})
 fails("give under=, config=", pkgs.with_)
 fails("a job id prefix", pkgs.with_, under="a//b")
-fails("a job id prefix", pkgs.with_, under="/")
+fails("a job id doesn't start with `/`", pkgs.with_, under="/")
 fails("a dict of nixpkgs config, not list", pkgs.with_, config=[1])
 fails("with_(config=…): a set has no Nix value", pkgs.with_, config={"a": {1}})
 fails("True or False", pkgs.with_, allow_unfree=1)

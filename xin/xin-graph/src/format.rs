@@ -4,7 +4,8 @@
 //! Parsing is strict: unknown fields, dangling references, unknown outputs and cycles
 //! are errors, reported with the node id and field.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -89,10 +90,68 @@ pub struct Graph {
     /// Where each node was declared (`"<file>:<line>"`, outermost call first), for messages:
     /// not part of any recipe.
     pub locations: BTreeMap<String, Vec<String>>,
+    /// What changed nodes after they were declared (D-200): node → field → the lines
+    /// (`"<file>:<line>"`) that gave the value it has. For people: not part of any recipe.
+    pub changes: Changes,
+    /// The nodes of nested projects (`xin.nest`, D-205) that are as in their own project: their
+    /// pins are in that project's lock. Not part of any recipe.
+    pub nested: BTreeMap<String, Nested>,
+    /// Nodes in the graph only because a nested project's program read them (D-205): no results
+    /// of ours, so not in the implicit `default` export.
+    pub nested_reads: BTreeSet<String>,
 }
 
-/// An export (D-61): job id → the outputs it exports (non-empty, declared).
-pub type Export = BTreeMap<String, BTreeSet<String>>;
+/// Whose a node is, for its pins (D-205).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nested {
+    /// The nested project's folder, relative to our root or absolute. The node's own path or
+    /// flake, if it is in that project, is written as this folder, `/`, and what the project
+    /// itself has there.
+    pub project: String,
+    /// Its id in that project.
+    pub job: String,
+}
+
+impl Nested {
+    /// A path of the node as its project has it.
+    pub fn own_path<'p>(&self, path: &'p str) -> &'p str {
+        path.strip_prefix(&self.project)
+            .and_then(|p| p.strip_prefix('/'))
+            .unwrap_or(path)
+    }
+
+    /// A flake reference of the node as its project has it. A local one starts with `.` or `/`,
+    /// or with a scheme before that.
+    pub fn own_flake(&self, flake: &str) -> String {
+        let (scheme, at) = ["path:", "git+file:", "file:"]
+            .iter()
+            .find_map(|s| Some((*s, flake.strip_prefix(s)?)))
+            .unwrap_or(("", flake));
+        let at = if self.project.starts_with('/') {
+            Some(at)
+        } else {
+            at.strip_prefix("./")
+        };
+        match at.map(|p| (p, self.own_path(p))) {
+            Some((p, own)) if own.len() < p.len() => format!("{scheme}{own}"),
+            _ => flake.to_owned(),
+        }
+    }
+}
+
+/// See [`Graph::changes`].
+pub type Changes = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
+/// An export (D-61, D-204): the name of each result → what it is.
+pub type Export = BTreeMap<String, Exported>;
+
+/// A result of an export: a job, and the outputs it exports (non-empty, declared).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub job: String,
+    pub outputs: BTreeSet<String>,
+}
 
 /// The name of the export `xin build` builds without targets.
 pub const DEFAULT_EXPORT: &str = "default";
@@ -138,17 +197,17 @@ pub fn view_name(name: &str) -> String {
     }
 }
 
-/// An export's links (D-61): a job that exports only `out` at `<job id>`, otherwise each
-/// output at `<job id>/<output>`.
+/// An export's links (D-61): a result that is only `out` at `<name>`, otherwise each output at
+/// `<name>/<output>`.
 pub fn export_leaves(export: &Export) -> Vec<Leaf> {
     let mut out = Vec::new();
-    for (job, outputs) in export {
+    for (name, Exported { job, outputs }) in export {
         let flat = outputs.len() == 1 && outputs.contains("out");
         for o in outputs {
             let at = if flat {
-                job.clone()
+                name.clone()
             } else {
-                format!("{job}/{o}")
+                format!("{name}/{o}")
             };
             out.push(Leaf {
                 at,
@@ -160,14 +219,33 @@ pub fn export_leaves(export: &Export) -> Vec<Leaf> {
     out
 }
 
-/// No job id in an export may be a `prefix/` of another (D-61).
+/// Adds a result to an export; what another job already has the name of is an error.
+fn add_result(export: &mut Export, name: String, r: Exported) -> std::result::Result<(), String> {
+    match export.entry(name) {
+        Entry::Vacant(e) => {
+            e.insert(r);
+        }
+        Entry::Occupied(mut e) if e.get().job == r.job => e.get_mut().outputs.extend(r.outputs),
+        Entry::Occupied(e) => {
+            return Err(format!(
+                "two results are named {:?}: the jobs {:?} and {:?}",
+                e.key(),
+                e.get().job,
+                r.job
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// No name in an export may be a `prefix/` of another (D-61).
 fn check_prefixes(export: &Export) -> std::result::Result<(), String> {
-    for job in export.keys() {
-        let mut p = job.as_str();
+    for name in export.keys() {
+        let mut p = name.as_str();
         while let Some((parent, _)) = p.rsplit_once('/') {
             if export.contains_key(parent) {
                 return Err(format!(
-                    "{job:?} lies inside {parent:?}, which is exported too"
+                    "{name:?} lies inside {parent:?}, which is exported too"
                 ));
             }
             p = parent;
@@ -434,6 +512,14 @@ impl InputExpr {
             InputExpr::Labelled(m) => m.values().collect(),
         }
     }
+
+    fn refs_mut(&mut self, f: &dyn Fn(&mut RefExpr)) {
+        match self {
+            InputExpr::One(r) => f(r),
+            InputExpr::List(v) => v.iter_mut().for_each(f),
+            InputExpr::Labelled(m) => m.values_mut().for_each(f),
+        }
+    }
 }
 
 impl Graph {
@@ -530,10 +616,9 @@ impl Graph {
 
     pub fn target(&self, targets: &[String]) -> Result<Target> {
         let all_outputs = |id: &str| {
-            self.nodes[id]
-                .outputs()
-                .into_iter()
-                .collect::<BTreeSet<_>>()
+            let outputs = self.nodes[id].outputs().into_iter().collect();
+            let job = id.to_owned();
+            (id.to_owned(), Exported { job, outputs })
         };
         let (view, export) = match targets {
             [] if self.exports.contains_key(DEFAULT_EXPORT) => {
@@ -548,10 +633,10 @@ impl Graph {
                     .iter()
                     .filter(|(id, n)| {
                         !used.contains(id.as_str())
+                            && !self.nested_reads.contains(*id)
                             && !matches!(n, Node::Ingest { .. } | Node::Reference { .. })
                     })
-                    .map(|(id, _)| id)
-                    .map(|id| (id.clone(), all_outputs(id)))
+                    .map(|(id, _)| all_outputs(id))
                     .collect();
                 if let Err(why) = check_prefixes(&export) {
                     return invalid(
@@ -580,19 +665,21 @@ impl Graph {
                             .nodes
                             .keys()
                             .filter(|id| g.is_match(id))
-                            .map(|id| (id.clone(), all_outputs(id)))
+                            .map(|id| all_outputs(id))
                             .collect();
                         if add.is_empty() {
                             return invalid(t, "matches no node");
                         }
                         add
                     } else if self.nodes.contains_key(t) {
-                        [(t.clone(), all_outputs(t))].into_iter().collect()
+                        [all_outputs(t)].into_iter().collect()
                     } else {
                         return invalid(t, "no such node or export");
                     };
-                    for (job, outputs) in add {
-                        export.entry(job).or_default().extend(outputs);
+                    for (name, r) in add {
+                        if let Err(why) = add_result(&mut export, name, r) {
+                            return invalid("targets", why);
+                        }
                     }
                 }
                 if let Err(why) = check_prefixes(&export) {
@@ -604,7 +691,12 @@ impl Graph {
         Ok(Target {
             view,
             leaves: export_leaves(&export),
-            jobs: export.into_keys().collect(),
+            jobs: export
+                .into_values()
+                .map(|r| r.job)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
         })
     }
 }
@@ -627,7 +719,6 @@ impl Node {
         }
     }
 
-    /// Ids of the nodes this one depends on.
     /// The same recipe, whatever the hints (`meta`) say (D-53).
     pub fn same_recipe(&self, other: &Node) -> bool {
         match (self, other) {
@@ -635,6 +726,34 @@ impl Node {
             (Node::Fetch { spec: a, .. }, Node::Fetch { spec: b, .. }) => a == b,
             (a, b) => a == b,
         }
+    }
+
+    /// This node without its hints (`meta`), and with other ids for those it depends on.
+    fn recipe_over(&self, id: &dyn Fn(&str) -> String) -> Node {
+        let one = |r: &mut RefExpr| {
+            if let RefExpr::Node { id: job, .. } = r {
+                *job = id(job);
+            }
+        };
+        let mut n = self.clone();
+        match &mut n {
+            Node::Build(b) => {
+                one(&mut b.base);
+                b.inputs.values_mut().for_each(|i| i.refs_mut(&one));
+                b.resources = Resources::default();
+                (b.store, b.group, b.fork) = (None, None, None);
+                (b.trace, b.ephemeral) = (false, false);
+                b.hosts.clear();
+            }
+            Node::Fetch {
+                ephemeral, store, ..
+            } => (*ephemeral, *store) = (false, None),
+            Node::Nix { inputs, .. } | Node::NixExpr { inputs, .. } => {
+                inputs.values_mut().for_each(one);
+            }
+            Node::Ingest { .. } | Node::Reference { .. } | Node::Literal { .. } => {}
+        }
+        n
     }
 
     /// For a Nix node with a flake in the project (a path), that path (D-53: watched).
@@ -646,6 +765,7 @@ impl Node {
         (p.starts_with('.') || p.starts_with('/')).then_some(p)
     }
 
+    /// Ids of the nodes this one depends on.
     pub fn deps(&self) -> BTreeSet<&str> {
         if let Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } = self {
             return inputs
@@ -770,11 +890,17 @@ struct RawGraph {
     defaults: Option<RawDefaults>,
     nodes: BTreeMap<String, RawNode>,
     #[serde(default)]
-    exports: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    exports: BTreeMap<String, BTreeMap<String, RawExported>>,
     #[serde(default)]
     sources: Vec<String>,
     #[serde(default)]
     locations: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    changes: Changes,
+    #[serde(default)]
+    nested: BTreeMap<String, Nested>,
+    #[serde(default)]
+    nested_reads: BTreeSet<String>,
     retention: Option<RawRetention>,
     fetch: Option<RawFetch>,
 }
@@ -1280,6 +1406,21 @@ pub fn parse(text: &str) -> Result<Graph> {
     if let Some(id) = locations.keys().find(|id| !nodes.contains_key(*id)) {
         return invalid(format!("locations.{id}"), "no node has this id");
     }
+    if let Some(id) = raw.changes.keys().find(|id| !nodes.contains_key(*id)) {
+        return invalid(format!("changes.{id}"), "no node has this id");
+    }
+    for (id, n) in &raw.nested {
+        let at = format!("nested.{id}");
+        if !nodes.contains_key(id) {
+            return invalid(at, "no node has this id");
+        }
+        if n.project.is_empty() || n.project.contains('\0') || !valid_job_id(&n.job) {
+            return invalid(at, "expected a project's folder and a job id in it");
+        }
+    }
+    if let Some(id) = raw.nested_reads.iter().find(|id| !nodes.contains_key(*id)) {
+        return invalid(format!("nested_reads.{id}"), "no node has this id");
+    }
     let g = Graph {
         stores,
         remotes,
@@ -1289,6 +1430,9 @@ pub fn parse(text: &str) -> Result<Graph> {
         retention,
         fetch_hosts,
         locations,
+        changes: raw.changes,
+        nested: raw.nested,
+        nested_reads: raw.nested_reads,
     };
     check_refs(&g)?;
     topo_order(&g, None)?;
@@ -1299,8 +1443,8 @@ pub fn parse(text: &str) -> Result<Graph> {
 /// Check one node alone, as the Python program declares it (D-59), so that a mistake is raised
 /// at the call that made it: what [`parse`] checks of a node, but nothing that needs the rest of
 /// the graph. References may dangle, store names aren't known here (the program checks them
-/// against the graph's stores), and a build's `base` may come later (a `xin.CALLER` builder's
-/// job takes it from `under(base=)`, D-65). Places are as `parse` names them: `<id>.drv.…`.
+/// against the graph's stores), and a build's `base` may come later (a library's job
+/// takes it from `under(base=)`, D-203). Places are as `parse` names them: `<id>.drv.…`.
 pub fn check_node(id: &str, node: &str) -> Result<()> {
     if !valid_job_id(id) {
         return invalid(
@@ -1391,14 +1535,32 @@ fn parse_retention(r: RawRetention) -> Result<RetentionDecl> {
     })
 }
 
-/// `exports` (D-61): name → job id → output names.
+/// A result as written: its job and outputs, or only the outputs if it is named after the job.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "expected {\"job\", \"outputs\"}, or the outputs of the job of this name"
+)]
+enum RawExported {
+    Named(RawNamed),
+    Job(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNamed {
+    job: String,
+    outputs: Vec<String>,
+}
+
+/// `exports` (D-61, D-204): name → result's name → job and output names.
 fn parse_exports(
-    raw: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    raw: BTreeMap<String, BTreeMap<String, RawExported>>,
     nodes: &BTreeMap<String, Node>,
 ) -> Result<BTreeMap<String, Export>> {
     let mut exports = BTreeMap::new();
     let mut views: BTreeMap<String, String> = BTreeMap::new();
-    for (name, jobs) in raw {
+    for (name, results) in raw {
         let at = format!("exports.{name}");
         if !valid_job_id(&name) {
             return invalid(
@@ -1425,10 +1587,20 @@ fn parse_exports(
             );
         }
         let mut export = Export::new();
-        for (job, outputs) in jobs {
-            let here = format!("{at}.{job}");
+        for (result, raw) in results {
+            let here = format!("{at}.{result}");
+            if !valid_job_id(&result) {
+                return invalid(
+                    &here,
+                    "invalid name (`/`-separated segments of [A-Za-z0-9._+-])",
+                );
+            }
+            let (job, outputs) = match raw {
+                RawExported::Named(r) => (r.job, r.outputs),
+                RawExported::Job(outputs) => (result.clone(), outputs),
+            };
             let Some(n) = nodes.get(&job) else {
-                return invalid(&here, "no such node");
+                return invalid(&here, format!("no such node: {job:?}"));
             };
             if outputs.is_empty() {
                 return invalid(&here, "no outputs: name at least one");
@@ -1449,7 +1621,7 @@ fn parse_exports(
                     return invalid(&here, format!("output {o:?} appears twice"));
                 }
             }
-            export.insert(job, set);
+            export.insert(result, Exported { job, outputs: set });
         }
         if let Err(why) = check_prefixes(&export) {
             return invalid(&at, why);
@@ -2463,6 +2635,32 @@ pub fn topo_order(g: &Graph, targets: Option<&[String]>) -> Result<Vec<String>> 
     Ok(out)
 }
 
+/// The nodes with one recipe under several ids (D-201), of those `targets` need: each such id →
+/// all of them, sorted. Known without evaluating anything: the same recipe, over nodes that
+/// themselves are the same.
+pub fn twins(
+    g: &Graph,
+    targets: Option<&[String]>,
+) -> Result<BTreeMap<String, std::sync::Arc<Vec<String>>>> {
+    let mut first: BTreeMap<String, String> = BTreeMap::new(); // id → the first one like it
+    let mut same: HashMap<Digest, Vec<String>> = HashMap::new();
+    for id in topo_order(g, targets)? {
+        let recipe = g.nodes[&id].recipe_over(&|dep| first[dep].clone());
+        let ids = same
+            .entry(Digest::of(format!("{recipe:?}").as_bytes()))
+            .or_default();
+        ids.push(id.clone());
+        first.insert(id, ids[0].clone());
+    }
+    let mut out = BTreeMap::new();
+    for mut ids in same.into_values().filter(|ids| ids.len() > 1) {
+        ids.sort();
+        let ids = std::sync::Arc::new(ids);
+        out.extend(ids.iter().map(|id| (id.clone(), ids.clone())));
+    }
+    Ok(out)
+}
+
 /// A dependency cycle, if there is one: from the first job (by id) of the first cycle around
 /// and back to it, by the shortest way.
 fn a_cycle<'a>(needs: &Needs<'a>) -> Option<Vec<&'a str>> {
@@ -2891,6 +3089,9 @@ mod tests {
         errors.push(err(r#"{"xin":1,"sources":[""],"nodes":{}}"#));
         errors.push(err(r#"{"xin":1,"locations":{"a":["x.py:1"]},"nodes":{}}"#));
         errors.push(err(r#"{"xin":1,"locations":{"a":"x.py:1"},"nodes":{}}"#));
+        errors.push(err(
+            r#"{"xin":1,"changes":{"a":{"cpus":["x.py:1"]}},"nodes":{}}"#,
+        ));
         let g = parse(r#"{"xin":1,"locations":{"a":["main.py:9","lib.py:3"],"b":["main.py:2"]},"nodes":{
             "a":{"kind":"ingest","drv":{"path":"a"}},"b":{"kind":"ingest","drv":{"path":"b"}},"c":{"kind":"ingest","drv":{"path":"c"}}}}"#)
         .unwrap();
@@ -2961,6 +3162,7 @@ mod tests {
         graph.sources: not a path: ""
         locations.a: no node has this id
         locations.a: invalid type: string "x.py:1", expected a sequence
+        changes.a: no node has this id
         ../x: invalid job id (`/`-separated segments of [A-Za-z0-9._+-])
         graph.xin: expected format version 1
         invalid JSON: EOF while parsing an object at line 1 column 20
@@ -3178,6 +3380,28 @@ mod tests {
         errors.push(e(r#""d":{"a":["svg"]}"#));
         errors.push(e(r#""d":{"a":[]}"#));
         errors.push(e(r#""d":{"nope":["out"]}"#));
+        errors.push(e(r#""d":{"n":{"job":"nope","outputs":["out"]}}"#));
+        errors.push(e(r#""d":{"n":{"job":"a"}}"#));
+        errors.push(e(r#""d":{"n/":{"job":"a","outputs":["out"]}}"#));
+        errors.push(e(
+            r#""d":{"n":{"job":"a","outputs":["out"]},"n/c":{"job":"u","outputs":["out"]}}"#,
+        ));
+        // Named results (D-204): laid out by name; one job may be several.
+        let named = g(r#""exports":{"default":{"res/n":{"job":"a","outputs":["pdf"]},"m":{"job":"u","outputs":["out"]},"u":["out"]},"o":{"m":{"job":"b","outputs":["out"]}}},"#).unwrap();
+        let t = named.target(&[]).unwrap();
+        assert_eq!(
+            (at(&t), t.jobs),
+            (
+                vec!["m".to_owned(), "res/n/pdf".into(), "u".into()],
+                vec!["a".to_owned(), "u".into()]
+            )
+        );
+        errors.push(
+            named
+                .target(&["default".into(), "o".into()])
+                .unwrap_err()
+                .to_string(),
+        );
         errors.push(e(r#""u":{"a":["out"]}"#));
         errors.push(e(r#""d-live":{}"#));
         errors.push(e(r#""p/q":{},"p-q":{}"#));
@@ -3196,7 +3420,12 @@ mod tests {
         exports.d: "a/c" lies inside "a", which is exported too
         exports.d.a: "a" has no output "svg" (it has: out, pdf)
         exports.d.a: no outputs: name at least one
-        exports.d.nope: no such node
+        exports.d.nope: no such node: "nope"
+        exports.d.n: no such node: "nope"
+        exports.d.n: expected {"job", "outputs"}, or the outputs of the job of this name
+        exports.d.n/: invalid name (`/`-separated segments of [A-Za-z0-9._+-])
+        exports.d: "n/c" lies inside "n", which is exported too
+        targets: two results are named "m": the jobs "u" and "b"
         exports.u: a node has this id too (exports share the namespace of job ids)
         exports.d-live: export names can't be `adhoc` or end in `-live` or `-partial` (their views' names are taken)
         exports.p/q: its view results-p-q is also "p-q"'s
@@ -3552,5 +3781,67 @@ mod tests {
         assert_eq!(n("abs").local_flake(), Some("/p/flake"));
         assert_eq!(n("rel").local_flake(), Some("./flake"));
         assert_eq!((n("hub").local_flake(), n("i").local_flake()), (None, None));
+    }
+
+    #[test]
+    fn nested_nodes_know_what_their_project_calls_them() {
+        let n = |project: &str| Nested {
+            project: project.into(),
+            job: "a".into(),
+        };
+        let b = n("runs/b");
+        assert_eq!(b.own_path("runs/b/data/x"), "data/x");
+        assert_eq!(b.own_path("runs/b/../x"), "../x");
+        assert_eq!(b.own_path("runs/bb/x"), "runs/bb/x");
+        assert_eq!(b.own_path("/abs/x"), "/abs/x");
+        assert_eq!(b.own_flake("./runs/b/./flakes/x"), "./flakes/x");
+        assert_eq!(b.own_flake("path:./runs/b/."), "path:.");
+        assert_eq!(b.own_flake("github:NixOS/nixpkgs"), "github:NixOS/nixpkgs");
+        assert_eq!(n("/data/b").own_flake("/data/b/./f"), "./f");
+        assert_eq!(n("/data/b").own_flake("path:/other/f"), "path:/other/f");
+        let g = |nested: &str| {
+            parse(&format!(
+                r#"{{"xin":1,"nodes":{{"b/a":{{"kind":"fetch","drv":{{"url":"https://x.org/a"}}}}}},"nested":{{{nested}}}}}"#
+            ))
+            .map(|g| g.nested)
+            .map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            g(r#""b/a":{"project":"runs/b","job":"a"}"#).unwrap()["b/a"],
+            b
+        );
+        for bad in [
+            r#""a":{"project":"runs/b","job":"a"}"#,
+            r#""b/a":{"project":"","job":"a"}"#,
+            r#""b/a":{"project":"runs/b","job":"/a"}"#,
+        ] {
+            assert!(g(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn twins_have_one_recipe_over_the_same_nodes() {
+        let node = |tool: &str, meta: &str| {
+            format!(
+                r#"{{"kind":"build","drv":{{"base":"b","inputs":{{"t":"{tool}"}},"script":"$in_t"}},"meta":{meta}}}"#
+            )
+        };
+        let tool = |path: &str| format!(r#"{{"kind":"ingest","drv":{{"path":"{path}"}}}}"#);
+        let g = parse(&format!(
+            r#"{{"xin":1,"nodes":{{"b":{},"x/t":{},"y/t":{},"z/t":{},"x/j":{},"y/j":{},"z/j":{}}}}}"#,
+            tool("base"),
+            tool("t"),
+            tool("t"),
+            tool("other"),
+            node("x/t", "{}"),
+            node("y/t", r#"{"resources":{"cpus":2},"group":"g"}"#),
+            node("z/t", "{}"),
+        ))
+        .unwrap();
+        let all = twins(&g, None).unwrap();
+        let ids: Vec<&str> = all.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["x/j", "x/t", "y/j", "y/t"]);
+        assert_eq!(*all["y/j"], ["x/j", "y/j"]);
+        assert!(twins(&g, Some(&["x/j".into()])).unwrap().is_empty());
     }
 }

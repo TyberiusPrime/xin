@@ -65,7 +65,7 @@ def Node.builder(
     sub: str,
     *,
     lang: str | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
 ) -> Builder
 ```
 
@@ -78,7 +78,7 @@ carries everything its jobs need.
 ### `Node.export` {#Node.export}
 
 ```python
-def Node.export(export: Export = True) -> Node
+def Node.export(export: Export = True, *, name: str | None = None) -> Node
 ```
 
 Add this node to an export, as `export=` where it is declared does ([`Export`](types.md#Export)): `True`
@@ -86,10 +86,14 @@ its `out` to `default`, `"tools"` to `tools`, `{"out": True, "dev": True}` those
 to `default`, `False` nothing. The node, for chaining:
 `tool = nixpkgs.pkg("samtools").export()`.
 
+`name` is the result's name, its job id if not given: `count.export(name="counts")` is
+`results/counts`, whatever the job is called and however it is renamed. Like an id, it is
+below the current `under`. One export can't have two jobs under one name.
+
 ### `Node.set` {#Node.set}
 
 ```python
-def Node.set(*, override: bool = False, **options) -> Node
+def Node.set(**options) -> Node
 ```
 
 `**options`: the [job options](job-options.md).
@@ -97,9 +101,61 @@ def Node.set(*, override: bool = False, **options) -> Node
 Change fields of this node; takes the keyword arguments of `build` (of a fetch:
 `ephemeral` and `store`).
 
-A field that was already given (in `build` or another `set`) can only be changed with
-`override=True`; otherwise it is an error naming both lines. A node whose output was
-`read` can't have its recipe changed any more (resources and placement still can).
+```python
+count.set(memory="8G", env=lambda old: old | {"LC_ALL": "C"})
+```
+
+A value may be a function, which gets the field as it is and returns the new one: `env`,
+`inputs` and `path` as a dict or list (empty if the job has none), without what the script
+itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+The change wins over what the job was declared with. Of several, the project's
+(`xinfile.py`) wins over a library's, and a job named by its id over a pattern;
+otherwise two different values are an error naming both lines.
+
+A node whose output was `read` can't have its recipe changed any more (resources and
+placement still can). The node, for chaining.
+
+### `Node.replace` {#Node.replace}
+
+```python
+def Node.replace(old: Ref, new: Ref) -> Node
+```
+
+Make this job use `new` wherever it uses `old`: in its script, `args`, `path`, `inputs` and
+`base`. The job keeps its id, and what uses it sees the new result.
+
+```python
+xin.node("qc/a/count").replace(samtools, old_samtools)
+```
+
+A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+using `old`, so `new` may be made from it.
+
+A job that doesn't use `old` is an error, and so is one whose output was `read` already.
+`xin.tree[…].replace` does it for many jobs. The node, for chaining.
+
+### `Node.clone` {#Node.clone}
+
+```python
+def Node.clone(id: str) -> Node
+```
+
+A copy of this job under the job id `id`, to change while the original stays:
+
+```python
+old = count.clone("count_old")
+old.replace(samtools, old_samtools)
+```
+
+The copy is of the job as it is now, with every `set` and `replace` made so far; what
+happens to the original later doesn't reach it. Afterwards it is a job like any other:
+`set`, `replace` and patterns written later change it too. It is in no export.
+
+`id` is relative to the current `under`, as where a job is declared. The new node; a plain
+one also if this one's class is a library's. `xin.tree["qc/**"].clone` copies a whole
+group of jobs.
 
 ## `xin.Output` {#Output}
 
@@ -123,7 +179,7 @@ def Output.builder(
     sub: str,
     *,
     lang: str | None = None,
-    base: Ref | Caller | None = None,
+    base: Base | None = None,
 ) -> Builder
 ```
 
@@ -132,11 +188,11 @@ The interpreter at `sub` in this output; see [`Node.builder`](#Node.builder).
 ### `Output.export` {#Output.export}
 
 ```python
-def Output.export(export: Export = True) -> Output
+def Output.export(export: Export = True, *, name: str | None = None) -> Output
 ```
 
 Add this output to an export: `True` to `default`, `"figures"` to `figures`, `False`
-nothing; see [`Node.export`](#Node.export).
+nothing; see [`Node.export`](#Node.export), also for `name`.
 
 ## `xin.XinError` {#XinError}
 

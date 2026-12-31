@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import contextvars
 import difflib
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 import _xin  # the host module (Rust)
 
 PROJECT = ""  # set by _run.main
+SHOWN = ""
+"""Of a project nested in another (D-205): its folder there, which people see its files in."""
 
 class Frame(NamedTuple):
     filename: str
@@ -199,7 +202,7 @@ def show_path(filename: str) -> str:
     if (hit := _used_node(filename)) is not None:
         root, name = hit
         return name + filename[len(root) :]
-    return os.path.relpath(filename, PROJECT)
+    return os.path.normpath(os.path.join(SHOWN, os.path.relpath(filename, PROJECT)))
 
 
 def user_stack() -> Stack:
@@ -211,6 +214,54 @@ def user_stack() -> Stack:
             out.append(Frame(f.f_code.co_filename, f.f_lineno or 0))
         f = f.f_back
     return tuple(reversed(out))
+
+
+PROGRAM = ""
+"""The graph program's file (`xinfile.py`), set by `_run.main`."""
+
+_caller: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("xin_caller", default=())
+"""In an asyncio task: `code_chain` where it was started, which its own stack doesn't show."""
+
+
+def code_chain() -> tuple[str, ...]:
+    """Whose code is running, from the program (`""`) inwards: the modules loaded with `xin.use` the
+    call goes through. Coming back to one is being there again."""
+    chain = list(_caller.get())
+    for f in user_stack():
+        unit = _unit(f.filename)
+        if unit in chain:
+            del chain[chain.index(unit) + 1 :]
+        else:
+            chain.append(unit)
+    return tuple(chain)
+
+
+def _unit(filename: str) -> str:
+    if filename == PROGRAM:
+        return ""
+    locs = [loc for loc in STATE.modules.values() if filename == loc or filename.startswith(loc + "/")]
+    return max(locs, key=len, default=filename)
+
+
+def code_level() -> int:
+    """How far from the program the running code is: 0 is the program itself, 1 a library it uses,
+    2 one which that library uses. The smaller wins (D-200)."""
+    return sum(unit != "" for unit in code_chain())
+
+
+def current_task() -> object:
+    """The running asyncio task, if any (asyncio is only imported when the program has a `main`)."""
+    if (asyncio_ := sys.modules.get("asyncio")) is None:
+        return None
+    try:
+        return asyncio_.current_task()
+    except RuntimeError:  # no loop runs
+        return None
+
+
+def place(stack: Stack) -> str:
+    """The line itself, without its callers: `lib/qc.py:12`."""
+    return f"{show_path(stack[-1].filename)}:{stack[-1].lineno}" if stack else "?"
 
 
 def where(stack: Stack, title: str) -> str:
@@ -275,7 +326,7 @@ class Node:
             return NotImplemented
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Base | None = None) -> Builder:
         """The interpreter at `sub` in the output `out` (`python.builder("bin/python3")`), to run
         scripts in its language: `py.build("stats", script=t"…")`. The language comes
         from the program's name (python*, Rscript, perl*, sh/bash/dash/zsh) or `lang`. `base`:
@@ -283,23 +334,84 @@ class Node:
         carries everything its jobs need."""
         return Builder(SubPath(self, sub), lang, base)
 
-    def export(self, export: Export = True) -> Node:
+    def export(self, export: Export = True, *, name: str | None = None) -> Node:
         """Add this node to an export, as `export=` where it is declared does (`Export`): `True`
         its `out` to `default`, `"tools"` to `tools`, `{"out": True, "dev": True}` those outputs
         to `default`, `False` nothing. The node, for chaining:
-        `tool = nixpkgs.pkg("samtools").export()`."""
-        return export_as(self, export)
+        `tool = nixpkgs.pkg("samtools").export()`.
 
-    def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
+        `name` is the result's name, its job id if not given: `count.export(name="counts")` is
+        `results/counts`, whatever the job is called and however it is renamed. Like an id, it is
+        below the current `under`. One export can't have two jobs under one name."""
+        return export_as(self, export, name)
+
+    def set(self, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build` (of a fetch:
         `ephemeral` and `store`).
 
-        A field that was already given (in `build` or another `set`) can only be changed with
-        `override=True`; otherwise it is an error naming both lines. A node whose output was
-        `read` can't have its recipe changed any more (resources and placement still can).
+        ```python
+        count.set(memory="8G", env=lambda old: old | {"LC_ALL": "C"})
+        ```
+
+        A value may be a function, which gets the field as it is and returns the new one: `env`,
+        `inputs` and `path` as a dict or list (empty if the job has none), without what the script
+        itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+        The change wins over what the job was declared with. Of several, the project's
+        (`xinfile.py`) wins over a library's, and a job named by its id over a pattern;
+        otherwise two different values are an error naming both lines.
+
+        A node whose output was `read` can't have its recipe changed any more (resources and
+        placement still can). The node, for chaining.
         """
-        STATE.add_set(self.id, dict(fields), override, user_stack(), exact=True)
+        STATE.add_set(self.id, dict(fields), user_stack(), exact=True)
         return self
+
+    def replace(self, old: Ref, new: Ref) -> Node:
+        """Make this job use `new` wherever it uses `old`: in its script, `args`, `path`, `inputs` and
+        `base`. The job keeps its id, and what uses it sees the new result.
+
+        ```python
+        xin.node("qc/a/count").replace(samtools, old_samtools)
+        ```
+
+        A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+        Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+        using `old`, so `new` may be made from it.
+
+        A job that doesn't use `old` is an error, and so is one whose output was `read` already.
+        `xin.tree[…].replace` does it for many jobs. The node, for chaining.
+        """
+        STATE.add_replace(self.id, old, new, user_stack(), exact=True)
+        return self
+
+    def clone(self, id: str) -> Node:
+        """A copy of this job under the job id `id`, to change while the original stays:
+
+        ```python
+        old = count.clone("count_old")
+        old.replace(samtools, old_samtools)
+        ```
+
+        The copy is of the job as it is now, with every `set` and `replace` made so far; what
+        happens to the original later doesn't reach it. Afterwards it is a job like any other:
+        `set`, `replace` and patterns written later change it too. It is in no export.
+
+        `id` is relative to the current `under`, as where a job is declared. The new node; a plain
+        one also if this one's class is a library's. `xin.tree["qc/**"].clone` copies a whole
+        group of jobs.
+        """
+        stack = user_stack()
+        new = _clone_id(id, f"{self!r}.clone", stack)
+        STATE.clone({self.id: new}, stack)
+        return Node(new)
+
+    def __eq__(self, other: object) -> bool:
+        """Two references to the same job are equal: `[t for t in path if t != samtools]`."""
+        return self.id == other.id if isinstance(other, Node) else NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self.id)
 
     def __repr__(self) -> str:
         return f"Node({self.id!r})"
@@ -333,15 +445,21 @@ class Output:
             return NotImplemented
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Base | None = None) -> Builder:
         """The interpreter at `sub` in this output; see `Node.builder`."""
         return Builder(SubPath(self, sub), lang, base)
 
-    def export(self, export: Export = True) -> Output:
+    def export(self, export: Export = True, *, name: str | None = None) -> Output:
         """Add this output to an export: `True` to `default`, `"figures"` to `figures`, `False`
-        nothing; see `Node.export`."""
-        export_as(self, export)
+        nothing; see `Node.export`, also for `name`."""
+        export_as(self, export, name)
         return self
+
+    def __eq__(self, other: object) -> bool:
+        return (self.id, self.name) == (other.id, other.name) if isinstance(other, Output) else NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self.id, self.name))
 
     def __repr__(self) -> str:
         return f"Output({self.id!r}, {self.name!r})"
@@ -437,20 +555,6 @@ def no_here(v: object, at: str) -> None:
     elif isinstance(v, Mapping):
         for x in v.values():  # pyright: ignore[reportUnknownVariableType]
             no_here(x, at)
-
-
-class Caller:
-    """A library's jobs take the caller's base: `xin.with_base(xin.CALLER)`.
-
-    The base is that of the enclosing `xin.under(prefix, base=…)`, where the library is used."""
-
-    __slots__ = ()
-
-    def __repr__(self) -> str:
-        return "xin.CALLER"
-
-
-CALLER = Caller()
 
 
 class Store:
@@ -591,12 +695,12 @@ class Code:
             )
         if isinstance(self.source, Output):
             return _ref(self.source)
-        id = f"code/{self.name}"
+        id = full_id(f"code/{self.name}")
         old = STATE.nodes.get(id)
         if old is None or old.kind != "ingest" or old.fields.get("path") != self.source:
             # D-181: `import` finds a file by its name. Another job of this id is an error there.
             name = os.path.basename(self.source) if source_is_file(self.source) else None
-            STATE.declare(id, "ingest", {"path": self.source, "name": name}, user_stack(), absolute=True)
+            STATE.declare(id, "ingest", {"path": self.source, "name": name}, user_stack(), full=True)
         return id
 
     def __repr__(self) -> str:
@@ -605,6 +709,9 @@ class Code:
 
 type Ref = Node | Output | Code | str
 """What stands for a job's output: a node, one of its outputs, code from `xin.use`, or a job id."""
+type Base = Ref | Callable[[], Ref]
+"""What `base=` takes: a node with `/bin/sh`, or a function that makes it, called where a job is
+declared."""
 type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
 """One of a job's `inputs=`: a reference, or a list or dict of them."""
 type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secret | Sequence[Ref] | Mapping[str, Ref]
@@ -683,11 +790,11 @@ class Builder:
     """The interpreter: a path inside a node's output (`None`: the base's `/bin/sh`)."""
     lang: str
     """Its language: `python`, `R`, `perl` or `sh`."""
-    base: Ref | Caller | None
-    """The base environment of its jobs, unless a job gives `base=`; `xin.CALLER`: the base of
+    base: Base | None
+    """The base environment of its jobs, unless a job gives `base=`
     the enclosing `xin.under(…, base=)`."""
 
-    def __init__(self, program: SubPath | None, lang: str | None, base: Ref | Caller | None = None) -> None:
+    def __init__(self, program: SubPath | None, lang: str | None, base: Base | None = None) -> None:
         self.base = base
         self.preludes: tuple[Template | Plain | Node | Output | Code, ...] = ()
         self.host: str | None = None  # the fork host's id (D-91), with a prelude
@@ -751,7 +858,7 @@ class Builder:
         *,
         name: str | None = None,
         path: Node | Output | Sequence[Node | Output] | None = None,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> Node:
         """A program: `text` in this builder's language, as an executable `bin/<name>` (`name`:
@@ -793,7 +900,7 @@ class Builder:
         *,
         filename: str | None = None,
         executable: bool | Sequence[str] = False,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> Node:
         """`xin.build_text` with this builder's base."""
@@ -807,7 +914,7 @@ class Builder:
         id: str,
         nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
         *,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> Node:
         """`xin.symlink_join` with this builder's base."""
@@ -821,7 +928,7 @@ class Builder:
         file: Node | Output | SubPath,
         *,
         name: str | None = None,
-        base: Ref | Caller | None = None,
+        base: Base | None = None,
         export: Export = False,
     ) -> SubPath:
         """`xin.pick_file` with this builder's base."""
@@ -854,8 +961,7 @@ class Builder:
         what = f"{self!r}.prelude({id!r}, …)"
         if self.program is None or self.lang not in FORK_LANGS:
             raise XinError(f"{what}: only a Python builder has a prelude (a fork host runs it once for many jobs)")
-        rel = id[1:] if id.startswith("/") else id
-        if not rel or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", seg) and seg not in (".", "..") for seg in rel.split("/")):
+        if not all(re.fullmatch(r"[A-Za-z0-9._+-]+", seg) and seg not in (".", "..") for seg in no_slash(id).split("/")):
             raise XinError(f"{what}: the id is a job id: `/`-separated segments of [A-Za-z0-9._+-]")
         if isinstance(script, str):
             script = Plain(script)
@@ -863,7 +969,16 @@ class Builder:
             raise XinError(f"{what}: the prelude is a t-string, a plain string or a file (a node), not {type(script).__name__}")
         b = Builder(self.program, self.lang, self.base)
         b.preludes = (*self.preludes, script)
-        b.host = absolute_id(id)
+        b.host = full_id(id)
+        return b
+
+    def _moved(self, to: Callable[[str], str]) -> Builder:
+        """This builder for a clone (D-200), whose references are changed by `to`."""
+        if self.program is None:
+            return self
+        b = Builder(_move(self.program, to), self.lang, self.base)
+        b.preludes = tuple(_move(p, to) for p in self.preludes)
+        b.host = self.host
         return b
 
     def __repr__(self) -> str:
@@ -871,6 +986,23 @@ class Builder:
             return f"with_base({self.base!r})"
         pre = f".prelude({self.host!r}, …)" if self.host else ""
         return f"{self.program.of!r}.builder({self.program.sub!r}){pre}"
+
+
+def made_base(make: Callable[[], Ref], id: str) -> Ref:
+    """The base a function given as `base=` makes, for the job `id` (D-202): called once per
+    `under`, so not a declaration per job."""
+    key = (make, _prefix.get(), _blocks.get())
+    if key not in STATE.bases:
+        try:
+            made = make()
+        except TypeError as e:
+            if e.__traceback__ is not None and e.__traceback__.tb_next is None:  # the call itself
+                raise XinError(f"{id}: base: a function that makes the base takes no arguments: {e}\n{where(user_stack(), 'declared')}") from None
+            raise
+        unawaited(made, f"{id}: base")
+        _ref(made, f"{id}: base: what {getattr(make, '__name__', 'the function')}() returned")
+        STATE.bases[key] = made
+    return STATE.bases[key]
 
 
 def _ref(v: object, at: str = "") -> str:
@@ -980,9 +1112,10 @@ class RecipeFields(TypedDict, total=False):
     list: `path=samtools`."""
     env: Mapping[str, str]
     """More environment variables: `env={"LC_ALL": "C"}`."""
-    base: Ref | Caller
+    base: Base
     """The base environment: `/bin/sh` and the end of `PATH`. Every job needs one; bind it once
-    with `xin.with_base(base)`. `xin.CALLER` is the base of the enclosing `xin.under(…, base=)`.
+    with `xin.with_base(base)`. It may be a function that makes it, called where the job is declared.
+    That of an enclosing `xin.under(…, base=)` takes its place.
     Default: the builder's."""
     salt: str
     """Any text; changing it forces a rebuild."""
@@ -1072,6 +1205,16 @@ class Fields(RecipeFields, LimitFields, RunFields, BuildOnlyFields, NetbuildOnly
     """The fields `set` can change: those of `build` and `netbuild`."""
 
 
+class UnderFields(RecipeFields, LimitFields, RunFields, BuildOnlyFields, NetbuildOnlyFields, total=False):
+    """What `under` changes for all jobs declared inside: `Fields` without `NOT_UNDER`."""
+
+
+NOT_UNDER = ("script", "args")
+"""What one job computes: no `under` gives it to several (D-203)."""
+JOB_FIELDS = frozenset((*RecipeFields.__optional_keys__, *BuildOnlyFields.__optional_keys__, *NetbuildOnlyFields.__optional_keys__))
+"""Options of builds; another kind's field of the same name (an ingest's `path`) is another thing."""
+
+
 def check_kwargs(fn: str, given: Mapping[str, object], known: frozenset[str]) -> None:
     """Python's error for a keyword argument `fn` doesn't take, for a `**fields: Unpack[…]`."""
     for k in given:
@@ -1099,24 +1242,52 @@ REDECLARED = 5
 """How often a node may be declared (the same way) before the program is told to keep it."""
 
 
+class NestedIn(NamedTuple):
+    """The project a nested node is from (D-205): its folder, the node's id there, and its recipe
+    as that project has it."""
+
+    project: str
+    job: str
+    recipe: str
+
+
 class NodeDef:
-    __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack", "tools")
+    __slots__ = (
+        "also", "blocks", "builder", "changes", "fields", "given", "group", "had", "id", "kind", "made_by", "nested",
+        "origin", "script_env", "script_inputs", "stack", "theirs",
+    )
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
         self.group = group  # the generator's automatic group (from a template's shape)
         self.also: list[Stack] = []  # further, identical declarations
-        # For a build: its builder (D-63), and the inputs and env names its script made, which
-        # a `set(script=…)` replaces.
+        # For a build: its builder (D-63); `inputs`, `env` and `path` as they were given, and the
+        # inputs and variables its script uses: `fields` has them together, `set` apart (D-200).
         self.builder: Builder | None = None
-        self.derived: set[str] = set()
-        self.tools: set[str] = set()  # the inputs only `path=` made, which a `set(path=…)` replaces
-        self.prefixed = False  # a relative id under a `under` prefix
-        self.caller = False  # from a `xin.CALLER` builder: takes the base of `under(base=)` (D-65)
+        self.given: dict[str, Any] = {}
+        self.script_inputs: dict[str, Any] = {}
+        self.script_env: dict[str, str] = {}
+        # For a clone (D-200): what it is a copy of, the changes already in it, which aren't made again,
+        # and the lines that made them.
+        self.origin: NodeDef | None = None
+        self.had: frozenset[SetOp | ReplaceOp] = frozenset()
+        self.changes: dict[str, list[Stack]] = {}
+        self.blocks: tuple[Block, ...] = ()  # the `under`s it is declared in, outermost first (D-203)
+        self.made_by: Callable[[], Ref] | None = None  # the function given as `base=` (D-202)
+        self.nested: NestedIn | None = None
+        self.theirs = False  # declared by a nested project's program: built only if ours uses it
 
     def declared(self) -> str:
         """Where the node was declared: every place, so a merged declaration stays traceable."""
-        return "\n".join([where(self.stack, "declared")] + [where(s, "also declared") for s in self.also])
+        lines = [where(self.stack, "declared")] + [where(s, "also declared") for s in self.also]
+        if self.origin is not None:
+            lines.append(where(self.origin.stack, f"as a copy of {self.origin.id}, declared"))
+        return "\n".join(lines)
+
+    def takes(self, op: SetOp | ReplaceOp) -> bool:
+        """Is this one of the jobs `op` is about?"""
+        about = op.block in self.blocks if op.block is not None else op.rx.fullmatch(self.id) is not None
+        return about and op not in self.had
 
 
 def _diff(a: NodeDef, b: NodeDef) -> str:
@@ -1124,6 +1295,8 @@ def _diff(a: NodeDef, b: NodeDef) -> str:
     if a.kind != b.kind:
         lines.append(f"    kind: {a.kind} vs {b.kind}")
     fa, fb = dict(a.fields), dict(b.fields)
+    if a.made_by is not None and a.made_by is b.made_by:  # one of them in an `under` that gives the base
+        fa.pop("base", None), fb.pop("base", None)
     if a.group != b.group:
         fa["(template)"], fb["(template)"] = a.group, b.group
     for k in sorted(set(fa) | set(fb)):
@@ -1138,21 +1311,182 @@ def _short_pair(a: str, b: str) -> tuple[str, str]:
     """Two different texts, each cut to 90 characters in which they differ."""
     same = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
     start = 0 if same < 60 else same - 40
-    return _short(a, start), _short(b, start)
+    return _cut(a, start), _cut(b, start)
 
 
-def _short(r: str, start: int = 0) -> str:
+def _short(v: object) -> str:
+    return _cut(repr(v))
+
+
+def _cut(r: str, start: int = 0) -> str:
     r = "..." + r[start:] if start else r
     return r if len(r) <= 90 else r[:87] + "..."
 
 
-class SetOp:
-    __slots__ = ("fields", "override", "pattern", "rx", "stack", "used")
+class Importing:
+    """A module being imported (D-202): what it declares, and which of that is code it loads."""
 
-    def __init__(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack) -> None:
-        self.pattern, self.fields, self.override, self.stack = pattern, fields, override, stack
+    __slots__ = ("code", "declared", "path")
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.declared: dict[str, Stack] = {}
+        self.code: set[str] = set()
+
+    def refuse(self, what: str, stack: Stack, how: str) -> XinError:
+        return XinError(
+            f"{show_path(self.path)} {what} while it is imported: put this in a function{how}. A module is imported "
+            f"once, wherever it is used, so `under` doesn't reach what it does then; only xinfile.py declares "
+            f"at its top level\n{where(stack, 'called')}"
+        )
+
+
+@contextlib.contextmanager
+def importing(name: str, path: str) -> Iterator[None]:
+    """Run a used module's code: outside any `under`, and declaring nothing but what it loads code
+    from, which goes under the module's name (two libraries may want different versions)."""
+    now = Importing(path)
+    STATE.importing.append(now)
+    token, btoken = _prefix.set(name.replace(".", "/")), _blocks.set(())
+    try:
+        yield
+    finally:
+        STATE.importing.pop()
+        _prefix.reset(token)
+        _blocks.reset(btoken)
+    for id, stack in now.declared.items():
+        if id not in now.code:
+            how = ", like `def base(): return …` (`xin.with_base(base)` takes the function)" if STATE.nodes[id].kind == "nix" else ""
+            raise now.refuse(f"declares {id.removeprefix(name.replace('.', '/') + '/')}", stack, how)
+
+
+class Block:
+    """A `with xin.under(…)` (D-203): what it changes, and the nodes declared inside."""
+
+    __slots__ = ("depth", "nodes", "replaces", "set", "title")
+
+    def __init__(self, title: str, depth: int) -> None:
+        self.title, self.depth = title, depth
+        self.nodes: dict[str, None] = {}
+        self.set: SetOp | None = None
+        self.replaces: list[ReplaceOp] = []
+
+
+def _strength(exact: bool, block: Block | None) -> tuple[int, int]:
+    """Of what the same code says: an outer `under`, an inner one, a pattern, a job by its id."""
+    return (0, block.depth) if block is not None else (2 if exact else 1, 0)
+
+
+class SetOp:
+    """`set(…)` of the jobs `pattern` matches (D-200), or of those declared in `block` (D-203)."""
+
+    __slots__ = ("block", "context", "exact", "fields", "fit", "functions", "level", "pattern", "rx", "stack", "task", "used")
+
+    def __init__(
+        self,
+        pattern: str,
+        fields: dict[str, Any],
+        functions: dict[str, Callable[[Any], Any]],
+        stack: Stack,
+        *,
+        exact: bool,
+        block: Block | None = None,
+    ) -> None:
+        self.pattern, self.fields, self.functions, self.stack, self.exact = pattern, fields, functions, stack, exact
+        self.block = block
+        self.fit: set[str] = set()  # the fields that some node has
+        self.level, self.task = code_level(), current_task()
+        self.context = contextvars.copy_context()  # what a function declares is under the prefix here
         self.rx = _glob(pattern)
         self.used = False
+
+    @property
+    def rank(self) -> tuple[int, tuple[int, int]]:
+        """Who wins: the greater."""
+        return -self.level, _strength(self.exact, self.block)
+
+    @property
+    def what(self) -> str:
+        return self.block.title if self.block is not None else repr(self.pattern)
+
+
+class RefParts(NamedTuple):
+    """A reference in the graph, `<job>[:<output>[/<path>]]`, taken apart; `oh_…` and store paths
+    are all `job`."""
+
+    job: str
+    output: str
+    path: str
+
+
+def _split_ref(ref: str) -> RefParts:
+    if _job_of(ref) is None:
+        return RefParts(ref, "out", "")
+    job, _, rest = ref.partition(":")
+    output, _, path = rest.partition("/")
+    return RefParts(job, output or "out", path)
+
+
+class ReplaceOp:
+    """`replace(old, new)` of the jobs `pattern` matches (D-200), or of those declared in `block` (D-203)."""
+
+    __slots__ = ("block", "exact", "level", "new", "new_any", "old", "old_any", "pattern", "rx", "stack", "used")
+
+    def __init__(self, pattern: str, old: Ref, new: Ref, stack: Stack, *, exact: bool, block: Block | None = None) -> None:
+        self.block = block
+        self.pattern, self.stack, self.exact, self.level = pattern, stack, exact, code_level()
+        self.old = _split_ref(_ref(old, f"{pattern}: replace: old"))
+        self.new = _split_ref(_ref(new, f"{pattern}: replace: new"))
+        self.old_any, self.new_any = isinstance(old, Node), isinstance(new, Node)  # any output
+        self.rx = _glob(pattern)
+        self.used = False
+
+    @property
+    def rank(self) -> tuple[int, tuple[int, int], bool]:
+        """Who wins: the greater. After the caller and the pattern, one output over a whole node."""
+        return -self.level, _strength(self.exact, self.block), not self.old_any
+
+    @property
+    def what(self) -> str:
+        return self.block.title if self.block is not None else repr(self.pattern)
+
+    def takes(self, r: RefParts) -> bool:
+        """Is `r` what is replaced: the same recipe (D-201)?"""
+        return (self.old_any or r.output == self.old.output) and STATE.recipe(r.job) == STATE.recipe(self.old.job)
+
+    def apply(self, ref: str, id: str) -> str:
+        """What `ref`, which this op `takes`, becomes in the job `id`."""
+        r = _split_ref(ref)
+        output = r.output if self.old_any and self.new_any else self.new.output
+        path = r.path
+        if self.old_any and not self.new_any and r.output != "out":
+            raise XinError(
+                f"{id} uses {r.job}:{r.output}, and {self.show(self.new)} is one output: replace that output "
+                f"by its own (`….replace(old.out({r.output!r}), …)`)\n{where(self.stack, 'replaced')}"
+            )
+        if _job_of(self.new.job) is None:
+            if path:
+                raise XinError(f"{id} uses {ref}, a path inside it: {self.new.job} can't take its place\n{where(self.stack, 'replaced')}")
+            return self.new.job
+        if path and output == "out" and path == sole_file(r.job):
+            path = sole_file(self.new.job) or path  # the file an ingest or a fetch is of (D-181)
+        if path:
+            return f"{self.new.job}:{output}/{path}"
+        return self.new.job if output == "out" else f"{self.new.job}:{output}"
+
+    @staticmethod
+    def show(r: RefParts) -> str:
+        return r.job if r.output == "out" else f"{r.job}:{r.output}"
+
+
+def _map_refs(v: Any, fn: Callable[[str], Any]) -> Any:
+    if isinstance(v, str):
+        return fn(v)
+    if isinstance(v, list):
+        return [_map_refs(x, fn) for x in v]  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(v, dict):
+        return {k: _map_refs(x, fn) for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
+    return v
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
@@ -1190,6 +1524,20 @@ class State:
     def __init__(self) -> None:
         self.nodes: dict[str, NodeDef] = {}
         self.sets: list[SetOp] = []
+        self.replaces: list[ReplaceOp] = []  # D-200
+        self.blocks: list[Block] = []  # D-203: every `under` that changes something
+        self.set_cache: dict[str, dict[str, Any]] = {}  # fields after `set`, before `replace`
+        self.keeps_cache: dict[ReplaceOp, set[str]] = {}  # `keeps`
+        self.jobs_cache: dict[SetOp, bool] = {}  # `fits`: is a job among the nodes an op is about?
+        self.nested_reads: set[str] = set()  # what nested projects' programs read (D-205)
+        self.recipes: dict[str, str] = {}  # `recipe`, by job
+        self.now_recipes: dict[str, str] = {}  # `recipe_now`, by job
+        self.importing: list[Importing] = []  # the modules being imported, innermost last
+        self.bases: dict[tuple[Any, ...], Any] = {}  # `made_base`
+        self.changes: dict[str, dict[str, list[Stack]]] = {}  # job → field → what changed it last
+        self.calling: SetOp | None = None  # whose function runs
+        # job → its `given`, `script_inputs` and `script_env` after `set`, where one changed them
+        self.parts: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, str]]] = {}
         self.frozen: dict[str, tuple[Any, Stack]] = {}
         self.pending: list[tuple[str, str, str, str, asyncio.Future[Any]]] = []  # job, output, path, mode
         self.waiting: dict[int, asyncio.Future[Any]] = {}  # D-139: reads sent, by id, not yet answered
@@ -1207,30 +1555,100 @@ class State:
         self.retention: tuple[dict[str, Any], Stack] | None = None  # D-116
         self.fetch_hosts: dict[str, tuple[dict[str, Any], Stack]] = {}  # D-121: host → (settings, where)
 
+    def changed(self) -> None:
+        self.cache.clear()
+        self.set_cache.clear()
+        self.keeps_cache.clear()
+        self.jobs_cache.clear()
+        self.recipes.clear()
+        self.now_recipes.clear()
+
+    def all_sets(self) -> list[SetOp]:
+        return [*(b.set for b in self.blocks if b.set is not None), *self.sets]
+
+    def all_replaces(self) -> list[ReplaceOp]:
+        return [*(op for b in self.blocks for op in b.replaces), *self.replaces]
+
+    def sets_of(self, n: NodeDef) -> list[SetOp]:
+        """What changes `n`, but for `replace`: the `under`s it is in, then the patterns that match it."""
+        return [op for op in (*(b.set for b in n.blocks if b.set is not None), *self.sets) if n.takes(op)]
+
+    def replaces_of(self, n: NodeDef) -> list[ReplaceOp]:
+        return [op for op in (*(op for b in n.blocks for op in b.replaces), *self.replaces) if n.takes(op)]
+
+    def nodes_of(self, op: SetOp | ReplaceOp) -> list[str]:
+        """The nodes `op` is about."""
+        return [id for id in (self.nodes if op.block is None else op.block.nodes) if self.nodes[id].takes(op)]
+
+    def recipe(self, id: str) -> str:
+        """What tells whether two nodes are the same thing (D-201): the declaration of `id` without its
+        id and `meta` (resources, placement), the nodes it uses compared the same way. As declared:
+        no `set`, `replace` or `under` changes it. One never declared, or `oh_…`, is itself."""
+        return self._recipe(id, self.recipes, lambda n: n.fields)
+
+    def recipe_now(self, id: str) -> str:
+        """`recipe` after every change."""
+        return self._recipe(id, self.now_recipes, self.effective)
+
+    def _recipe(self, id: str, known: dict[str, str], fields: Callable[[NodeDef], dict[str, Any]]) -> str:
+        if (hit := known.get(id)) is not None:
+            return hit
+        if (n := self.nodes.get(id)) is None:
+            return id
+        known[id] = id  # nodes that need each other: an error elsewhere
+
+        def ref(r: str) -> str:
+            job, *rest = _split_ref(r)
+            return json.dumps([self._recipe(job, known, fields), *rest])
+
+        vals = {k: _map_refs(v, ref) if k == "inputs" or (k == "base" and n.kind in BUILDS) else v for k, v in fields(n).items()}
+        if n.made_by is not None:  # a default an `under` may have taken the place of
+            vals["base"] = f"made by {builtins.id(n.made_by)}"
+        text = json.dumps([n.kind, emit(n, vals)["drv"]], sort_keys=True)
+        known[id] = out = hashlib.sha256(text.encode()).hexdigest()
+        return out
+
     # declaring
 
     def declare(
-        self, id: str, kind: str, fields: dict[str, Any], stack: Stack, *, absolute: bool = False, group: str | None = None
+        self,
+        id: str,
+        kind: str,
+        fields: dict[str, Any],
+        stack: Stack,
+        *,
+        full: bool = False,
+        group: str | None = None,
+        made_by: Callable[[], Ref] | None = None,
     ) -> Node:
         """Declare a node. Declaring the same job id again with the same fields (as declared, not
-        as changed by `set` since) returns the same node; with other fields it is an error."""
-        prefixed = not absolute and not id.startswith("/") and _prefix.get() != ""
-        id = id if absolute else absolute_id(id)
+        as changed by `set` since) returns the same node; with other fields it is an error.
+        `full`: `id` has the prefix already, or none (a script's literal, named by its text)."""
+        id = id if full else full_id(id)
+        if self.importing:
+            self.importing[-1].declared.setdefault(id, stack)
         for k, v in fields.items():
             try:
                 unawaited(v, f"{id}: {k}")
             except XinError as e:
                 raise XinError(f"{e}\n{where(stack, 'declared')}") from None
         n = NodeDef(id, kind, {k: v for k, v in fields.items() if v is not None}, stack, group)
-        n.prefixed = prefixed
+        n.made_by = made_by
+        if not full:  # a script's text is shared by all jobs: it is in no `under`
+            n.blocks = _blocks.get()
+            for b in n.blocks:
+                b.nodes[id] = None
         if old := self.nodes.get(id):
             if d := _diff(old, n):
                 raise XinError(f"{id} is declared twice, differently:\n{d}\n{old.declared()}\n{where(stack, 'again')}")
             old.also.append(stack)
+            if new := tuple(b for b in n.blocks if b not in old.blocks):  # in both (D-203)
+                old.blocks += new
+                self.changed()
             return Node(id)
         self.check(n, n.fields, [])
         self.nodes[id] = n
-        self.cache.clear()
+        self.changed()
         return Node(id)
 
     # named flakes (D-64)
@@ -1243,9 +1661,9 @@ class State:
                 f"xin.flake({name!r}, …): a flake's name is one word of letters, digits and . _ + - (like {word!r}).\n"
                 "It isn't a job id: it is the key `xin.project.follow` matches, the same for every library (like an input's name in a "
                 "Nix flake), so it can't be put under a prefix.\n"
-                f"Where its jobs go is up to you: {word}.pkg('tool', id='/flakes/{word}/tool'), "
-                f"{word}.with_(under='/flakes/{word}').pkg('tool'), and its source as a job: {word}.source_node() "
-                f"(at /flakes/{word})\n{where(stack, 'declared')}"
+                f"Where its jobs go is up to you: {word}.pkg('tool', id='flakes/{word}/tool'), "
+                f"{word}.with_(under='flakes/{word}').pkg('tool'), and its source as a job: {word}.source_node() "
+                f"(at flakes/{word})\n{where(stack, 'declared')}"
             )
         if not isinstance(url, str) or not url:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(f"xin.flake({name!r}, {url!r}): the second argument is a flake url, like 'github:NixOS/nixpkgs/<rev>' or './flakes/{name}'\n{where(stack, 'declared')}")
@@ -1341,8 +1759,8 @@ class State:
             if isinstance(decl, Store):
                 continue
             stack = self.nodes[id].stack
-            for op in self.sets:
-                if op.rx.fullmatch(id) and op.fields.get("store") is not None:
+            for op in sorted(self.sets_of(self.nodes[id]), key=lambda op: op.rank):
+                if op.fields.get("store") is not None:
                     stack = op.stack
             if isinstance(decl, Remote):
                 raise XinError(f"{id}: store={name!r} is a remote: outputs get there with `xin push`, not store=\n{where(stack, 'given')}")
@@ -1368,14 +1786,14 @@ class State:
                 )
             return
         self.follows[name] = (url, stack)
-        self.cache.clear()
+        self.changed()
         # A node already read must come out the same: its flake, or a flake it overrides an
         # input with (D-141), may have this name.
         for id, (emitted, rstack) in self.frozen.items():
             n = self.nodes[id]
             if n.kind == "nix" and emit(n, self.effective(n)) != emitted:
                 del self.follows[name]
-                self.cache.clear()
+                self.changed()
                 raise XinError(
                     f"xin.project.follow({name!r}) would change {id}, which the program read before: what it read came "
                     f"from the old url, so follow before the first read\n{where(rstack, 'read')}\n{where(stack, 'followed')}"
@@ -1409,102 +1827,453 @@ class State:
             out.append(
                 f"{shown}{more}: declared again and again, the same each time. Every declaration after "
                 "the first is compared with it, which slows the program down: make the node once and "
-                "keep it, e.g. call the function that makes it outside the loop, or cache that "
-                f"function (`@functools.cache`)\n{where(ns[0].stack, 'declared')}"
+                "keep it, e.g. call the function that makes it before the loop"
+                f"\n{where(ns[0].stack, 'declared')}"
             )
         return out
 
-    def same_leaves(self) -> list[str]:
-        """Leaves with one recipe under several ids, one of them from a relative id under a prefix:
-        a catalog function called inside `under` (use `/tools/…`). Absolute ids with one recipe
-        are fine: a library's `/qc/tools/gawk` that follows the project's flake (D-64)."""
-        seen: dict[str, list[str]] = {}
-        for n in self.nodes.values():
-            if n.kind not in BUILDS:
-                key = json.dumps([n.kind, emit(n, n.fields)], sort_keys=True)
-                seen.setdefault(key, []).append(n.id)
-        return [
-            f"warning: one {self.nodes[ids[0]].kind} recipe under {len(ids)} job ids: {', '.join(ids)}"
-            + " (called inside `under`? an absolute id starts with `/`)"
-            for ids in seen.values()
-            if len(ids) > 1 and any(self.nodes[i].prefixed for i in ids)
-        ]
+    def not_in_a_function(self, what: str, stack: Stack) -> None:
+        if self.importing:
+            raise self.importing[-1].refuse(f"calls `{what}`", stack, "")
+        if self.calling is not None:
+            raise XinError(f"{what} inside a function given to `set`: it runs when the graph is written\n{where(stack, 'called')}")
 
-    def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
-        for k, v in fields.items():
-            try:
-                unawaited(v, f"{pattern}: {k}")
-            except XinError as e:
-                raise XinError(f"{e}\n{where(stack, 'set')}") from None
-        if isinstance(fields.get("base"), Caller):
+    def add_set(self, pattern: str, fields: dict[str, Any], stack: Stack, *, exact: bool) -> None:
+        self.not_in_a_function("set", stack)
+        if "override" in fields:
             raise XinError(
-                f"{pattern}: base=xin.CALLER is a builder's (xin.with_base(xin.CALLER)), taken where a job is declared; "
-                f"set a base itself\n{where(stack, 'set')}"
+                f"{pattern}: set has no override= any more: a change wins over the declaration, the project's over a "
+                f"library's, and a job's by its id over a pattern's. Leave it out\n{where(stack, 'set')}"
             )
-        conv = convert_fields(fields, f"{pattern}: ")
-        op = SetOp(pattern, conv, override, stack)
-        recipe = [k for k in conv if k in DRV + NET_DRV or ((n := self.nodes.get(pattern)) is not None and n.kind not in BUILDS and k not in KIND_META[n.kind])]
+        op = self.set_op(pattern, fields, stack, exact=exact)
+        n = self.nodes.get(pattern)
+        recipe = [k for k in (*op.fields, *op.functions) if k in DRV + NET_DRV or (n is not None and n.kind not in BUILDS and k not in KIND_META[n.kind])]
         if exact and pattern in self.frozen and recipe:
             raise XinError(
                 f"{pattern} can't be changed: the program read it before, and what it read came from the recipe as it was\n"
                 f"{where(self.frozen[pattern][1], 'read')}\n{where(stack, 'changed')}"
             )
         self.sets.append(op)
-        self.cache.clear()
+        self.changed()
+
+    @staticmethod
+    def set_op(pattern: str, fields: dict[str, Any], stack: Stack, *, exact: bool, block: Block | None = None) -> SetOp:
+        for k, v in fields.items():
+            try:
+                unawaited(v, f"{pattern}: {k}")
+            except XinError as e:
+                raise XinError(f"{e}\n{where(stack, 'set')}") from None
+        functions = {k: v for k, v in fields.items() if callable(v)}
+        for k in ("script", "args"):
+            if k in functions:
+                raise XinError(
+                    f"{pattern}: {k}= can't be a function: scripts are rendered from templates. Give the whole {k}, or "
+                    f"swap a node in it with `replace(old, new)`\n{where(stack, 'set')}"
+                )
+        conv = convert_fields({k: v for k, v in fields.items() if k not in functions}, f"{pattern}: ")
+        return SetOp(pattern, conv, functions, stack, exact=exact, block=block)
+
+    @staticmethod
+    def replace_op(pattern: str, old: Ref, new: Ref, stack: Stack, *, exact: bool, block: Block | None = None) -> ReplaceOp:
+        try:
+            for what, v in (("old", old), ("new", new)):
+                unawaited(v, f"{pattern}: replace: {what}")
+            op = ReplaceOp(pattern, old, new, stack, exact=exact, block=block)
+        except XinError as e:
+            raise XinError(f"{e}\n{where(stack, 'replaced')}") from None
+        if op.old == op.new:
+            raise XinError(f"{pattern}: replace: old and new are both {op.show(op.old)}\n{where(stack, 'replaced')}")
+        return op
+
+    def add_replace(self, pattern: str, old: Ref, new: Ref, stack: Stack, *, exact: bool) -> None:
+        self.not_in_a_function("replace", stack)
+        op = self.replace_op(pattern, old, new, stack, exact=exact)
+        if exact and pattern in self.frozen:
+            raise XinError(
+                f"{pattern} can't be changed: the program read it before, and what it read came from the recipe as it was\n"
+                f"{where(self.frozen[pattern][1], 'read')}\n{where(stack, 'replaced')}"
+            )
+        self.replaces.append(op)
+        self.changed()
 
     # resolving
 
     def effective(self, n: NodeDef) -> dict[str, Any]:
+        """The fields of a node after every `set`, then every `replace`."""
         if (hit := self.cache.get(n.id)) is not None:
             return hit
-        vals = dict(n.fields)
-        prov: dict[str, tuple[bool, Stack]] = {k: (False, n.stack) for k in vals}  # first declaration
-        if n.builder is not None and len(vals.get("path", [])) == 1:
-            del prov["path"]  # only the interpreter: the program gave none
-        ops = [op for op in self.sets if op.rx.fullmatch(n.id)]
-        for op in ops:
-            op.used = True
-            for k, v in op.fields.items():
-                if k not in prov:
-                    vals[k], prov[k] = v, (op.override, op.stack)
-                    continue
-                pover, pstack = prov[k]
-                if vals[k] == v:
-                    if op.override:
-                        prov[k] = (True, op.stack)
-                elif op.override and not pover:
-                    vals[k], prov[k] = v, (True, op.stack)
-                elif pover and not op.override:
-                    pass
-                else:
-                    raise XinError(
-                        f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
-                        f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
-                    )
-        new_path = n.kind in BUILDS and vals.get("path") is not n.fields.get("path")
-        if new_path:  # `set(path=…)`: the declared tools go, unless the script names them
-            old = n.fields.get("inputs", {})
-            vals["inputs"] = {k: v for k, v in vals.get("inputs", {}).items() if k not in n.tools or v != old[k]}
-        if n.kind in BUILDS and (
-            isinstance(vals.get("script"), (Template, Plain, Node, Output, Code))
-            or ("args" in vals and not isinstance(vals["args"], RenderedArgs))
-        ):
-            vals = rerender(n, vals, [op.stack for op in ops])
-        if new_path:
-            path = [vals["path"]] if isinstance(vals["path"], str) else vals["path"]
-            inputs = dict(vals.get("inputs", {}))
-            vals["path"], _ = _path_inputs(_with_interpreter(path, n.builder), inputs)
-            vals["inputs"] = inputs
-        if ops:
-            self.check(n, vals, ops)
+        vals = self.after_sets(n)
+        vals = self.replaced(n, vals)
         self.cache[n.id] = vals
         return vals
 
-    def check(self, n: NodeDef, vals: dict[str, Any], ops: list[SetOp]) -> None:
+    def redirect(self, n: NodeDef, jobs: set[str] | None = None) -> Callable[[str], tuple[str, ReplaceOp | None]] | None:
+        """What each reference of `n` becomes by `replace` (D-200), and by which: each once, whatever
+        others do. `None`: nothing changes. `jobs`: those it refers to, to look no further."""
+        if not (ops := self.replaces_of(n)):
+            return None
+        used = {self.recipe(j) for j in jobs} if jobs is not None else set[str]()
+        ops = [
+            op for op in ops if (jobs is None or self.recipe(op.old.job) in used) and self.recipe(n.id) not in self.keeps(op)
+        ]
+        if not ops:
+            return None
+
+        def fn(ref: str) -> tuple[str, ReplaceOp | None]:
+            r = _split_ref(ref)
+            hits = [op for op in ops if op.takes(r)]
+            if not hits:
+                return ref, None
+            for op in hits:
+                op.used = True
+            best = max(op.rank for op in hits)
+            hits = [op for op in hits if op.rank == best]
+            new = hits[0].apply(ref, n.id)
+            for op in hits[1:]:
+                if (other := op.apply(ref, n.id)) != new:
+                    raise XinError(
+                        f"{n.id}: {ref} is replaced twice, differently\n"
+                        f"{where(hits[0].stack, f'by {new}')}\n{where(op.stack, f'by {other}')}"
+                    )
+            return new, hits[0]
+
+        return fn
+
+    def replaced(self, n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
+        """`vals` with the references `replace` changes."""
+        fields = [f for f in ("inputs", "base") if f in vals and (f != "base" or n.kind in BUILDS)]
+        fn = self.redirect(n, {_job_of(r) or r for f in fields for r in _refs_in(vals[f])})
+        if fn is None:
+            return vals
+        done: dict[ReplaceOp, None] = {}
+        changes = dict(self.changes.get(n.id, {}))
+        for f in fields:
+            by: dict[ReplaceOp, None] = {}
+
+            def one(ref: str, by: dict[ReplaceOp, None] = by) -> str:
+                new, op = fn(ref)
+                if op is not None:
+                    by[op] = None
+                return new
+
+            vals = vals | {f: _map_refs(vals[f], one)}
+            if by:
+                changes[f] = [*changes.get(f, []), *(op.stack for op in by)]
+                done |= by
+        self.changes[n.id] = changes
+        if done:
+            self.check(n, vals, list(done))
+        return vals
+
+    def clone(self, ids: dict[str, str], stack: Stack) -> None:
+        """Copy jobs as they are now (D-200), old id → new id; among themselves the copies refer to
+        each other."""
+        self.not_in_a_function("clone", stack)
+        copies: list[NodeDef] = []
+
+        def moved(ref: str) -> str:
+            job = _job_of(ref)
+            return ids[job] + ref[len(job) :] if job in ids else ref
+
+        for id, new in ids.items():
+            n = self.nodes.get(id)
+            if n is None:
+                raise XinError(f"{id} isn't declared (yet), so there is nothing to clone\n{where(stack, 'cloned')}")
+            if id == new:
+                raise XinError(f"{id}: a clone needs an id of its own\n{where(stack, 'cloned')}")
+            vals = self.effective(n)
+            c = NodeDef(new, n.kind, {k: _map_refs(v, moved) if k in ("inputs", "base") else v for k, v in vals.items()}, stack, n.group)
+            # As they are after `set`, then `replace`, then the move: what a later `set` starts from.
+            self.move_parts(n, c, moved)
+            c.origin, c.changes, c.blocks, c.nested = n, self.changes.get(id, {}), _blocks.get(), n.nested
+            c.had = n.had | {*self.sets_of(n), *self.replaces_of(n)}
+            copies.append(c)
+        for c in copies:
+            if c.id in self.nodes:
+                raise XinError(f"{c.id} is taken already\n{self.nodes[c.id].declared()}\n{where(stack, 'cloned')}")
+            self.check(c, c.fields, [])
+            self.nodes[c.id] = c
+            for b in c.blocks:
+                b.nodes[c.id] = None
+        self.changed()
+
+    def move_parts(self, n: NodeDef, into: NodeDef, moved: Callable[[str], str]) -> None:
+        """Give `into` what a later `set` of `n` starts from: its inputs, variables, tools and builder
+        as they are now, the references changed by `moved`."""
+        given, script_inputs, script_env = self.parts.get(n.id, (n.given, n.script_inputs, n.script_env))
+        fn = self.redirect(n)
+
+        def to(ref: str) -> str:
+            return moved(fn(ref)[0] if fn is not None else ref)
+
+        into.given = dict(given)
+        if "inputs" in given:
+            into.given["inputs"] = _map_refs(given["inputs"], to)
+        if isinstance(path := given.get("path"), list):
+            into.given["path"] = [Tool(to(x.ref)) if isinstance(x, Tool) else x for x in path]  # pyright: ignore[reportUnknownVariableType]
+        into.script_inputs, into.script_env = _map_refs(script_inputs, to), script_env
+        into.builder = n.builder._moved(to) if n.builder is not None else None  # pyright: ignore[reportPrivateUsage]
+
+    def keeps(self, op: ReplaceOp) -> set[str]:
+        """The recipes `op` leaves alone: its `new` and what that needs, so that `new` may be
+        made from `old` (as with Nix's `prev`)."""
+        if (hit := self.keeps_cache.get(op)) is not None:
+            return hit
+        seen: set[str] = set()
+        todo = [op.new.job]
+        while todo:
+            id = todo.pop()
+            if id in seen or (n := self.nodes.get(id)) is None:  # not declared: `closure` says so
+                continue
+            seen.add(id)
+            todo += self.needs(n, self.after_sets(n))
+        self.keeps_cache[op] = keeps = {self.recipe(id) for id in seen}
+        return keeps
+
+    @staticmethod
+    def needs(n: NodeDef, vals: dict[str, Any]) -> list[str]:
+        refs = list(_refs_in(vals.get("inputs", {})))
         if n.kind in BUILDS:
-            bad = [k for k in vals if k not in _drv(n.kind) + RESOURCES + META]
+            refs.append(vals.get("base", ""))
+        return [j for r in refs if r and (j := _job_of(r))]
+
+    def check_replaces(self) -> None:
+        """Every `replace` replaced something."""
+        for op in self.all_replaces():
+            if op.used:
+                continue
+            old = op.show(op.old)
+            if not (matched := self.nodes_of(op)):
+                raise self.about_none(op, "replaced")
+            users = sorted(
+                id
+                for id, n in self.nodes.items()
+                if (v := self.after_sets(n)) and any(op.takes(_split_ref(r)) for f in ("inputs", "base") for r in _refs_in(v.get(f)))
+            )
+            if kept := [id for id in users if id in matched]:
+                why = f"only {', '.join(kept[:3])}, which {op.show(op.new)} is made from (or is), and that keeps {old}"
+            elif users:
+                why = f"used by {', '.join(users[:3])}" + (f" and {len(users) - 3} more" if len(users) > 3 else "")
+            else:
+                why = "no job uses it"
+            which = "no job declared inside" if op.block is not None else "no matching job"
+            raise XinError(f"{op.what}: {which} uses {old} ({why})\n{where(op.stack, 'replaced')}")
+
+    @staticmethod
+    def about_none(op: SetOp | ReplaceOp, verb: str) -> XinError:
+        why = "declares nothing inside, so there is nothing to change" if op.block is not None else "matches no node"
+        return XinError(f"{op.what} {why}\n{where(op.stack, verb)}")
+
+    def check_sets(self) -> None:
+        """Every `set` and `under` changed something, by each of its fields (D-203)."""
+        for op in self.all_sets():
+            if not op.used:
+                raise self.about_none(op, "set")
+            for k in (*op.fields, *op.functions):
+                if k in op.fit:
+                    continue
+                kinds = sorted({self.nodes[id].kind for id in self.nodes_of(op)})
+                fields = {*Fields.__optional_keys__, *(f for kind in KIND_FIELDS for f in KIND_FIELDS[kind] + KIND_META[kind])}
+                if k not in fields:
+                    close = difflib.get_close_matches(k, sorted(fields), n=1)
+                    why = f"unknown field {k!r}" + (f". Did you mean {close[0]!r}?" if close else "")
+                else:
+                    at = "what is declared inside" if op.block is not None else "what it matches"
+                    why = f"{k}= fits nothing: {at} is of kind {', '.join(kinds)}"
+                raise XinError(f"{op.what}: {why}\n{where(op.stack, 'set')}")
+
+    def replace_warnings(self) -> list[str]:
+        """Matched jobs that still get `old` inside a tool that isn't matched (D-200): on their `path`
+        or as their base, and there among the inputs, at any depth. Data that was made with `old`
+        isn't meant."""
+        out: list[str] = []
+        for op in self.all_replaces():
+            found: list[list[str]] = []
+            keeps = self.keeps(op)
+            for id in sorted(self.nodes_of(op)):
+                n = self.nodes[id]
+                if n.kind not in BUILDS or self.recipe(id) in keeps:
+                    continue
+                vals = self.effective(n)
+                inputs = vals.get("inputs", {})
+                tools = [r for k in vals.get("path", []) for r in _refs_in(inputs.get(k))]
+                if way := self.way_to(op, id, [*tools, vals.get("base", "")], keeps):
+                    found.append(way)
+            if found:
+                more = f" (and {len(found) - 1} more jobs)" if len(found) > 1 else ""
+                out.append(
+                    f"{op.show(op.old)} is replaced in {op.what}, but still in a tool used there: "
+                    f"{' → '.join(found[0])}{more}. That tool is as it was: replace it by one made with "
+                    f"{op.show(op.new)}, or include it in the replacement\n{where(op.stack, 'replaced')}"
+                )
+        return out
+
+    def way_to(self, op: ReplaceOp, id: str, refs: list[str], keeps: set[str]) -> list[str] | None:
+        """How `id` gets `op.old` inside its tools `refs`, breadth first."""
+        seen: set[str] = set()
+        todo = [([id], r) for r in refs if r]
+        for way, r in todo:  # grows
+            parts = _split_ref(r)
+            if len(way) > 1 and op.takes(parts):
+                return [*way, op.show(parts)]
+            if parts.job in seen or self.recipe(parts.job) in keeps or (n := self.nodes.get(parts.job)) is None:
+                continue
+            seen.add(parts.job)
+            vals = self.effective(n)
+            own = set(vals.get("path", []))  # what it was made with, not what it holds
+            todo += [([*way, parts.job], x) for k, v in vals.get("inputs", {}).items() if k not in own for x in _refs_in(v)]
+        return None
+
+    def after_sets(self, n: NodeDef) -> dict[str, Any]:
+        if (hit := self.set_cache.get(n.id)) is not None:
+            return hit
+        ops = sorted(self.sets_of(n), key=lambda op: op.rank)  # stable: then as called
+        vals, won = dict(n.fields), dict[str, Any]()
+        self.changes[n.id] = changes = dict(n.changes)
+        if ops:
+            known = self.known_fields(n)
+            by_field: dict[str, list[SetOp]] = {}
+            for op in ops:
+                op.used = True
+                for k in (*op.fields, *op.functions):
+                    if op.exact:
+                        if k not in known:
+                            self.check(n, vals | {k: None}, [op])
+                    elif not self.fits(k, n, op):
+                        continue  # an ingest has no `cpus` (D-203); `check_sets`: one node must have it
+                    op.fit.add(k)
+                    by_field.setdefault(k, []).append(op)
+            if "script" in by_field and "args" in by_field:
+                # The args a weaker `set` gave with its script go with it.
+                best = max(op.rank for op in by_field["script"])
+                by_field["args"] = [op for op in by_field["args"] if op.rank >= best]
+            for k, field_ops in by_field.items():
+                if field_ops:
+                    won[k], changes[k] = self.settle(n, k, field_ops)
+            vals |= won
+        if n.kind in BUILDS and won.keys() & {"script", "args", "inputs", "env", "path"}:
+            self.assemble(n, vals, won, [op.stack for op in ops])
+        vals = {k: v for k, v in vals.items() if v is not None}
+        if ops:
+            self.check(n, vals, ops)
+        self.set_cache[n.id] = vals
+        return vals
+
+    def settle(self, n: NodeDef, k: str, ops: list[SetOp]) -> tuple[Any, list[Stack]]:
+        """The field `k` of `n` after `ops`, weakest first (D-200), and the lines that made it."""
+        plain = [op for op in ops if k in op.fields]
+        start: Any = None
+        by: list[Stack] = []
+        if plain:
+            plain = [op for op in plain if op.rank == plain[-1].rank]
+            for op in plain[1:]:
+                if op.fields[k] != plain[0].fields[k]:
+                    raise XinError(
+                        f"{n.id}: {k} is set twice, differently, and neither wins (the project wins over a library, "
+                        "a job by its id over a pattern, both over `under`)\n"
+                        f"{where(plain[0].stack, f'{k} = {_short(plain[0].fields[k])}')}\n{where(op.stack, f'{k} = {_short(op.fields[k])}')}"
+                    )
+            start, by = plain[0].fields[k], [plain[0].stack]
+        elif n.kind in BUILDS and k in ("inputs", "env", "path"):
+            start = n.given.get(k)
         else:
-            bad = [k for k in vals if k not in KIND_FIELDS[n.kind] + KIND_META[n.kind]]
+            start = n.fields.get(k)
+        fns = [op for op in ops if k in op.functions and (not plain or op.rank >= plain[0].rank)]
+        out = start
+        for op in fns:
+            out = self.call(op, n, k, out)
+        if len({id(op.task) for op in fns if op.task is not None}) > 1:
+            # Tasks take turns as their reads are answered (D-139): the order must not matter.
+            tasks = list(dict.fromkeys(id(op.task) for op in fns))
+            other = start
+            for op in sorted(fns, key=lambda op: (op.rank, -tasks.index(id(op.task)))):
+                other = self.call(op, n, k, other)
+            if other != out:
+                places = "\n".join(where(op.stack, "set") for op in fns)
+                raise XinError(
+                    f"{n.id}: {k} is changed by functions in several tasks, and what comes out depends on which task is "
+                    f"first ({_short(out)} or {_short(other)}): change it in one place\n{places}"
+                )
+        return out, by + [op.stack for op in fns]
+
+    def call(self, op: SetOp, n: NodeDef, k: str, value: Any) -> Any:
+        """The function `op` gives for `k`, on `value` as the graph has it."""
+        old = _as_given(k, value)
+        self.calling = op
+        try:
+            new = op.context.copy().run(op.functions[k], old)
+        except XinError as e:
+            raise XinError(f"{n.id}: {k}: in the function given to `set`: {e}\n{where(op.stack, 'set')}") from None
+        except Exception as e:
+            raise XinError(
+                f"{n.id}: {k}: the function given to `set` failed on {_short(old)}: {type(e).__name__}: {e}\n{where(op.stack, 'set')}"
+            ) from e
+        finally:
+            self.calling = None
+        if new is None:
+            if old is None:
+                return None
+            raise XinError(f"{n.id}: {k}: the function given to `set` returned None for {_short(old)}: does it `return`?\n{where(op.stack, 'set')}")
+        try:
+            unawaited(new, f"{n.id}: {k}")
+            return convert_fields({k: new}, f"{n.id}: ")[k]
+        except (XinError, TypeError, AttributeError) as e:
+            raise XinError(f"{e}\n{where(op.stack, 'set')}") from None
+
+    def assemble(self, n: NodeDef, vals: dict[str, Any], won: dict[str, Any], stacks: list[Stack]) -> None:
+        """Put a build's inputs and variables together again after `set`: those given, those its
+        script uses and the tools on its `path`. A new script is rendered (in the node's
+        language, D-63)."""
+        inputs = Named((won["inputs"] if "inputs" in won else n.given.get("inputs")) or {})
+        env = Named((won["env"] if "env" in won else n.given.get("env")) or {})
+        if "script" in won:
+            conv = {k: won[k] for k in ("script", "args") if k in won} | {"list_env": vals.get("list_env", True)}
+            rendered = _script(conv, n.builder, inputs, env, stacks[-1])
+            assert rendered is not None
+            # The args rendered for the declared script go with it (D-134).
+            vals["script"], _, vals["fork"], vals["args"] = rendered
+            used = dict(inputs.used), dict(env.used)
+        elif "args" in won:
+            changed = "\n".join(where(st, "changed") for st in stacks)
+            raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
+        else:
+            for into, used in ((inputs, n.script_inputs), (env, n.script_env)):
+                for name, v in used.items():
+                    into.setdefault(name, v)  # one given under the script's name takes its place
+            used = {k: inputs[k] for k in n.script_inputs}, {k: env[k] for k in n.script_env}
+        self.parts[n.id] = (n.given | {k: won[k] for k in ("inputs", "env", "path") if k in won}, *used)
+        path = won["path"] if "path" in won else n.given.get("path")
+        if path is not None or n.builder is not None:
+            for name in [path] if isinstance(path, str) else path or []:
+                if isinstance(name, str) and name in (had := n.fields.get("inputs", {})):
+                    inputs.setdefault(name, had[name])  # a name the declared `path=` made
+            vals["path"] = place_tools(path or [], n.builder, inputs)
+        vals["inputs"], vals["env"] = dict(inputs) or None, dict(env) or None
+
+    @staticmethod
+    def known_fields(n: NodeDef) -> tuple[str, ...]:
+        if n.kind in BUILDS:
+            return _drv(n.kind) + RESOURCES + META
+        return KIND_FIELDS[n.kind] + KIND_META[n.kind]
+
+    def fits(self, k: str, n: NodeDef, op: SetOp) -> bool:
+        """Has `n` the field `k` that the pattern or `under` of `op` changes (D-203)? What it hasn't is
+        skipped. An option of jobs is theirs if there is a job among the nodes: `path=` then isn't for
+        an ingest, whose `path` is another thing."""
+        if n.kind in BUILDS:
+            meta = KIND_META[n.kind]
+            return k in _drv(n.kind) or k == "args" or k in meta or ("resources" in meta and k in RESOURCES)
+        if k not in KIND_FIELDS[n.kind] + KIND_META[n.kind]:
+            return False
+        if k not in JOB_FIELDS:
+            return True
+        if op not in self.jobs_cache:
+            self.jobs_cache[op] = any(self.nodes[id].kind in BUILDS for id in self.nodes_of(op))
+        return not self.jobs_cache[op]
+
+    def check(self, n: NodeDef, vals: dict[str, Any], ops: Sequence[SetOp | ReplaceOp]) -> None:
+        known = self.known_fields(n)
+        bad = [k for k in vals if k not in known]
         try:
             if bad:
                 raise ValueError(f"unknown field {bad[0]!r} for a node of kind {n.kind}")
@@ -1524,40 +2293,74 @@ class State:
             if n is None:
                 raise XinError(f"{id!r} is used but never declared")
             seen.add(id)
-            vals = self.effective(n)
-            refs = list(_refs_in(vals.get("inputs", {})))
-            if n.kind in BUILDS:
-                refs.append(vals.get("base", ""))
-            for r in refs:
-                if r and (j := _job_of(r)):
-                    if j not in self.nodes:
-                        raise XinError(f"{id}: refers to {j!r}, which is never declared\n{n.declared()}")
-                    todo.append(j)
+            for j in self.needs(n, self.effective(n)):
+                if j not in self.nodes:
+                    raise XinError(f"{id}: refers to {j!r}, which is never declared\n{n.declared()}")
+                todo.append(j)
         return sorted(seen)
 
-    def graph(self, roots: list[str] | None = None) -> dict[str, Any]:
-        """The graph of `roots` and what they need (for a `read`, every base is checked), or of
-        everything (`resolve` checks the bases last, after the more specific errors)."""
-        ids = self.closure(roots) if roots is not None else sorted(self.nodes)
-        if roots is not None:
+    def kept(self, exported: set[str]) -> list[str]:
+        """The nodes the graph has: not those only there to be replaced (D-201), which would else be
+        results of the implicit `default` export. That is what `replace` or, of bases and tools, `set`
+        took from the jobs using it, or was named as `old`, and nothing uses now, nor is it exported
+        or read. Of a nested project (D-205), those ours uses, and what its program read:
+        the snapshot is to keep that."""
+        now = {id: self.needs(n, self.effective(n)) for id, n in self.nodes.items()}
+        gone = {op.old.job for op in self.all_replaces()}
+        olds = {self.recipe(id) for id in gone}
+        for id, n in self.nodes.items():
+            if n.kind not in BUILDS or id not in self.changes:
+                continue
+            inputs = n.fields.get("inputs", {})
+            tools = {n.fields.get("base"), *(r for k in n.fields.get("path", []) for r in _refs_in(inputs.get(k)))}
+            jobs = {_job_of(r) for r in tools if r}
+            gone.update(j for j in set(self.needs(n, n.fields)).difference(now[id]) if j in jobs or j.startswith(SCRIPTS) or self.recipe(j) in olds)
+
+        def reach(ids: set[str]) -> set[str]:
+            seen: set[str] = set()
+            todo = list(ids)
+            while todo:
+                if (id := todo.pop()) not in seen and id in now:
+                    seen.add(id)
+                    todo += now[id]
+            return seen
+
+        ours = {id for id, n in self.nodes.items() if not n.theirs}
+        if not gone and len(ours) == len(self.nodes):
+            return sorted(self.nodes)
+        return sorted(reach((ours - reach(gone)) | exported | self.frozen.keys() | self.nested_reads))
+
+    def graph(self, roots: list[str], *, checked: bool = True) -> dict[str, Any]:
+        """The graph of `roots` and what they need, every base checked (`resolve` does that last, after
+        the more specific errors)."""
+        ids = self.closure(roots)
+        if checked:
             self.check_bases(ids)
         nodes = {id: emit(self.nodes[id], self.effective(self.nodes[id])) for id in ids}
-        if roots is not None:
+        if checked:
             self.check_stores(nodes)
-        return {"xin": 1, **self.top_level(), "nodes": nodes}
+        out = {"xin": 1, **self.top_level(), "nodes": nodes}
+        # Pinned in a nested project's lock (D-205), if they are as that project has them.
+        if nested := {
+            id: {"project": of.project, "job": of.job}
+            for id in ids
+            if (of := self.nodes[id].nested) is not None
+            and self.nodes[id].kind in ("fetch", "netbuild", "nix", "reference")
+            and self.recipe_now(id) == of.recipe
+        }:
+            out["nested"] = nested
+        if reads := self.nested_reads.intersection(ids):
+            out["nested_reads"] = sorted(reads)
+        return out
 
     def check_bases(self, ids: list[str]) -> None:
         for id in ids:
             n = self.nodes[id]
             if n.kind in BUILDS and "base" not in self.effective(n):
-                if n.caller:
-                    raise XinError(
-                        f"{id}: no base: it takes the caller's (xin.CALLER): declare it inside "
-                        f"`with xin.under(prefix, base=…)`, or set it: `xin.tree[…].set(base=…)`\n{n.declared()}"
-                    )
                 raise XinError(
-                    f"{id}: no base: give base= (the environment with /bin/sh), or bind it once for a "
-                    f"library or project: `sh = xin.with_base(base)`, then `sh.build(…)`\n{n.declared()}"
+                    f"{id}: no base: give base= (the environment with /bin/sh), or bind it once: "
+                    "`sh = xin.with_base(base)`, then `sh.build(…)`. A library may leave it to its user: "
+                    f"`with xin.under(…, base=base):` around the call\n{n.declared()}"
                 )
 
     def freeze(self, job: str, stack: Stack) -> list[str]:
@@ -1572,68 +2375,94 @@ class State:
             if name not in self.flakes:
                 known = ", ".join(sorted(self.flakes)) or "none"
                 raise XinError(f"xin.project.follow({name!r}): no flake has this name (declared: {known})\n{where(stack, 'followed')}")
+        declared = -1
+        while declared != len(self.nodes):  # a function given to `set` may declare what it adds
+            declared = len(self.nodes)
+            for n in list(self.nodes.values()):
+                self.after_sets(n)
         self.closure(sorted(self.nodes))  # every reference must name a declared node
-        g = self.graph()
         for name, ops in self.unexports.items():
             if name not in self.exports:
                 raise XinError(f"xin.unexport({name!r}): there is no such export{known_exports(self)}\n{where(ops[0].stack, 'unexported')}")
-        if self.exports:
-            g["exports"] = {name: self._export(name) for name in sorted(self.exports)}
-        for op in self.sets:
-            if not op.used:
-                raise XinError(f"{op.pattern!r} matches no node\n{where(op.stack, 'set')}")
+        exported = {name: self._export(name) for name in sorted(self.exports)}
+        kept = self.kept({r.job for results in exported.values() for r in results.values()})
+        g = self.graph(kept, checked=False)
+        if exported:
+            g["exports"] = {
+                name: {
+                    # The short form for one named after its job.
+                    as_: sorted(r.outputs) if as_ == r.job else {"job": r.job, "outputs": sorted(r.outputs)}
+                    for as_, r in results.items()
+                }
+                for name, results in exported.items()
+            }
+        self.check_sets()
+        self.check_replaces()
         for id, (snap, stack) in self.frozen.items():
             if g["nodes"][id]["drv"] != snap["drv"]:  # meta (resources, placement) may still change
-                ops = [where(op.stack, "changed") for op in self.sets if op.rx.fullmatch(id)]
+                ops = [where(op.stack, "changed") for op in (*self.sets_of(self.nodes[id]), *self.replaces_of(self.nodes[id]))]
                 raise XinError(f"{id} was changed after the program read it: what it read came from the recipe as it was\n{where(stack, 'read')}\n" + "\n".join(ops))
-        self.check_bases(sorted(self.nodes))
+        self.check_bases(kept)
         self.check_stores(g["nodes"])
         # Where each node was declared, for messages about it (not part of any recipe).
         g["locations"] = {
             id: [f"{show_path(f.filename)}:{f.lineno}" for f in self.nodes[id].stack]
-            for id in sorted(self.nodes)
+            for id in kept
             if self.nodes[id].stack
         }
+        # And what changed it since: by field, the lines whose value it has.
+        if changes := {
+            id: {k: list(dict.fromkeys(map(place, by))) for k, by in sorted(fields.items())}
+            for id in kept
+            if (fields := self.changes.get(id))
+        }:
+            g["changes"] = changes
         return g
 
 
-    def export_jobs(self, name: str, chain: tuple[str, ...]) -> dict[str, tuple[set[str], Stack]]:
-        """Export `name`'s jobs: job id → (outputs, where it was added). Its additions (other
+    def export_results(self, name: str, chain: tuple[str, ...]) -> dict[str, Result]:
+        """Export `name`'s results, by their names (D-204). Its additions (other
         exports, `xin.exports[...]`, taken in whole), then its removals (`xin.unexport`).
         `chain`: the exports that take this one in, to find cycles."""
         if name in chain:
             raise XinError(f"exports take each other in: {' → '.join((*chain, name))}\n{where(self.exports[name][0].stack, 'exported')}")
-        jobs: dict[str, tuple[set[str], Stack]] = {}
+        results: dict[str, Result] = {}
         for op in self.exports[name]:
-            for id, out in op.resolve(self, (*chain, name)):
+            for as_, id, out in op.resolve(self, (*chain, name)):
                 n = self.nodes[id]
                 outs = self.effective(n).get("outputs", ["out"]) if n.kind in BUILDS else ["out"]
                 if out not in outs:
                     hint = ': name the outputs (`export={"pdf": True}`, or `node.out("pdf")`)' if out == "out" else ""
                     raise XinError(f"export {name!r}: {id} has no output {out!r} (it has: {', '.join(outs)}){hint}\n{where(op.stack, 'exported')}")
-                jobs.setdefault(id, (set(), op.stack))[0].add(out)
+                r = results.setdefault(as_, Result(id, set(), op.stack))
+                if r.job != id:
+                    raise XinError(
+                        f"export {name!r}: two results are named {as_!r}, the jobs {r.job} and {id}\n"
+                        f"{where(r.stack, r.job)}\n{where(op.stack, id)}"
+                    )
+                r.outputs.add(out)
         for op in self.unexports.get(name, []):
-            op.remove(self, name, jobs, (*chain, name))
-        return jobs
+            op.remove(self, name, results, (*chain, name))
+        return results
 
-    def _export(self, name: str) -> dict[str, list[str]]:
-        """An export as the graph writes it, checked as xin checks it, with stacks."""
+    def _export(self, name: str) -> dict[str, Result]:
+        """An export's results, checked as xin checks them, with stacks."""
         ops = self.exports[name]
         if name in self.nodes:
             raise XinError(f"export {name!r}: a node has this id too\n{self.nodes[name].declared()}\n{where(ops[0].stack, 'exported')}")
         if name == "adhoc" or name.endswith(("-live", "-partial")):
             raise XinError(f"export {name!r}: names can't be `adhoc` or end in `-live` or `-partial`\n{where(ops[0].stack, 'exported')}")
-        jobs = self.export_jobs(name, ())
-        for id, (_, st) in sorted(jobs.items()):
-            parent = id
+        results = dict(sorted(self.export_results(name, ()).items()))
+        for as_, r in results.items():
+            parent = as_
             while "/" in parent:
                 parent = parent.rsplit("/", 1)[0]
-                if parent in jobs:
+                if parent in results:
                     raise XinError(
-                        f"export {name!r}: {id!r} lies inside {parent!r}, which is exported too (a link can't hold entries)\n"
-                        f"{where(jobs[parent][1], parent)}\n{where(st, id)}"
+                        f"export {name!r}: {as_!r} lies inside {parent!r}, which is exported too (a link can't hold entries)\n"
+                        f"{where(results[parent].stack, parent)}\n{where(r.stack, as_)}"
                     )
-        return {id: sorted(outs) for id, (outs, _) in sorted(jobs.items())}
+        return results
 
 
 def _drv(kind: str) -> tuple[str, ...]:
@@ -1683,8 +2512,7 @@ STATE = State()
 # ---------------------------------------------------------------- prefixes (rule 5)
 
 _prefix: contextvars.ContextVar[str] = contextvars.ContextVar("xin_prefix", default="")
-_under_base: contextvars.ContextVar[Ref | None] = contextvars.ContextVar("xin_under_base", default=None)  # D-65
-_under_store: contextvars.ContextVar[str | Store | None] = contextvars.ContextVar("xin_under_store", default=None)
+_blocks: contextvars.ContextVar[tuple[Block, ...]] = contextvars.ContextVar("xin_blocks", default=())  # D-203
 
 type ExportMap = Literal[False] | str | Mapping[str, bool | str]
 """What `xin.under(export=)` takes. `False` drops the exports made inside, a name sends them all
@@ -1695,6 +2523,7 @@ class _Mapping(NamedTuple):
     map: ExportMap
     stack: Stack
     used: set[str]
+    who: str
 
 
 _under_export: contextvars.ContextVar[tuple[_Mapping, ...]] = contextvars.ContextVar("xin_under_export", default=())
@@ -1712,8 +2541,8 @@ def mapped_export(name: str, stack: Stack) -> str | None:
         key = name if name in m.map else "*" if "*" in m.map else None
         if key is None:
             raise XinError(
-                f"export {name!r} is made inside `under(export=…)`, which doesn't say where it goes: "
-                f"add {name!r}: \"<name>\" (or False), or \"*\" for every other name\n{where(stack, 'exported')}\n{where(m.stack, 'under')}"
+                f"export {name!r} is made inside `{m.who}(export=…)`, which doesn't say where it goes: "
+                f"add {name!r}: \"<name>\" (or False), or \"*\" for every other name\n{where(stack, 'exported')}\n{where(m.stack, m.who)}"
             )
         m.used.add(key)
         v = m.map[key]
@@ -1724,7 +2553,7 @@ def mapped_export(name: str, stack: Stack) -> str | None:
     return name
 
 
-def _check_export_map(m: object, stack: Stack) -> ExportMap:
+def _check_export_map(m: object, who: str, stack: Stack) -> ExportMap:
     def name_ok(v: object) -> bool:
         return isinstance(v, str) and bool(v.strip("/"))
 
@@ -1737,73 +2566,135 @@ def _check_export_map(m: object, stack: Stack) -> ExportMap:
         if not bad:
             return {k.lstrip("/") if k != "*" else k: v.lstrip("/") if isinstance(v, str) else v for k, v in m.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
     raise XinError(
-        "xin.under(export=…): False (no exports), an export's name (all go there), or a dict "
+        f"xin.{who}(export=…): False (no exports), an export's name (all go there), or a dict "
         f"export name → new name, True or False (\"*\" for the rest), not {m!r}\n{where(stack, 'called')}"
     )
 
 
-def absolute_id(id: str) -> str:
-    """`id` under the current prefix (`under`); an id starting with `/` is absolute (for shared nodes such
-    as tools, which must be one node wherever they are used)."""
+def no_slash(id: str) -> str:
+    """`id`, a job id or its prefix, refused if it starts with `/` (D-201; it once meant: not under
+    the prefix)."""
     if id.startswith("/"):
-        return id[1:]
+        raise XinError(
+            f"{id!r}: a job id doesn't start with `/`: leave it out. Every id is below the `under` it is declared in; "
+            f"what has the same recipe is built once, whatever its ids\n{where(user_stack(), 'given')}"
+        )
+    return id
+
+
+def full_id(id: str) -> str:
+    """`id` below the current prefix (`under`)."""
+    no_slash(id)
     p = _prefix.get()
     return f"{p}/{id}" if p else id
 
 
+def _under_block(who: str, title: str, fields: dict[str, Any], replace: Mapping[Ref, Ref] | None, stack: Stack) -> Block | None:
+    """What `under(…)` or `nest(…)` changes, read outside the block: ids in it aren't below its prefix yet."""
+    for k in NOT_UNDER:
+        if k in fields:
+            raise XinError(f"xin.{who}({k}=…): that is one job's: `xin.node(id).set({k}=…)`\n{where(stack, 'called')}")
+    check_kwargs(who, fields, UnderFields.__optional_keys__)
+    fields = {k: v for k, v in fields.items() if v is not None}
+    if isinstance(store := fields.get("store"), Remote):
+        raise XinError(f"xin.{who}(store={store.name!r}): a remote: outputs get there with `xin push`\n{where(stack, 'called')}")
+    if replace is not None and not isinstance(replace, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"xin.{who}(replace=…): a dict, old node → new node, not {replace!r}\n{where(stack, 'called')}")
+    if not fields and not replace:
+        return None
+    block = Block(title, len(_blocks.get()))
+    if fields:
+        block.set = STATE.set_op(title, fields, stack, exact=False, block=block)
+    for old, new in (replace or {}).items():
+        block.replaces.append(STATE.replace_op(title, old, new, stack, exact=False, block=block))
+    STATE.blocks.append(block)
+    return block
+
+
 @contextlib.contextmanager
-def under(
-    prefix: str | None = None, *, base: Ref | None = None, store: str | Store | None = None, export: ExportMap | None = None
+def changed_inside(
+    who: str,
+    prefix: str | None,
+    replace: Mapping[Ref, Ref] | None,
+    export: ExportMap | None,
+    fields: dict[str, Any],
+    stack: Stack,
 ) -> Iterator[None]:
-    """Defaults for what is declared inside: a prefix, a base, a store, where exports go.
-
-    ```python
-    with xin.under("qc/a"):
-        qc.qc(reads_a)      # a library: declares qc/a/count, qc/a/summary
-    xin.tree["qc/*/count"].set(cpus=2)
-    ```
-
-    This is how a library's jobs are used more than once. Each argument is optional:
-    - `prefix`: put job ids under `prefix/`. Ids given to `build`, `node` and `tree[...]` inside are
-      relative to it, unless they start with `/`;
-    - `base`: the base of the jobs of libraries that take the caller's
-      (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain `xin.build` without a
-      base stays an error;
-    - `store`: where builds that don't name a store put their outputs (`xin.project.store`), ids unchanged:
-      `with xin.under(store=lab): …`;
-    - `export`: where the exports made inside go, a library's included: `False` nowhere,
-      `"qc"` all into the export `qc`, or by name, `{"default": "qc", "plots": False}`. A
-      name the dict doesn't mention is an error, unless it has `"*"` (`"*": True` keeps the
-      rest as they are); a key nothing inside exported to is an error too.
-
-    `under` nests; the innermost value of each wins.
-    """
-    if prefix is None and base is None and store is None and export is None:
-        raise XinError(f"xin.under(): give a prefix, base=, store= or export=\n{where(user_stack(), 'called')}")
-    mapping = _Mapping(_check_export_map(export, user_stack()), user_stack(), set()) if export is not None else None
-    if base is not None:
-        _ref(base)  # a reference, checked now
-    if isinstance(store, Remote):  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise XinError(f"xin.under(store={store.name!r}): a remote: outputs get there with `xin push`\n{where(user_stack(), 'called')}")
-    tok = _prefix.set(absolute_id(prefix)) if prefix is not None else None
-    btok = _under_base.set(base) if base is not None else None
-    stok = _under_store.set(store) if store is not None else None
+    """What `under` does, for `who`: it, or `nest` (D-205)."""
+    mapping = _Mapping(_check_export_map(export, who, stack), stack, set(), who) if export is not None else None
+    title = f"xin.{who}({prefix!r})" if prefix is not None else f"xin.{who}(…)"
+    block = _under_block(who, title, fields, replace, stack)
+    tok = _prefix.set(full_id(prefix)) if prefix is not None else None
+    btok = _blocks.set((*_blocks.get(), block)) if block is not None else None
     etok = _under_export.set((*_under_export.get(), mapping)) if mapping is not None else None
     try:
         yield
         if mapping is not None and isinstance(mapping.map, Mapping):
             unused = sorted(k for k in mapping.map if k != "*" and k not in mapping.used)
             if unused:
-                raise XinError(f"xin.under(export=…) maps {', '.join(map(repr, unused))}, but nothing inside exported to it\n{where(mapping.stack, 'under')}")
+                raise XinError(f"xin.{who}(export=…) maps {', '.join(map(repr, unused))}, but nothing inside exported to it\n{where(mapping.stack, who)}")
     finally:
         if etok is not None:
             _under_export.reset(etok)
-        if stok is not None:
-            _under_store.reset(stok)
         if btok is not None:
-            _under_base.reset(btok)
+            _blocks.reset(btok)
         if tok is not None:
             _prefix.reset(tok)
+
+
+@contextlib.contextmanager
+def under(
+    prefix: str | None = None,
+    *,
+    replace: Mapping[Ref, Ref] | None = None,
+    export: ExportMap | None = None,
+    **fields: Unpack[UnderFields],
+) -> Iterator[None]:
+    """A prefix, and changes, for everything declared inside: how a library is used more than
+    once, and made to fit.
+
+    ```python
+    with xin.under("qc/a", base=base, cpus=4, replace={qc.samtools(): samtools}):
+        qc.qc(reads_a)      # a library: declares qc/a/count, qc/a/summary
+    ```
+
+    Each argument is optional:
+    - `prefix`: put job ids under `prefix/`. Ids given to `build`, `node` and `tree[...]` inside are
+      below it, and so are the default ids of tools and data;
+    - `replace`: `{old: new}`: the jobs use `new` wherever they use `old` (see `Node.replace`);
+    - `export`: where the exports made inside go, a library's included: `False` nowhere,
+      `"qc"` all into the export `qc`, or by name, `{"default": "qc", "plots": False}`. A
+      name the dict doesn't mention is an error, unless it has `"*"` (`"*": True` keeps the
+      rest as they are); a key nothing inside exported to is an error too;
+    - the job options, as `Node.set` takes them, functions included
+      (`path=lambda old: [*old, pigz]`), but for `script` and `args`.
+
+    `base=` is the base of every job inside. A library's job may have none, then it needs one from
+    here; the base a library gives is a default, which this one replaces.
+
+    The changes are for the jobs declared inside, not for all below the prefix. An option a node
+    doesn't have is skipped (an ingest has no `cpus`); one that fits nothing inside is an error, as
+    is a replacement of what nothing inside uses.
+
+    **Who wins:** a change wins over the declaration, and the project's over a library's. Of what the
+    same code says, an outer `under` gives way to an inner one, that to a pattern
+    (`xin.tree[...].set`), and that to a job named by its id.
+    """
+    stack = user_stack()
+    if prefix is None and replace is None and export is None and not fields:
+        raise XinError(f"xin.under(): give a prefix, or something to change: base=, replace=, export=, …\n{where(stack, 'called')}")
+    with changed_inside("under", prefix, replace, export, dict(fields), stack):
+        yield
+
+
+def own_id(id: object, what: str, whose: str, verb: str, stack: Stack) -> str:
+    if not isinstance(id, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", s) for s in no_slash(id).split("/")):
+        raise XinError(f"{what}({id!r}): want {whose}: `/`-separated segments of [A-Za-z0-9._+-]\n{where(stack, verb)}")
+    return full_id(id)
+
+
+def _clone_id(id: object, what: str, stack: Stack) -> str:
+    return own_id(id, what, "the copy's job id", "cloned", stack)
 
 
 class Selection:
@@ -1816,16 +2707,90 @@ class Selection:
     def __init__(self, pattern: str) -> None:
         self.pattern = pattern
 
-    def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> None:
+    def set(self, **fields: Unpack[Fields]) -> None:
         """Change fields of every matching node; takes the keyword arguments of `build` (of a
         fetch: `ephemeral` and `store`).
 
-        The pattern is matched when the graph is written, so nodes declared later are included.
-        A pattern that matches nothing is an error. As for `Node.set`, changing a field that is
-        already given needs `override=True`.
+        ```python
+        xin.tree["align/*"].set(cpus=8)
+        xin.tree["qc/**"].set(path=lambda old: [*old, pigz])
+        ```
+
+        A value may be a function, which gets the field as it is and returns the new one: `env`,
+        `inputs` and `path` as a dict or list (empty if the job has none), without what the script
+        itself brings in; other fields as given, or `None`. Not for `script` and `args`.
+
+        The change wins over what the job was declared with. Of several, the project's
+        (`xinfile.py`) wins over a library's, and a job named by its id over a pattern, which wins
+        over `under`; otherwise two different values are an error naming both lines.
+
+        A field that a matching node doesn't have is skipped (an ingest has no `cpus`); one that none
+        of them has is an error. The pattern is matched when the graph is written, so nodes declared later are included.
+        A pattern that matches nothing is an error.
         """
         exact = not any(c in self.pattern for c in "*?")
-        STATE.add_set(self.pattern, dict(fields), override, user_stack(), exact=exact)
+        STATE.add_set(self.pattern, dict(fields), user_stack(), exact=exact)
+
+    def replace(self, old: Ref, new: Ref) -> None:
+        """Make every matching job use `new` wherever it uses `old`: in its script, `args`, `path`,
+        `inputs` and `base`. The jobs keep their ids, and what uses them sees the new results.
+
+        `old` is known by its recipe, not its id: every node declared like it is replaced, so a
+        library's samtools is found by calling the library's function for it, or declaring the same.
+        Naming it doesn't build it.
+
+        ```python
+        xin.tree["qc/a/**"].replace(samtools, old_samtools)  # only the jobs below qc/a
+        xin.tree["**"].replace(samtools, old_samtools)       # everywhere
+        ```
+
+        A node stands for all its outputs (`old:dev` becomes `new:dev`), `old.out("dev")` for that one.
+        Paths inside it stay: `{old / "bin/x"}` becomes `new`'s `bin/x`. `new` and what it needs keep
+        using `old`, so `new` may be made from it.
+
+        Only matching jobs change. If one of them still gets `old` inside a tool that doesn't match
+        (a shared environment on its `path`), a warning says so.
+
+        The pattern is matched when the graph is written, after every `set`, so nodes declared
+        later are included. It is an error if no matching job uses `old`. Of two replacements of
+        the same node, the one naming a job by its id wins over a pattern; otherwise it's an error.
+        """
+        exact = not any(c in self.pattern for c in "*?")
+        STATE.add_replace(self.pattern, old, new, user_stack(), exact=exact)
+
+    def clone(self, prefix: str) -> Selection:
+        """A copy of a whole group of jobs under another prefix, to change while the originals stay.
+        The pattern is `<their prefix>/**`:
+
+        ```python
+        xin.tree["qc/a/**"].clone("qc/a_old").replace(samtools, old_samtools)
+        # qc/a/count, qc/a/summary → qc/a_old/count, qc/a_old/summary
+        ```
+
+        The copies use each other: `qc/a_old/summary` reads `qc/a_old/count`. What they use from
+        outside the group, such as data and tools, is shared.
+
+        The copy is of the job as it is now, with every `set` and `replace` made so far; what
+        happens to the original later doesn't reach it. Afterwards it is a job like any other:
+        `set`, `replace` and patterns written later change it too. It is in no export.
+
+        Unlike with `set` and `replace`, the pattern is matched now: jobs declared later aren't
+        copied. `prefix` is relative to the current `under`. The selection of the copies, for
+        chaining.
+        """
+        stack, what = user_stack(), f"xin.tree[{self.pattern!r}].clone"
+        old = self.pattern.removesuffix("/**")
+        if old == self.pattern or any(c in old for c in "*?"):
+            raise XinError(
+                f"{what}: a group of jobs is cloned by its prefix, `xin.tree[\"qc/a/**\"]`; one job by "
+                f"`xin.node(…).clone(id)`\n{where(stack, 'cloned')}"
+            )
+        new = _clone_id(prefix, what, stack)
+        ids = {id: new + id[len(old) :] for id in STATE.nodes if id.startswith(old + "/")}
+        if not ids:
+            raise XinError(f"{self.pattern!r} matches no node (declared so far: clone the jobs after declaring them)\n{where(stack, 'cloned')}")
+        STATE.clone(ids, stack)
+        return Selection(new + "/**")
 
 
 class Tree:
@@ -1839,13 +2804,13 @@ class Tree:
         `tree["align/*"]` matches `align/s1`, not `align/s1/bam`; `qc/**` everything below `qc`
         (not `qc` itself); `a/**/b` matches `a/b` and `a/x/y/b`; `**/report` every `report`.
 
-        Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
+        Relative to the current `under`. Matched when the graph
         is written, so nodes declared later are included; matching nothing is an error."""
         try:
             check_glob(pattern)
         except XinError as e:
             raise XinError(f"{e}\n{where(user_stack(), 'selected')}") from None
-        return Selection(absolute_id(pattern))
+        return Selection(full_id(pattern))
 
 
 tree = Tree()
@@ -1859,21 +2824,29 @@ type Exportable = Node | Output | Selection | ExportRef | str
 a job id."""
 
 
+class Result(NamedTuple):
+    """One of an export's results: a job's outputs, and where it was first added."""
+
+    job: str
+    outputs: set[str]
+    stack: Stack
+
+
 class ExportOp:
-    __slots__ = ("stack", "what")
+    __slots__ = ("name", "stack", "what")
 
-    def __init__(self, what: Exportable, stack: Stack) -> None:
-        self.what, self.stack = what, stack
+    def __init__(self, what: Exportable, stack: Stack, name: str | None = None) -> None:
+        self.what, self.stack, self.name = what, stack, name
 
-    def resolve(self, state: State, chain: tuple[str, ...]) -> list[tuple[str, str]]:
-        """(job id, output) pairs; globs, ids and other exports are matched now, when the graph
+    def resolve(self, state: State, chain: tuple[str, ...]) -> list[tuple[str, str, str]]:
+        """(result's name, job id, output); globs, ids and other exports are matched now, when the graph
         is written."""
         match self.what:
             case ExportRef():
                 if self.what.name not in state.exports:
                     raise XinError(f"xin.exports[{self.what.name!r}]: there is no such export{known_exports(state)}\n{where(self.stack, 'exported')}")
-                jobs = state.export_jobs(self.what.name, chain)
-                return [(id, out) for id, (outs, _) in sorted(jobs.items()) for out in sorted(outs)]
+                results = state.export_results(self.what.name, chain)
+                return [(as_, r.job, out) for as_, r in sorted(results.items()) for out in sorted(r.outputs)]
             case Node():
                 pairs = [(self.what.id, "out")]
             case Output():
@@ -1888,45 +2861,49 @@ class ExportOp:
         for id, _ in pairs:
             if id not in state.nodes:
                 raise XinError(f"exports {id!r}, which is never declared\n{where(self.stack, 'exported')}")
-        return pairs
+        return [(self.name or id, id, out) for id, out in pairs]
 
-    def remove(self, state: State, name: str, jobs: dict[str, tuple[set[str], Stack]], chain: tuple[str, ...]) -> None:
-        """Take this out of export `name`'s `jobs` (`xin.unexport`): a node, id or glob the whole
+    def remove(self, state: State, name: str, results: dict[str, Result], chain: tuple[str, ...]) -> None:
+        """Take this out of export `name`'s `results` (`xin.unexport`): a node, id or glob the whole
         job, an output that output, an export what it has. What isn't in it is an error."""
+        def drop(as_: str, out: str) -> None:
+            results[as_].outputs.discard(out)
+            if not results[as_].outputs:
+                del results[as_]
+
         def missing(what: str) -> XinError:
             return XinError(f"xin.unexport({name!r}): {what} isn't in the export\n{where(self.stack, 'unexported')}")
 
         match self.what:
             case Output():
-                outs = jobs.get(self.what.id, (set[str](), ()))[0]
-                if self.what.name not in outs:
+                names = [as_ for as_, r in results.items() if r.job == self.what.id and self.what.name in r.outputs]
+                if not names:
                     raise missing(f"{self.what.id}:{self.what.name}")
-                outs.discard(self.what.name)
-                if not outs:
-                    del jobs[self.what.id]
+                for as_ in names:
+                    drop(as_, self.what.name)
             case Selection():
                 rx = _glob(self.what.pattern)
-                ids = [id for id in jobs if rx.fullmatch(id)]
-                if not ids:
+                names = [as_ for as_, r in results.items() if rx.fullmatch(r.job)]
+                if not names:
                     raise missing(f"nothing that {self.what.pattern!r} matches")
-                for id in ids:
-                    del jobs[id]
+                for as_ in names:
+                    del results[as_]
             case ExportRef():
                 if self.what.name not in state.exports:
                     raise XinError(f"xin.exports[{self.what.name!r}]: there is no such export{known_exports(state)}\n{where(self.stack, 'unexported')}")
-                pairs = [(id, out) for id, (outs, _) in state.export_jobs(self.what.name, chain).items() for out in outs]
-                if not any(out in jobs.get(id, (set[str](), ()))[0] for id, out in pairs):
+                other = state.export_results(self.what.name, chain)
+                both = [(as_, o) for as_, r in other.items() if as_ in results and results[as_].job == r.job for o in r.outputs & results[as_].outputs]
+                if not both:
                     raise missing(f"nothing of export {self.what.name!r}")
-                for id, out in pairs:
-                    if id in jobs:
-                        jobs[id][0].discard(out)
-                        if not jobs[id][0]:
-                            del jobs[id]
+                for as_, out in both:
+                    drop(as_, out)
             case Node() | str():
                 id = self.what.id if isinstance(self.what, Node) else self.what
-                if id not in jobs:
+                names = [as_ for as_, r in results.items() if r.job == id]
+                if not names:
                     raise missing(id)
-                del jobs[id]
+                for as_ in names:
+                    del results[as_]
 
 
 class ExportRef:
@@ -1977,10 +2954,10 @@ def export(name: str, *what: Exportable) -> None:
     `xin.tree["qc/*"]` (each match's `out`); ids and globs are resolved when the graph is
     written. A job that exports only `out` appears at its job id, otherwise each output at
     `<job id>/<output>`. Exporting a job twice adds up its outputs; a job id inside another
-    exported one (`a` and `a/b`) is an error.
+    exported one (`a` and `a/b`) is an error. For another name than the job id:
+    `node.export("qc", name="counts")` (`Node.export`).
     """
-    stack = user_stack()
-    _export_ops(STATE.exports, "export", name, what, stack)
+    export_ops(STATE.exports, "export", name, what, user_stack())
 
 
 def unexport(name: str, *what: Exportable) -> None:
@@ -1996,24 +2973,26 @@ def unexport(name: str, *what: Exportable) -> None:
     when the graph is written, so it doesn't matter whether the library is called before or after.
     Taking out what isn't in the export is an error.
     """
-    _export_ops(STATE.unexports, "unexport", name, what, user_stack())
+    export_ops(STATE.unexports, "unexport", name, what, user_stack())
 
 
-def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Sequence[Exportable], stack: Stack) -> None:
+def export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Sequence[Exportable], stack: Stack, as_: str | None = None) -> None:
     if not isinstance(name, str) or not name.strip("/"):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise XinError(f"{verb}: the export's name is a non-empty str (\"default\", \"qc\"), not {name!r}\n{where(stack, verb + 'ed')}")
     mapped = mapped_export(name.lstrip("/"), stack)
     if mapped is None:  # `under(export=…)` drops it
         return
+    if STATE.importing:
+        raise STATE.importing[-1].refuse(f"calls `{verb}`", stack, "")
     ops = into.setdefault(mapped, [])
     for w in what:
         if isinstance(w, str):
-            w = absolute_id(w)
+            w = full_id(w)
         elif not isinstance(w, (Node, Output, Selection, ExportRef)):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(
                 f"{verb} {mapped!r}: can't {verb} {w!r} (a node, an output, a job id, xin.tree[...] or xin.exports[...])\n{where(stack, verb + 'ed')}"
             )
-        ops.append(ExportOp(w, stack))
+        ops.append(ExportOp(w, stack, as_))
 
 
 type Export = bool | str | Mapping[str, bool]
@@ -2022,8 +3001,14 @@ export; an export's name (`"tools"`): its `out` there; a dict of outputs (`{"pdf
 True}`): those to `default`; `False`: nowhere."""  # D-90
 
 
-def export_as[N: (Node, Output)](n: N, export_: Export) -> N:
-    """Apply an `Export` to `n`, a node or one output; `n`, for chaining."""
+def export_as[N: (Node, Output)](n: N, export_: Export, name: str | None = None) -> N:
+    """Apply an `Export` to `n`, a node or one output; `n`, for chaining. `name`: of the result (D-204)."""
+    stack = user_stack()
+    as_ = own_id(name, f"{n!r}.export", "the result's name", "exported", stack) if name is not None else None
+
+    def export(to: str, *what: Node | Output) -> None:
+        export_ops(STATE.exports, "export", to, what, stack, as_)
+
     if export_ is True:
         export("default", n)
     elif isinstance(export_, str) and export_:
@@ -2035,8 +3020,8 @@ def export_as[N: (Node, Output)](n: N, export_: Export) -> N:
         export("default", *(n.out(o) for o, on in export_.items() if on))
     elif export_ is not False:
         what = "True, False or an export's name" if isinstance(n, Output) else "True, False, an export's name, or a dict of outputs"
-        name = f"{n.id}^{n.name}" if isinstance(n, Output) else n.id
-        raise XinError(f"{name}: export is {what}, not {export_!r}\n{where(user_stack(), 'declared')}")
+        at = f"{n.id}^{n.name}" if isinstance(n, Output) else n.id
+        raise XinError(f"{at}: export is {what}, not {export_!r}\n{where(user_stack(), 'declared')}")
     return n
 
 
@@ -2050,7 +3035,7 @@ def node(path: str) -> Node:
     Relative to the current `under`. Referring to a node that is never declared is an error
     when the graph is written.
     """
-    return Node(absolute_id(path))
+    return Node(full_id(path))
 
 
 def job_output(target: Node | Output) -> tuple[str, str]:
@@ -2483,9 +3468,6 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
             out[k] = {str(name): _input(x, f"{who}inputs[{str(name)!r}]") for name, x in v.items()}
         elif k == "base":
             out[k] = _ref(v, f"{who}base")
-        elif k == "path" and isinstance(v, (Node, Output, Code, list, tuple)):
-            items = v if isinstance(v, (list, tuple)) else [v]  # one tool needs no list: `path=samtools`
-            out[k] = [x if isinstance(x, str) else Tool(_ref(x, f"{who}path[{i}]")) for i, x in enumerate(items)]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         elif k in ("argv", "outputs"):
             out[k] = [str(x) for x in v]
         elif k == "env":
@@ -2493,11 +3475,106 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
             out[k] = {str(a): str(b) for a, b in v.items()}
         elif k == "secrets":
             out[k] = _secret_names(v, who)
+        elif k == "path" and not isinstance(v, str):  # a str: an input's name, or an ingest's path
+            tools = [v] if isinstance(v, (Node, Output, SubPath, Code)) else v
+            out[k] = [x if isinstance(x, str) else Tool(_ref(x, f"{who}path[{i}]")) for i, x in enumerate(tools)]
         else:
             out[k] = v
     return out
 
 
+class Tool(NamedTuple):
+    """An item of a build's `path=` given as a node: `place_tools` makes it an input."""
+
+    ref: str
+
+
+def place_tools(path: str | list[Any], builder: Builder | None, inputs: dict[str, Any]) -> list[str]:
+    """A build's `path=` as the graph has it, names of inputs: those it lacks are added to
+    `inputs`. A builder's own tools come first."""
+    items: list[str | Tool] = [path] if isinstance(path, str) else list(path)  # one tool needs no list
+    if builder is not None:
+        assert builder.program is not None
+        items.insert(0, Tool(_ref(builder.program.of)))
+    names: list[str] = []
+    for p in items:
+        if isinstance(p, str):
+            names.append(p)
+            continue
+        name = next((k for k, v in inputs.items() if v == p.ref), None)
+        if name is None:
+            base = name = _name(p.ref.split("/")[-1].split(":")[0])
+            i = 2
+            while name in inputs:  # another node whose id ends the same (D-199)
+                name, i = f"{base}_{i}", i + 1
+            inputs[name] = p.ref
+        names.append(name)
+    return names
+
+
+class Named(dict[str, Any]):
+    """A job's inputs or variables by name, while its script is rendered: `used` has those the
+    script uses, also when they were there before (`render` assigns them all)."""
+
+    def __init__(self, given: Mapping[str, Any]) -> None:
+        super().__init__(given)
+        self.used: dict[str, Any] = {}
+
+    def __setitem__(self, name: str, v: Any) -> None:
+        super().__setitem__(name, v)
+        self.used[name] = v
+
+
+def _node_of(ref: str) -> Node | Output | str:
+    """A reference in the graph → what a program writes for it (of a file's path, its node)."""
+    if _job_of(ref) is None:
+        return ref
+    r = _split_ref(ref)
+    return Node(r.job) if r.output == "out" else Output(r.job, r.output)
+
+
+def _move(v: Any, to: Callable[[str], str]) -> Any:
+    """`v` as it stands in a program, a script's template too, with the references in it changed."""
+    match v:
+        case Node() | Output() | Code():
+            return v if (new := to(ref := _ref(v))) == ref else _node_of(new)
+        case SubPath():
+            return SubPath(_move(v.of, to), v.sub)
+        case Template():
+            return Template(
+                *(x if isinstance(x, str) else Interpolation(_move(x.value, to), x.expression, x.conversion, x.format_spec) for x in v)
+            )
+        case list() | tuple():
+            return [_move(x, to) for x in v]  # pyright: ignore[reportUnknownVariableType]
+        case dict():
+            return {k: _move(x, to) for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
+        case _:
+            return v
+
+
+def _as_given(k: str, v: Any) -> Any:
+    """A field as the graph has it → as a program gives it, for a function given to `set`: a copy,
+    with nodes for references."""
+
+    match k:
+        case "inputs":
+            return {name: _map_refs(x, _node_of) for name, x in (v or {}).items()}
+        case "path":
+            return [_node_of(x.ref) if isinstance(x, Tool) else x for x in ([v] if isinstance(v, str) else v or [])]
+        case "env":
+            return dict(v or {})
+        case "outputs":
+            return list(v or ["out"])
+        case "secrets":
+            return list(v or [])
+        case "base":
+            return _node_of(v) if isinstance(v, str) else v
+        case _:
+            return list(v) if isinstance(v, list) else v  # pyright: ignore[reportUnknownArgumentType]
+
+
+SCRIPTS = "xin-scripts/"
+"""Where the literals of long scripts are, named by their text: the same in every project."""
 SCRIPT_LITERAL = 1024
 """A rendered script longer than this (bytes) is a literal node the job runs (D-128): its text
 is in the graph and the store once, however many jobs run it."""
@@ -2505,9 +3582,9 @@ is in the graph and the store once, however many jobs run it."""
 
 def _script_literal(code: str, ext: str, stack: Stack) -> Node:
     """The literal node holding the script `code`, named after its hash: one per text."""
-    id = f"xin-scripts/{hashlib.sha256(code.encode()).hexdigest()[:16]}"
+    id = f"{SCRIPTS}{hashlib.sha256(code.encode()).hexdigest()[:16]}"
     if id not in STATE.nodes:  # declared once: the jobs that share it don't count as redeclaring it
-        STATE.declare(id, "literal", {"files": {f"script.{ext}": code}}, stack, absolute=True)
+        STATE.declare(id, "literal", {"files": {f"script.{ext}": code}}, stack, full=True)
     return Node(id)
 
 
@@ -2634,36 +3711,6 @@ def _fork_script(
     return _xin.fork_script(interpreter, prelude, body, rendered is not None), "\x01".join(shapes), fork, rendered
 
 
-def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str, Any]:
-    """`set(script=…)` on a build: render the new script (in the node's language, D-63) in place
-    of the declared one, whose inputs and environment go."""
-    vals = dict(vals)
-    if not isinstance(vals.get("script"), (Template, Plain, Node, Output, Code)):
-        changed = "\n".join(where(st, "changed") for st in stacks)
-        raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
-    inputs = {k: v for k, v in vals.get("inputs", {}).items() if k not in n.derived}
-    env = {k: v for k, v in vals.get("env", {}).items() if k not in n.derived}
-    # The args rendered for the declared script go with it (D-134).
-    conv = {"script": vals["script"], "args": vals.pop("args", None)}
-    if conv["args"] is None or isinstance(conv["args"], RenderedArgs):
-        del conv["args"]
-    rendered = _script(conv, n.builder, inputs, env, stacks[-1] if stacks else n.stack)
-    assert rendered is not None
-    vals["script"] = rendered[0]
-    if rendered[2] is None:
-        vals.pop("fork", None)
-    else:
-        vals["fork"] = rendered[2]
-    if rendered[3] is not None:
-        vals["args"] = rendered[3]
-    for k, v in (("inputs", inputs), ("env", env)):
-        if v:
-            vals[k] = v
-        else:
-            vals.pop(k, None)
-    return vals
-
-
 # Linux's limit for one environment variable (MAX_ARG_STRLEN), and what a path costs in
 # `$in_<name>`: an object is `../../<2 hex>/<64 hex>` (73 bytes), plus a space.
 _MAX_VAR = 128 * 1024
@@ -2686,43 +3733,12 @@ def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
             )
 
 
-class Tool(NamedTuple):
-    """An item of `path=` that is a job's output, not the name of an input."""
-
-    ref: str
-
-
-def _path_inputs(path: Sequence[str | Tool], inputs: dict[str, Any]) -> tuple[list[str], set[str]]:
-    """`path=` as the graph has it: names of inputs; and those it added to `inputs`. A tool that
-    isn't an input yet becomes one, named after its job, or `<name>_2`, … where another input
-    has that name."""
-    names: list[str] = []
-    added: set[str] = set()
-    for p in path:
-        if isinstance(p, str):
-            names.append(p)
-            continue
-        name = next((k for k, v in inputs.items() if v == p.ref), None)
-        if name is None:
-            base = name = _name(p.ref.split("/")[-1].split(":")[0])
-            n = 2
-            while name in inputs:
-                name, n = f"{base}_{n}", n + 1
-            inputs[name] = p.ref
-            added.add(name)
-        names.append(name)
-    return names, added
-
-
-def _with_interpreter(path: Sequence[str | Tool], builder: Builder | None) -> list[str | Tool]:
-    """The interpreter's own tools come first on `PATH`."""
-    if builder is None:
-        return list(path)
-    assert builder.program is not None
-    return [Tool(_ref(builder.program.of)), *path]
-
-
 def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None, kind: str = "build") -> Node:
+    made_by: Callable[[], Ref] | None = None
+    if callable(base := fields.get("base")):  # D-202; not called if an `under` gives the base (D-203)
+        made_by = base
+        given_here = any(b.set is not None and "base" in b.set.fields for b in _blocks.get())
+        fields = fields | {"base": None if given_here else made_base(base, id)}
     for k, v in fields.items():
         try:
             unawaited(v, f"{id}: {k}")
@@ -2740,16 +3756,10 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         conv["secrets"] = sorted(secrets)
     else:
         conv.pop("secrets", None)
-    if isinstance(conv.get("path"), str):
-        conv["path"] = [conv["path"]]
-    inputs: dict[str, Any] = dict(conv.get("inputs", {}))
-    env: dict[str, str] = dict(conv.get("env", {}))
+    given = {k: conv[k] for k in ("inputs", "env", "path") if k in conv}
+    inputs, env = Named(given.get("inputs", {})), Named(given.get("env", {}))
     group = None
-    if builder is not None:
-        conv["path"] = _with_interpreter(conv.get("path", []), builder)
     rendered = _script(conv, builder, inputs, env, stack)
-    # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.
-    derived = (set(inputs) - set(conv.get("inputs", {}))) | (set(env) - set(conv.get("env", {})))
     if rendered is not None:
         script, shape, fork, args = rendered
         conv["script"] = script
@@ -2760,25 +3770,24 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         # The script text changes with plain values, so D-53's own automatic group would split
         # a parameterized job; the template's shape doesn't.
         # The id as declared, without the prefix: a library's jobs are alike under any prefix.
-        rel = id.lstrip("/")
-        parent = rel.rsplit("/", 1)[0] if "/" in rel else "t"
+        parent = id.rsplit("/", 1)[0] if "/" in id else "t"
         h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]
         group = f"{parent}/t-{h}"
-    tools: set[str] = set()
-    if "path" in conv:
-        conv["path"], tools = _path_inputs(conv["path"], inputs)
-        derived -= set(conv["path"])  # `path=` needs them whatever the script
+    script_inputs, script_env = inputs.used, env.used
+    if "path" in conv or builder is not None:
+        inputs = dict(inputs)
+        conv["path"] = place_tools(conv.get("path", []), builder, inputs)
     if inputs:
-        conv["inputs"] = inputs
+        conv["inputs"] = dict(inputs)
         if conv.get("list_env", True) is not False:
             check_list_env(id, inputs, stack)
     if env:
-        conv["env"] = env
+        conv["env"] = dict(env)
     if conv.get("list_env") is True:
         del conv["list_env"]  # the default: not written, so the graph doesn't change
-    node = STATE.declare(id, kind, conv, stack, group=group)
+    node = STATE.declare(id, kind, conv, stack, group=group, made_by=made_by)
     nd = STATE.nodes[node.id]
-    nd.builder, nd.derived, nd.tools = builder, derived, tools
+    nd.builder, nd.given, nd.script_inputs, nd.script_env = builder, given, script_inputs, script_env
     return node
 
 

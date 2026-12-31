@@ -34,7 +34,8 @@ def expected(f):
         ann = str(p.annotation)
         if p.kind is p.VAR_KEYWORD and ann.startswith("Unpack["):
             fields = getattr(_core, ann[len("Unpack[") : -1])
-            out |= {k: ("kw", True, True) for k in [*fields.__required_keys__, *fields.__optional_keys__]}
+            skip = _core.NOT_UNDER if fields is _core.UnderFields else ()
+            out |= {k: ("kw", True, True) for k in [*fields.__required_keys__, *fields.__optional_keys__] if k not in skip}
         else:
             var = p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL)
             out[p.name] = (kinds[p.kind], var or p.annotation is not p.empty, p.default is not p.empty)
