@@ -282,8 +282,8 @@ fn pins_listed_shown_and_forgotten() {
 }
 
 /// What `xin lock adopt` pins the data for: a netbuild that never worked, by the recipe its
-/// last build tried; one pinned on another machine, by the lock alone; one with two pins, by
-/// the pin its latest build used.
+/// last build tried, also when earlier recipes have pins; one pinned on another machine, by the
+/// lock alone; one with two pins, by the pin its latest build used.
 #[test]
 fn adopting_finds_the_recipe() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
@@ -352,6 +352,16 @@ fn adopting_finds_the_recipe() {
     let out = adopt(&data("two"));
     assert!(out.contains("(was oh_"), "{out}");
     assert_eq!(used(), "two");
+    graph("exit 1");
+    assert_eq!(used(), "one");
+
+    // A recipe that fails, with the others' pins still in the lock: it gets the data, and
+    // theirs stay.
+    graph("exit 2");
+    assert!(!xin(&dir, &["build"]).status.success());
+    let out = adopt(&data("three"));
+    assert!(!out.contains("(was "), "{out}");
+    assert_eq!(used(), "three");
     graph("exit 1");
     assert_eq!(used(), "one");
 }

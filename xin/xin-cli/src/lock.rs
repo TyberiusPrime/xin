@@ -216,9 +216,8 @@ fn adopt(cx: &Ctx, job: &str, path: &Path) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The recipe hash of netbuild `job`: its lock key (D-83). The pin its latest build used,
-/// else the one pin of a netbuild that names it, else (never pinned: every run failed) the
-/// recipe its latest build ran.
+/// The recipe hash of netbuild `job`: its lock key (D-83). The recipe its latest build ran
+/// without a pin, else the pin that build used, else the one pin of a netbuild that names it.
 fn recipe_of(store: &Store, lock: &LockFile, job: &str) -> Res<Ih> {
     let recipe_in = |e: &LockEntry| match &e.spec {
         Value::Object(m) if m.get("kind") == Some(&Value::str("netbuild")) => match m.get("recipe")
@@ -229,6 +228,18 @@ fn recipe_of(store: &Store, lock: &LockFile, job: &str) -> Res<Ih> {
         _ => None,
     };
     let latest = crate::snapshot::latest_job(store, job)?;
+    // Its latest build had no pin for the recipe: the entry names the recipe hash (D-83).
+    // Before the pins: those of other recipes stay in the lock and name the job too, and
+    // `xin watch` records the pins a job used in all its versions.
+    if let Some((_, entry)) = &latest
+        && let Some(Value::Str(ih)) = entry.get("ih")
+        && let Some(ih) = parse_id::<Ih>(ih)
+        && let Some(Value::Object(r)) = store.recipe(&ih).pass()?
+        && r.get("kind") == Some(&Value::str("netbuild"))
+        && r.contains_key("builder")
+    {
+        return Ok(ih);
+    }
     if let Some((_, entry)) = &latest
         && let Some(Value::Array(keys)) = entry.get("lock")
     {
@@ -265,16 +276,6 @@ fn recipe_of(store: &Store, lock: &LockFile, job: &str) -> Res<Ih> {
             ));
         }
     }
-    // Never pinned: a failed run's entry names its recipe hash (D-83).
-    if let Some((_, entry)) = &latest
-        && let Some(Value::Str(ih)) = entry.get("ih")
-        && let Some(ih) = parse_id::<Ih>(ih)
-        && let Some(Value::Object(r)) = store.recipe(&ih).pass()?
-        && r.get("kind") == Some(&Value::str("netbuild"))
-        && r.contains_key("builder")
-    {
-        return Ok(ih);
-    }
     Err(err!(
         "{job}: no pin of it in the lock and no build of it in the history: build it first \
          (`xin build {}`; it may fail), then adopt",
@@ -305,4 +306,61 @@ fn not_found(l: &LockFile, job: &str) -> String {
         .flat_map(|(_, e)| e.used_by.iter().map(String::as_str))
         .collect();
     format!("no pin is used by {job}{}", did_you_mean(job, users))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+    use xin_graph::Status;
+    use xin_graph::snapshot::{SnapshotInput, record};
+
+    /// The recipe changed, and its run failed without a pin: that recipe is the one adopted
+    /// for, not the earlier one, whose pin is still in the lock. Also when the snapshot says
+    /// the job used that pin, as `xin watch` does of its earlier versions.
+    #[test]
+    fn a_failed_recipe_comes_before_an_earlier_ones_pin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("s"), Default::default()).unwrap();
+        let recipe = |script: &str| {
+            let r = Value::object([
+                ("kind", Value::str("netbuild")),
+                ("builder", Value::str(script)),
+            ]);
+            store.put_recipe(&r).unwrap()
+        };
+        let (old, new) = (recipe("old"), recipe("new"));
+        let oh = Value::str("data").encode_with_id::<xin_store::Oh>().1;
+        let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+        let key = xin_graph::eval::netbuild_key(&old);
+        lock.pin(&key, xin_graph::eval::netbuild_pin_value(&oh), Some("net"));
+        assert_eq!(recipe_of(&store, &lock, "net").unwrap(), old);
+
+        for used in [vec![], vec![LockFile::key(&key)]] {
+            let failed = Status::Failed {
+                why: "exit code 1".into(),
+                ih: Some(new),
+                record: None,
+                kept: None,
+                wall: Duration::ZERO,
+            };
+            let eval = xin_graph::Evaluation {
+                nodes: vec![("net".into(), failed)],
+                lock_used: BTreeMap::from([("net".into(), used.into_iter().collect())]),
+                ..Default::default()
+            };
+            let input = SnapshotInput {
+                graph: b"{}",
+                lock_before: None,
+                targets: &[],
+                root: tmp.path(),
+                sources: &[],
+                leaves: None,
+                ephemeral: &[],
+            };
+            record(&store, &input, None, &eval).unwrap();
+            assert_eq!(recipe_of(&store, &lock, "net").unwrap(), new);
+        }
+    }
 }
