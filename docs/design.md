@@ -5613,8 +5613,8 @@ its reads may use it. The program never sees `xin.lock`; a pin reaches it only t
   Else they are evaluated anew from the same graph.
 - After a failed run, any changed pin runs it (D-192).
 
-**D-194. Externs: in `xin watch`, a tool's own watcher in place of a job, fed by the graph** (proposed;
-builds on D-53, D-192). `typst watch` recompiles in milliseconds, because it keeps its state between
+**D-194. Externs: in `xin watch`, a tool's own watcher in place of a job, fed by the graph** (implemented:
+`xin-cli/src/externs.rs`, `xin-sandbox/src/externs.rs`; builds on D-53, D-192). `typst watch` recompiles in milliseconds, because it keeps its state between
 compiles. A job can't: it starts from nothing, and what a process kept from earlier versions must not
 get into a claim (D-20). Yet its figures come from the graph, so it can't just run beside xin either.
 - **An extern is no job.** It consumes the graph, as the result view does (D-60), and claims nothing:
@@ -5622,14 +5622,15 @@ get into a claim (D-20). Yet its figures come from the graph, so it can't just r
   The job itself is built as ever once the extern ends; only that is a result.
 - **Declared with the job:** `sh.build("paper", script=t"typst compile …", watch=t"typst watch …")`,
   `meta.watch` in the graph: unhashed (D-44), a script run by the job's shell with its environment,
-  base and variables. It may name only inputs the job has: another would have to go into the recipe.
+  base and variables, but without its `args`. It may name only inputs the job has: another would have to go into the recipe.
   Build nodes only. Declaring it starts nothing: `xin build`, and `xin watch` until `e`, build the
   job as any other.
 
 *Inputs*
 - **A mirror with stable paths.** An object's path holds its hash, so a changed input has another. An
-  extern sees `$in_<name>` as `../../_in/<name>` (lists and labels: `/<index>`, `/<label>`), a
-  directory in the project store's `tmp/`, bound read-only. The job's own paths differ, so a script
+  extern sees `$in_<name>` as `../../_in/<name>` (lists and labels: `<name>.<index>`, `<name>.<label>`),
+  a directory in the project store's `tmp/`, bound read-only. Entries are as deep as objects are in
+  `o/`, so that links between objects lead to them. The job's own paths differ, so a script
   that writes out an input's path instead of using the variable works in neither.
 - **Changed files are written in place** (`write`, then `ftruncate`; no `O_TRUNC` first), only those
   whose content differs; new ones are created, gone ones removed. Measured with Typst 0.15.1:
@@ -5646,9 +5647,10 @@ get into a claim (D-20). Yet its figures come from the graph, so it can't just r
   `xinfile.py` and any job. So an edit of the text never waits for the graph.
 - **Built inputs follow as their jobs settle.** If one fails, the mirror keeps the last good one,
   and xin says so.
-- **Not mirrored:** Nix paths, and objects over 256 MiB: bound as for a job; a change starts the
-  extern again. It also starts again when `watch`, the environment, the base, or the inputs' names or
-  shapes change. It first starts once all inputs are there.
+- **Not mirrored:** Nix paths, references, inputs on `PATH`, and those over 256 MiB (all of an input
+  or none of it): bound as for a job; a change starts the
+  extern again. It also starts again when `watch`, the environment, the base, the inputs' names or
+  shapes, or the objects a mirrored one links to change. It first starts once all inputs are there.
 
 *In `xin watch`*
 - **The job is `held`:** it isn't built, nor is what needs it; the version is done without them. The
@@ -5656,6 +5658,7 @@ get into a claim (D-20). Yet its figures come from the graph, so it can't just r
   the graph program reads can't be an extern: the program would wait for it.
 - **Its outputs** are in `.xin/watch/<job, / as ->/<output>/`, printed as a link (D-81), the same
   path for as long as xin runs, also across restarts of the extern, so that a viewer can stay open.
+  Its first start in a run of `xin watch` empties them.
 - **Its terminal is xin's:** stdin is empty; its lines are shown as `paper │ …`, without control
   sequences. The status line says `extern: paper`, or `extern: 2 jobs`.
 - **The key `e` starts and ends externs,** as often as wanted, without leaving `xin watch`. Those to
@@ -5687,3 +5690,8 @@ get into a claim (D-20). Yet its figures come from the graph, so it can't just r
 - Watchers that serve a page (Vite, Quarto) need a port, and the sandbox has no network. Not in the
   first version: it is for tools that write files, as Typst its PDF.
 - Whether tools other than Typst notice in-place writes, and cope with reading half a file.
+
+*Tests:* `a_watcher_runs_in_place_of_its_job`, `e_chooses_among_watchers`,
+`what_the_program_reads_is_no_extern` (`xin-cli/tests/keys.rs`), `an_extern_sees_its_inputs_change`
+(`xin-sandbox/tests/build.rs`), `extern.scn` (which jobs are held, and when they are built),
+`a_watch_script_uses_the_jobs_inputs` (the `xin` package).

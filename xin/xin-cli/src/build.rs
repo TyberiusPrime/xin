@@ -384,7 +384,11 @@ impl<'a> Rounds<'a> {
         let first = version_of(g, export)?;
         // A status of its own: the build's line keeps counting the build's jobs.
         let status = statusbar::Status::default();
+        // A build for the program holds nothing.
+        let externs = crate::externs::Externs::default();
         let report = Progress {
+            externs: &externs,
+            held: RefCell::default(),
             store,
             root,
             attached: &attached,
@@ -506,6 +510,7 @@ fn version_of(g: Graph, export: &str) -> Result<Version, String> {
         changed: Default::default(),
         targets: Some(target.jobs.clone()),
         linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+        held: Default::default(),
         starts_nothing: false,
     })
 }
@@ -539,7 +544,7 @@ fn run(
         .is_some_and(|e| e == "py")
         .then(|| file.clone());
     // First: it may re-execute us in a delegated scope, where the program's builds for reads run too.
-    let sup = supervisor()?;
+    let sup = Arc::new(supervisor()?);
     // Ctrl-C stops cleanly from here on; a second one kills.
     interrupt::install();
     // What goes on now, on the terminal's last row (D-107).
@@ -551,7 +556,12 @@ fn run(
         budget.cpus.len(),
     );
     // Keys go with the status line: both need the terminal (Enter: what runs now).
-    let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
+    let externs = crate::externs::Externs::default();
+    // Also when this returns early.
+    let _externs_end = crate::externs::EndWith(&externs);
+    let keys = bar
+        .as_ref()
+        .and_then(|_| keys::Keys::start(&status, watching.then_some(&externs)));
     let stop_hint = if keys.is_some() {
         if watching {
             "Enter: what runs now, x: finish what runs, q: finish, then exit, ?: more keys, Ctrl-C to stop"
@@ -582,7 +592,8 @@ fn run(
         _ => Path::new("."),
     };
     let root = fs::canonicalize(dir).pass()?;
-    let store = cx.project_store(&root)?;
+    let store = Arc::new(cx.project_store(&root)?);
+    externs.open(&store, &sup, &root, budget.cpus.len(), &status);
     // A clone records where it is, so GC finds its result links (D-68).
     store.refresh_worktree_root(&root).pass()?;
     let lock_path = root.join(LOCK);
@@ -650,7 +661,7 @@ fn run(
         let remotes = xin_graph::world::tiers(&open);
         let ecx = xin_graph::Context {
             store: &store,
-            sup: &sup,
+            sup: &*sup,
             root: &root,
             lock: &lock_path,
             attached: &attached,
@@ -678,6 +689,8 @@ fn run(
         )
         .pass()?;
         rounds.hand_builds_to(&snap);
+        // Those that ran before xin watch started again (other stores) still do.
+        let held = externs.offer(&graph, &target.jobs, Some(&relied.jobs));
         let mut watcher = match watching {
             true => {
                 let program = program
@@ -695,6 +708,7 @@ fn run(
                     )
                     .pass()?
                     .reporting_to(status.clone())
+                    .with_externs(externs.clone(), held.clone())
                     .with_rounds(&rounds),
                 )
             }
@@ -709,6 +723,7 @@ fn run(
             changed: Default::default(),
             targets: Some(target.jobs.clone()),
             linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+            held,
             starts_nothing: false,
         };
         let report = Progress {
@@ -718,6 +733,8 @@ fn run(
             targets,
             how,
             status: &status,
+            externs: &externs,
+            held: RefCell::default(),
             remotes: graph.remotes.iter().map(|r| r.name.clone()).collect(),
             failed_nodes: Cell::new(0),
             drained: Cell::new(false),
@@ -748,6 +765,14 @@ fn run(
             // The program runs again: what was built for its last run belongs to no snapshot.
             rounds.forget_builds();
             continue;
+        }
+        let held = report.held.borrow();
+        if !held.is_empty() {
+            let jobs: Vec<&str> = held.iter().map(String::as_str).collect();
+            println!(
+                "not built: {} (its own watcher ran instead)",
+                jobs.join(", ")
+            );
         }
         break (
             interrupt::interrupted() || report.drained.get(),
@@ -783,6 +808,10 @@ struct Progress<'a> {
     targets: &'a [String],
     how: How,
     status: &'a statusbar::Status,
+    /// Told what settled (D-194).
+    externs: &'a crate::externs::Externs,
+    /// The jobs held in the version being evaluated.
+    held: RefCell<BTreeSet<String>>,
     /// The graph's remotes (D-48), for cache hits there.
     remotes: Vec<String>,
     /// Of the last version done.
@@ -815,6 +844,7 @@ impl Progress<'_> {
             return;
         };
         self.status.settled(id, st);
+        self.externs.settled(id, st);
         if let Some(j) = self.journal.borrow_mut().as_mut()
             && let Err(e) = j.record(id, &xin_graph::snapshot::job_entry(st))
         {
@@ -834,6 +864,8 @@ impl Progress<'_> {
     /// A version started: a new result view.
     fn started(&self, version: &Version, carried: &[Carried]) {
         self.status.version_started();
+        self.externs.version(version, carried);
+        self.held.replace(version.held.clone());
         self.start_again.set(version.starts_nothing);
         self.current.replace(version.graph.clone());
         self.before.borrow_mut().refresh();
@@ -951,7 +983,7 @@ impl Progress<'_> {
                 );
             }
         }
-        let failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
+        let failed_nodes = eval.nodes.iter().filter(|(_, s)| s.wrong()).count();
         self.failed_nodes.set(failed_nodes);
         let (took, at) = self.status.version_done();
         if self.how.quiet && failed_nodes == 0 {
@@ -962,12 +994,18 @@ impl Progress<'_> {
             .iter()
             .filter(|(_, s)| matches!(s, Status::Skipped { .. }))
             .count();
+        let held = eval
+            .nodes
+            .iter()
+            .filter(|(_, s)| matches!(s, Status::Held { .. }))
+            .count();
         // The time of day only when watching: where a version ended, when scrolling back.
         let at = if self.how.watching { at } else { String::new() };
         let (mark, rest) = statusbar::summary(
             eval.nodes.len(),
             failed_nodes - skipped,
             skipped,
+            held,
             Some((took, &at)),
         );
         let paint = |(text, sgr): (&str, Option<&str>)| match sgr {
@@ -1013,7 +1051,7 @@ impl Progress<'_> {
         let failed_nodes = eval
             .nodes
             .iter()
-            .filter(|(_, s)| !s.ok() && !matches!(s, Status::Superseded { .. }))
+            .filter(|(_, s)| s.wrong() && !matches!(s, Status::Superseded { .. }))
             .count();
         self.failed_nodes.set(failed_nodes);
         let what = if eval.drained {
@@ -1319,6 +1357,17 @@ impl Progress<'_> {
                 "DIFFERS",
                 &format!("{id}: the network gave other content than its pin"),
             ),
+            Status::Held { by } if by.contains(id) => {
+                status("held", &format!("{id}: its extern runs instead"))
+            }
+            Status::Held { by } => {
+                let by: Vec<&str> = by.iter().map(String::as_str).collect();
+                let runs = if by.len() == 1 { "runs" } else { "run" };
+                status(
+                    "held",
+                    &format!("{id}: an extern {runs} in place of {}", by.join(", ")),
+                )
+            }
             Status::Superseded { .. } => return None,
             // Only a dry run (`xin build -n`, D-147) has these; it says them itself.
             Status::Planned { .. } | Status::Unknown { .. } => status(st.state(), id),

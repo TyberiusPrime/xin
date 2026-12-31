@@ -949,7 +949,7 @@ fn run(
             Some(sup.scope().to_owned()),
             budget.cpus.len(),
         );
-        let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
+        let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status, None));
         status.version_started();
         let attached = if sc.attached.is_empty() {
             sc.graph.open_stores(&root, store).pass()?
@@ -1040,6 +1040,7 @@ fn run(
                 targets: Some(this.iter().map(|t| t.id.clone()).collect()),
                 // A check runs what it checks: nothing stays absent.
                 linked: this.iter().map(|t| t.id.clone()).collect(),
+                held: Default::default(),
                 starts_nothing: false,
             };
             let result = xin_graph::eval::evaluate_versions(

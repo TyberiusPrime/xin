@@ -16,7 +16,7 @@ Scripts run in the sandbox, and the builders that run them.
 def build(id: str, *, export: Export = False, **options) -> Node
 ```
 
-`**options`: the [job options](job-options.md), with [`outputs`](job-options.md#outputs).
+`**options`: the [job options](job-options.md), with [`outputs`](job-options.md#outputs), [`watch`](job-options.md#watch).
 
 A job: a script run in the sandbox, with its inputs read-only and no network.
 
@@ -115,7 +115,7 @@ the builder alone.
 def Builder.build(id: str, *, export: Export = False, **options) -> Node
 ```
 
-`**options`: the [job options](job-options.md), with [`outputs`](job-options.md#outputs).
+`**options`: the [job options](job-options.md), with [`outputs`](job-options.md#outputs), [`watch`](job-options.md#watch).
 
 A job whose script is in this builder's language, with its base; takes what [`xin.build`](#build)
 takes. (A `with_base` builder runs shell scripts, or `argv`, exactly as [`xin.build`](#build).)

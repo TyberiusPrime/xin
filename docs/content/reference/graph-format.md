@@ -293,6 +293,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | `resources` | optional | `cpus`: a count (default 1), `"all"` or `"exclusive"`; `memory` (bytes or `"8G"`), `pids`, `timeout` (seconds or `"2h"`). See below. |
 | `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store) |
 | `group` | optional | which jobs are alike (job id syntax), for time and memory estimates. Set it for the jobs one parameterized definition makes. Default: the job id's parent path plus the recipe's shape (base, script or command, input/output/env names), shown as `<parent>/*~<hex>` |
+| `watch` | optional | a tool's own watcher, a script for the job's shell, that `xin watch` runs in place of the job when asked to (the key `e`). It names inputs as `script` does (`$in_<name>`, only those the job has) and gets the job's environment, but not its `args`. Not for a netbuild |
 | `trace` | optional | `true`: record which input objects the job uses and which files it opens, shown by `xin job accessed <job>`. A job already built runs once more to get a trace |
 | `hosts` | optional | a netbuild's servers, `["example.org"]` (not for a build): it waits for them as a fetch does, one fetch or netbuild per server at a time unless the top-level `fetch.hosts` allows more |
 | `ephemeral` | optional | `true`: the build removes the outputs once every job that uses them has succeeded, and no snapshot keeps them in `xin store gc`, unless the result view links them; once they are gone, a build counts the job as known and runs it again only when a job that uses it has to run and no server has them. A netbuild run again must give its pin |
@@ -385,5 +386,5 @@ unused lock entries.
 
 Every `xin build` (and every version `xin watch` takes) records a snapshot when it starts:
 the graph and the lock before; when it is done, the lock after and each
-evaluated job's state and outputs (`superseded` for what a newer version took over or
+evaluated job's state and outputs (`held` for what a watcher ran in place of, `superseded` for what a newer version took over or
 cancelled). `xin snapshot list|show|diff|bookmark`, `xin job history <job>`.

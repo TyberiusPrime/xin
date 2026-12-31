@@ -598,6 +598,7 @@ fn clone_version(v: &Version) -> Version {
         changed: v.changed.clone(),
         targets: v.targets.clone(),
         linked: v.linked.clone(),
+        held: v.held.clone(),
         starts_nothing: v.starts_nothing,
     }
 }
@@ -901,6 +902,12 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
                     if let Ok(Some(real)) = r.store.lookup(ih) {
                         needed.extend(real.outputs.values().copied());
                     }
+                }
+            }
+            // An extern reads its inputs (D-194).
+            if v.held.contains(id) {
+                for d in v.graph.nodes[id].deps() {
+                    needed.extend(outputs_of(d));
                 }
             }
             // A job of a superseded version that didn't finish may have missed: its inputs

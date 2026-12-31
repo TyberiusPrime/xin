@@ -33,6 +33,8 @@
 //! change b                      # b's script changes (a new recipe) from now on; a
 //!                               # fetch's URL changes (new content, not pinned yet)
 //! version after 3 change c      # the next run gets a new version after 3 tasks ended
+//! version after 3 hold c        # …or an extern in c's place from then on (D-194; `hold` with
+//!                               # no ids: none any more)
 //! run                           # evaluate everything (or: run c d — those targets)
 //! expect c cached from lab      # state (`Status::state`), and where from (`here`: none)
 //! expect e built again          # made again for a job that needed it (D-115)
@@ -170,6 +172,8 @@ enum Step {
     Version {
         after: usize,
         change: Vec<String>,
+        /// The jobs held from then on, if that changes.
+        hold: Option<Vec<String>>,
     },
     Run(Option<Vec<String>>),
     Expect(Expect),
@@ -330,9 +334,15 @@ impl Scenario {
                     },
                 },
                 ["change", rest @ ..] if !rest.is_empty() => Step::Change(ids(rest)),
+                ["version", "after", k, "hold", rest @ ..] => Step::Version {
+                    after: number(n, Some(k))?,
+                    change: vec![],
+                    hold: Some(ids(rest)),
+                },
                 ["version", "after", k, rest @ ..] => Step::Version {
                     after: number(n, Some(k))?,
                     change: change_list(n, rest)?,
+                    hold: None,
                 },
                 ["run"] => Step::Run(None),
                 ["run", targets @ ..] => Step::Run(Some(ids(targets))),
@@ -520,7 +530,7 @@ impl Scenario {
         let mut w = World::new(dir).map_err(|e| io(e.to_string()))?;
         let mut gens: BTreeMap<String, usize> = BTreeMap::new();
         let mut known: BTreeMap<String, BTreeMap<String, Oh>> = BTreeMap::new();
-        let mut versions: Vec<(usize, Vec<String>)> = vec![];
+        let mut versions: Vec<(usize, Vec<String>, Option<Vec<String>>)> = vec![];
         let mut last: Option<Outcomes> = None;
         let mut all = vec![];
         // What each fetch's URL serves: how often it changed, and whether it is gone.
@@ -648,7 +658,11 @@ impl Scenario {
                         Upstream::Back => e.1 = false,
                     }
                 }
-                Step::Version { after, change } => versions.push((*after, change.clone())),
+                Step::Version {
+                    after,
+                    change,
+                    hold,
+                } => versions.push((*after, change.clone(), hold.clone())),
                 Step::Run(targets) => {
                     forget(&w);
                     let first = Version::new(self.graph(&gens, &upstream, true)?, targets.clone());
@@ -656,14 +670,18 @@ impl Scenario {
                         seed,
                         versions: vec![],
                     };
-                    for (after, change) in std::mem::take(&mut versions) {
+                    let mut held = BTreeSet::new();
+                    for (after, change, hold) in std::mem::take(&mut versions) {
                         for id in change {
                             *gens.entry(id).or_default() += 1;
                         }
-                        script.versions.push((
-                            after,
-                            Version::new(self.graph(&gens, &upstream, true)?, targets.clone()),
-                        ));
+                        if let Some(ids) = hold {
+                            held = ids.into_iter().collect();
+                        }
+                        let mut v =
+                            Version::new(self.graph(&gens, &upstream, true)?, targets.clone());
+                        v.held.clone_from(&held);
+                        script.versions.push((after, v));
                     }
                     self.serve(&upstream, &gens, &served)
                         .map_err(|e| err(n, e))?;

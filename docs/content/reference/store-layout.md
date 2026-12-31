@@ -257,6 +257,7 @@ its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what 
          "slow":{"state":"superseded","ih":"ih_…"},
          "tools/jq":{"state":"resolved","nix_path":"/nix/store/…"}}}
 ```
+A `held` job has `by`: the jobs (it, or what it needs) whose own watcher ran in their place.
 A snapshot without a result was killed (or is still running). Readers see both merged.
 While it runs, the build appends each job's entry as it settles to its **journal**
 `s/<sh>/<hex>.journal`: one line per job, `{"entry":{…},"job":"…"}` in canonical JSON, the entry

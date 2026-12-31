@@ -56,6 +56,16 @@ pub fn job_value(status: &Status) -> Option<JobValue> {
     }
 }
 
+impl JobValue {
+    /// What a job that needs it gets, by output.
+    pub fn refs(self) -> BTreeMap<String, xin_sandbox::Ref> {
+        match self {
+            JobValue::Outputs(o) => o.into_iter().map(|(k, oh)| (k, oh.into())).collect(),
+            JobValue::Nix(p) => [("out".to_owned(), xin_sandbox::Ref::Nix(p))].into(),
+        }
+    }
+}
+
 /// Where each output of a job that settled with `status` is, for the program's reads (D-139):
 /// a store object (canonical) or a Nix path; an output that can't be read, why not. `None`: it
 /// didn't succeed.

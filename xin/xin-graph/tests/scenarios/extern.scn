@@ -1,0 +1,43 @@
+# D-194: an extern in place of `fig`. The job and what needs it are held, also if they were
+# built before; its inputs are made as ever, one that is known only has its bytes brought
+# (`data`, only builds use it), and one that fails changes nothing for the job. Without the
+# extern, all of it is built again, from what is there.
+seeds 8
+confluent
+node data
+node side
+node fig <- data
+node page <- fig
+node both <- fig side
+run
+expect ok
+
+version after 2 hold fig
+run
+expect not ok
+expect data cached
+expect fig held
+expect page held
+expect both held
+expect side cached
+
+trash data
+version after 0 hold fig
+run
+expect data built again
+expect fig held
+
+change data
+job data fails
+version after 0 hold fig
+run
+expect data failed
+expect fig held
+expect page held
+
+job data ok
+version after 0 hold fig
+version after 2 hold
+run
+expect ok
+expect page built

@@ -369,25 +369,42 @@ impl Input {
         }
     }
 
-    /// The value of `$in_<name>`, and the description for `$XIN_INPUTS`.
-    fn render(&self) -> (OsString, DescribedInput) {
-        let join = |rs: &mut dyn Iterator<Item = &Ref>| {
-            let parts: Vec<Vec<u8>> = rs.map(|r| r.sandbox_path().into_vec()).collect();
-            OsString::from_vec(parts.join(&b' '))
-        };
+    /// Its references, each with what tells it from the others of the input: its index in a
+    /// list, its label; nothing for a single one.
+    pub(crate) fn places(&self) -> Vec<(Option<String>, &Ref)> {
         match self {
-            Input::One(r) => (r.sandbox_path(), DescribedInput::One(r.describe())),
-            Input::List(v) => (
-                join(&mut v.iter()),
-                DescribedInput::List(v.iter().map(Ref::describe).collect()),
-            ),
-            Input::Labelled(m) => (
-                join(&mut m.values()),
-                DescribedInput::Labelled(
-                    m.iter().map(|(k, v)| (k.clone(), v.describe())).collect(),
-                ),
-            ),
+            Input::One(r) => vec![(None, r)],
+            Input::List(v) => v
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (Some(i.to_string()), r))
+                .collect(),
+            Input::Labelled(m) => m.iter().map(|(k, r)| (Some(k.clone()), r)).collect(),
         }
+    }
+
+    /// The value of `$in_<name>`, and the description for `$XIN_INPUTS`. `mirrored`: its name,
+    /// if an extern has it in its mirror (D-194).
+    fn render(&self, mirrored: Option<&str>) -> (OsString, DescribedInput) {
+        let mut each: Vec<Described> = self
+            .places()
+            .into_iter()
+            .map(|(place, r)| match mirrored {
+                None => r.describe(),
+                Some(name) => Described {
+                    kind: "xin",
+                    path: crate::externs::sandbox_path(name, place.as_deref(), r).into_vec(),
+                },
+            })
+            .collect();
+        let paths: Vec<&[u8]> = each.iter().map(|d| d.path.as_slice()).collect();
+        let val = OsString::from_vec(paths.join(&b' '));
+        let json = match self {
+            Input::One(_) => DescribedInput::One(each.remove(0)),
+            Input::List(_) => DescribedInput::List(each),
+            Input::Labelled(m) => DescribedInput::Labelled(m.keys().cloned().zip(each).collect()),
+        };
+        (val, json)
     }
 }
 
@@ -521,7 +538,7 @@ impl BuildJob {
         })
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let name_ok =
             |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         let label_ok = |n: &str| {
@@ -764,6 +781,7 @@ fn has_inside(root: &Path, sub: &str) -> bool {
     })
 }
 
+/// The sandbox that runs `argv` with what `job` has.
 pub(crate) fn prepare(
     store: &Store,
     job: &BuildJob,
@@ -772,6 +790,31 @@ pub(crate) fn prepare(
     limits: &Limits,
     argv: Vec<OsString>,
     interactive: bool,
+) -> Result<Prepared> {
+    let mirrored = BTreeSet::new();
+    prepare_mirrored(
+        store,
+        job,
+        nonce,
+        outputs,
+        limits,
+        argv,
+        interactive,
+        &mirrored,
+    )
+}
+
+/// [`prepare`], with the inputs named in `mirrored` where an extern's mirror has them (D-194).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_mirrored(
+    store: &Store,
+    job: &BuildJob,
+    nonce: &str,
+    outputs: Vec<(String, PathBuf)>,
+    limits: &Limits,
+    argv: Vec<OsString>,
+    interactive: bool,
+    mirrored: &BTreeSet<String>,
 ) -> Result<Prepared> {
     let refs = job.all_refs();
     // In a shared store, nothing we mount may be collected meanwhile (D-42). GC closes
@@ -843,7 +886,7 @@ pub(crate) fn prepare(
 
     let mut described: BTreeMap<String, DescribedInput> = BTreeMap::new();
     for (name, input) in &job.inputs {
-        let (val, json) = input.render();
+        let (val, json) = input.render(mirrored.contains(name).then_some(name));
         let many = !matches!(input, Input::One(_));
         if many && !job.list_env {
             described.insert(name.clone(), json);
@@ -884,15 +927,7 @@ pub(crate) fn prepare(
         env.push((format!("out_{name}").into(), format!("../{name}").into()));
     }
     if !limits.cpus.is_empty() {
-        let n = limits.cpus.len().to_string();
-        for k in [
-            "XIN_CORES",
-            "OMP_NUM_THREADS",
-            "MKL_NUM_THREADS",
-            "OPENBLAS_NUM_THREADS",
-        ] {
-            env.push((k.into(), n.clone().into()));
-        }
+        env.extend(cores_env(limits.cpus.len()));
     }
     for (k, v) in &job.env {
         env.push((k.into(), OsString::from_vec(v.clone())));
@@ -939,6 +974,7 @@ pub(crate) fn prepare(
         bin_sh: Some(bin_sh),
         nix,
         path: path.join(":"),
+        mirror: None,
         outputs,
         scratch: scratch.payload(),
         etc: etc.payload(),
@@ -956,6 +992,18 @@ pub(crate) fn prepare(
         _scratch: scratch,
         _etc: etc,
     })
+}
+
+/// What tells a job how many CPUs it has.
+pub(crate) fn cores_env(n: usize) -> impl Iterator<Item = (OsString, OsString)> {
+    [
+        "XIN_CORES",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+    ]
+    .into_iter()
+    .map(move |k| (k.into(), n.to_string().into()))
 }
 
 /// One memfd per secret, holding its value, read from the start (D-97). Close-on-exec.
@@ -2118,7 +2166,7 @@ fn check_sizes(env: &[(OsString, OsString)], argv: &[OsString]) -> Result<()> {
 
 /// Fail with an explanation if bwrap's command line (mounts, environment, command) is longer
 /// than Linux allows in all (`ARG_MAX`, less our own environment).
-fn check_total(args: &[OsString]) -> Result<()> {
+pub(crate) fn check_total(args: &[OsString]) -> Result<()> {
     // SAFETY: sysconf has no preconditions.
     let max =
         usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap_or(2 * 1024 * 1024);
@@ -2378,6 +2426,7 @@ mod tests {
             bin_sh: Some("/xin-base/bin/sh".into()),
             nix: vec![],
             path: "/xin-base/bin".into(),
+            mirror: None,
             outputs: vec![("out".into(), "/st/tmp/l/s1/obj".into())],
             scratch: "/st/tmp/l/s3/obj".into(),
             etc: "/st/tmp/l/s4/obj".into(),

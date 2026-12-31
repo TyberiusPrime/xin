@@ -39,6 +39,8 @@ struct State {
     broken: Option<String>,
     /// `q` (D-169): `xin watch` ends once the current version is done.
     exit: bool,
+    /// The jobs an extern runs in place of (D-194).
+    externs: Vec<String>,
     /// When the current version's evaluation started.
     since: Option<Instant>,
     /// When the current version was done: how long it took, and the local time then.
@@ -198,6 +200,11 @@ impl Status {
         self.update(|st| st.exit = on);
     }
 
+    /// The jobs an extern runs in place of, or will (D-194).
+    pub fn externs(&self, jobs: Vec<String>) {
+        self.update(|st| st.externs = jobs);
+    }
+
     /// Whether the current version is over (done, or stopped by `x`), or there is none
     /// because the program doesn't load: `xin watch` waits for a change.
     pub fn between_versions(&self) -> bool {
@@ -338,6 +345,13 @@ impl Status {
                     .push(("watching for changes".to_owned(), Some(style::DIM))),
                 None => {}
             }
+            match st.externs.as_slice() {
+                [] => {}
+                [one] => line.messages.push((format!("extern: {one}"), None)),
+                more => line
+                    .messages
+                    .push((format!("extern: {} jobs", more.len()), None)),
+            }
             if let Some(b) = &st.broken {
                 line.messages.push((b.clone(), Some(style::WARN)));
             }
@@ -351,7 +365,7 @@ impl Status {
             // Where the nodes ended up.
             let mut ended = vec![
                 (
-                    format!("✔{}", l.done - l.failed - l.skipped),
+                    format!("✔{}", l.done - l.failed - l.skipped - l.held),
                     Some(style::OK),
                 ),
                 (" ".to_owned(), None),
@@ -366,6 +380,9 @@ impl Status {
             ];
             if l.skipped > 0 {
                 ended.push((format!("+{}", l.skipped), Some(style::SKIPPED)));
+            }
+            if l.held > 0 {
+                ended.push((format!(" ‖{}", l.held), Some(style::SKIPPED)));
             }
             ended.push((format!(" ∑{}", l.total), None));
             line.counts.push(ended);
@@ -520,9 +537,14 @@ fn ended_words(l: &Load) -> String {
     } else {
         String::new()
     };
+    let held = if l.held > 0 {
+        format!(", ‖ {} held", l.held)
+    } else {
+        String::new()
+    };
     format!(
-        "✔ {} ok, ✘ {} failed{skipped}, of ∑ {}",
-        l.done - l.failed - l.skipped,
+        "✔ {} ok, ✘ {} failed{skipped}{held}, of ∑ {}",
+        l.done - l.failed - l.skipped - l.held,
         l.failed,
         l.total
     )
@@ -544,6 +566,7 @@ pub fn summary(
     total: usize,
     failed: usize,
     skipped: usize,
+    held: usize,
     finished: Option<(Duration, &str)>,
 ) -> (
     (&'static str, Option<&'static str>),
@@ -558,6 +581,7 @@ pub fn summary(
     let bad: Vec<(String, Option<&'static str>)> = [
         (failed, "failed", style::FAILED),
         (skipped, "skipped", style::SKIPPED),
+        (held, "held", style::SKIPPED),
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
@@ -567,7 +591,7 @@ pub fn summary(
         rest.push((if i == 0 { " (" } else { ", " }.to_owned(), None));
         rest.push(b);
     }
-    if failed + skipped > 0 {
+    if failed + skipped + held > 0 {
         rest.push((")".to_owned(), None));
     }
     if let Some((took, at)) = finished {
@@ -819,6 +843,7 @@ mod tests {
             total: 10,
             done: 3,
             failed: 1,
+            held: 0,
             skipped: 1,
             running: 1,
             queued: 1,
@@ -1002,16 +1027,20 @@ mod tests {
             mark.to_owned() + &rest.into_iter().map(|(t, _)| t).collect::<String>()
         };
         let d = Duration::from_millis(3_250);
-        assert_eq!(text(summary(42, 0, 0, Some((d, "")))), "✔ 42 nodes in 3.2s");
         assert_eq!(
-            text(summary(42, 1, 0, Some((d, "14:03:12")))),
+            text(summary(42, 0, 0, 0, Some((d, "")))),
+            "✔ 42 nodes in 3.2s"
+        );
+        assert_eq!(
+            text(summary(42, 1, 0, 0, Some((d, "14:03:12")))),
             "✘ 42 nodes (1 failed) in 3.2s at 14:03:12"
         );
         assert_eq!(
-            text(summary(2, 1, 1, None)),
+            text(summary(2, 1, 1, 0, None)),
             "✘ 2 nodes (1 failed, 1 skipped)"
         );
-        assert_eq!(text(summary(1, 0, 1, None)), "✘ 1 node (1 skipped)");
+        assert_eq!(text(summary(1, 0, 1, 0, None)), "✘ 1 node (1 skipped)");
+        assert_eq!(text(summary(3, 0, 0, 2, None)), "✔ 3 nodes (2 held)");
         assert_eq!(duration(Duration::from_secs(125)), "2m05s");
         assert_eq!(duration(Duration::from_secs(7_380)), "2h03m");
     }

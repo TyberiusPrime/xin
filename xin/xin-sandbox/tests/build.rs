@@ -2207,3 +2207,90 @@ fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
         .to_string();
     assert!(err.contains("only a netbuild takes secrets"), "{err}");
 }
+
+/// An extern (D-194) sees its inputs change where they are, in the job's sandbox and
+/// environment; SIGTERM ends it, and the store has nothing of it.
+#[test]
+fn an_extern_sees_its_inputs_change() {
+    if !scoped("an_extern_sees_its_inputs_change") {
+        return;
+    }
+    let e = env();
+    let src = e._tmp.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("text"), "one").unwrap();
+    let doc = e.store.ingest(&src).unwrap().0;
+    let mut job = sh(
+        &e,
+        "no command of an extern",
+        &[("doc", doc)],
+        &["out", "log"],
+    );
+    job.inputs
+        .insert("figs".into(), Input::list([doc, doc].map(Ref::from)));
+    job.env.insert("p_x".into(), b"var".to_vec());
+    let spec = externs::Spec {
+        job,
+        watch: "trap 'echo bye; exit 3' TERM\n\
+                echo \"$in_doc $in_figs $p_x $XIN_CORES\" > ../log/env\n\
+                echo started >&2\n\
+                while :; do cat $in_doc/text > text; sleep 0.02; done"
+            .into(),
+        memory_bytes: Some(64 << 20),
+        pids: None,
+        cores: 3,
+    };
+    let shape = spec.shape(&e.store).unwrap();
+    let mirror = externs::Mirror::new(&e.store).unwrap();
+    let entries: Vec<String> = spec
+        .mirrored(&shape)
+        .into_iter()
+        .map(|(entry, oh)| {
+            assert!(mirror.sync(&entry, &e.store.object_path(&oh)).unwrap());
+            entry
+        })
+        .collect();
+    assert_eq!(entries, ["doc", "figs.0", "figs.1"]);
+    let out = |name: &str| e._tmp.path().join(name);
+    let outputs = ["out", "log"].map(|n| {
+        fs::create_dir(out(n)).unwrap();
+        (n.to_owned(), out(n))
+    });
+    let (mut x, said) =
+        externs::start(&e.store, &e.sup, &spec, &shape, &mirror, outputs.into()).unwrap();
+    let has = |want: &str| {
+        let start = std::time::Instant::now();
+        while fs::read_to_string(out("out").join("text")).unwrap_or_default() != want {
+            assert!(start.elapsed() < Duration::from_secs(20), "no {want:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    has("one");
+    fs::write(src.join("text"), "another text").unwrap();
+    assert!(mirror.sync("doc", &src).unwrap());
+    has("another text");
+    assert_eq!(x.ended().unwrap(), None);
+    // Another object of an input is no other shape; another name for it is.
+    let mut other = spec.clone();
+    let doc2 = e.store.ingest(&src).unwrap().0;
+    other.job.inputs.insert("doc".into(), Input::one(doc2));
+    assert_eq!(other.shape(&e.store).unwrap(), shape);
+    let input = other.job.inputs.remove("doc").unwrap();
+    other.job.inputs.insert("text".into(), input);
+    assert_ne!(other.shape(&e.store).unwrap(), shape);
+
+    assert_eq!(x.end().unwrap().code(), Some(3));
+    let said = std::io::read_to_string(said).unwrap();
+    // (The shell may say what became of its `sleep`.)
+    assert!(
+        said.starts_with("started\n") && said.ends_with("bye\n"),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read_to_string(out("log").join("env")).unwrap(),
+        "../../_in/doc ../../_in/figs.0 ../../_in/figs.1 var 3\n"
+    );
+    let tmp_left = fs::read_dir(e.store.root().join("tmp")).unwrap().count();
+    drop(mirror);
+    assert!(fs::read_dir(e.store.root().join("tmp")).unwrap().count() <= tmp_left);
+}

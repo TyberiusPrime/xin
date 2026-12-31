@@ -174,6 +174,8 @@ pub(super) struct Engine<'a, 'f> {
     /// Running fetches and netbuilds by server (D-121), and the servers each task holds.
     busy_hosts: HashMap<String, usize>,
     held_hosts: HashMap<u64, BTreeSet<String>>,
+    /// The memory reserved for the current version's externs (D-194).
+    externs: u64,
     /// When each server was last asked: a task to it started or ended (D-121's `delay`).
     host_touched: HashMap<String, Instant>,
     /// Build and leaf tasks running, of any version (fetches included).
@@ -275,6 +277,18 @@ fn cpu_count(req: Cpus, budget: &Budget) -> usize {
     }
 }
 
+/// What the externs of a version may use (D-194): the memory limits of their jobs.
+fn externs_memory(run: &Run) -> u64 {
+    run.version
+        .held
+        .iter()
+        .filter_map(|id| match run.graph().nodes.get(id)? {
+            Node::Build(b) => b.resources.memory_bytes,
+            _ => None,
+        })
+        .sum()
+}
+
 /// Hand a version's evaluation to `done`, after saving the lock file (not in a dry run,
 /// D-147), with the lock keys its jobs used (D-100).
 fn deliver(
@@ -308,6 +322,9 @@ impl<'a, 'f> Engine<'a, 'f> {
         let lock = LockFile::load(cx.lock).pass()?;
         let mut estimates = Estimates::default();
         let run = Run::new(cx, first, &mut estimates)?;
+        let mut admission = Admission::new(budget);
+        let externs = admission.hold();
+        admission.set_held(externs, externs_memory(&run));
         Ok(Engine {
             cx,
             forbidden,
@@ -316,7 +333,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             estimates,
             run,
             queue: Vec::new(),
-            admission: Admission::new(budget),
+            admission,
+            externs,
             fetches: VecDeque::new(),
             fetches_running: 0,
             busy_hosts: HashMap::new(),
@@ -489,9 +507,11 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.run.drained || self.cx.drain.is_some_and(|d| d.load(Ordering::Relaxed))
     }
 
-    /// End once the current version is reported (`q`, D-169).
+    /// End once the current version is reported (`q`, D-169). With externs, `q` ends them, and
+    /// the version that builds their jobs is still to come (D-194), unless nothing new starts.
     fn exiting(&self) -> bool {
         self.cx.exit.is_some_and(|x| x.load(Ordering::Relaxed))
+            && (self.run.version.held.is_empty() || self.draining())
     }
 
     /// Act on an interrupt once: like a new version that keeps nothing, what runs is
@@ -1593,6 +1613,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             new.reported = true;
             new.drained = true;
         }
+        self.admission.set_held(self.externs, externs_memory(&new));
         let old = std::mem::replace(&mut self.run, new);
         // What waited for the old version's nodes is evaluated anew.
         self.queue.clear();
@@ -1667,7 +1688,13 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .sched
                 .statuses
                 .values()
-                .filter(|s| !s.ok() && !matches!(s, Status::Skipped { .. }))
+                .filter(|s| s.wrong() && !matches!(s, Status::Skipped { .. }))
+                .count(),
+            held: run
+                .sched
+                .statuses
+                .values()
+                .filter(|s| matches!(s, Status::Held { .. }))
                 .count(),
             skipped: run
                 .sched

@@ -1037,12 +1037,18 @@ class RunFields(TypedDict, total=False):
 
 
 class BuildOnlyFields(TypedDict, total=False):
-    """Only for `build`. Changing it rebuilds the job."""
+    """Only for `build`."""
 
     outputs: Sequence[str]
     """The names of the outputs. Each is a directory, `$out_<name>` in the script; the job runs
-    in the first. `node.out("pdf")` refers to one.
+    in the first. `node.out("pdf")` refers to one. Changing them rebuilds the job.
     Default: `["out"]`."""
+    watch: Template | str
+    """A shell script that `xin watch` can run in place of the job, when you press `e`: a tool's own
+    watcher, `watch=t"typst watch {src}/main.typ $out_out/paper.pdf"`. It keeps running, and sees
+    its inputs change. It gets the job's environment, but not its `args`, and may name only nodes
+    that are inputs of the job. Nothing it writes is a result: when you end it, xin builds the
+    job. Changing it never rebuilds."""
 
 
 class NetbuildOnlyFields(TypedDict, total=False):
@@ -1495,6 +1501,10 @@ class State:
             inputs = dict(vals.get("inputs", {}))
             vals["path"], _ = _path_inputs(_with_interpreter(path, n.builder), inputs)
             vals["inputs"] = inputs
+        if isinstance(vals.get("watch"), (Template, Plain)):  # `set(watch=…)`
+            vals["watch"] = _watch_script(
+                n.id, vals["watch"], vals.get("inputs", {}), vals.get("env", {}), vals.get("list_env", True) is not False
+            )
         if ops:
             self.check(n, vals, ops)
         self.cache[n.id] = vals
@@ -2466,7 +2476,14 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
             raise XinError(f"{who}{k} is a list of strings, not a string: {k}=[{v!r}]")
         if k in ("inputs", "env") and not isinstance(v, Mapping):
             raise XinError(f"{who}{k} is a dict, not {type(v).__name__}")
-        if k == "script":
+        if k == "watch":  # D-194
+            if not isinstance(v, (Template, str)):
+                raise XinError(
+                    f"{who}watch must be a t-string (t\"…\") or a plain string (used as written), a shell script; "
+                    f"not {type(v).__name__}"
+                )
+            out[k] = Plain(v) if isinstance(v, str) else v
+        elif k == "script":
             if isinstance(v, str):
                 out[k] = Plain(v)  # as written: nothing substituted, indentation kept
                 continue
@@ -2584,6 +2601,34 @@ def _script(
         texts.append(' "$@"')
         shapes.append(shape)
     return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes), None, rendered
+
+
+def _watch_script(id: str, watch: Template | Plain, inputs: dict[str, Any], env: dict[str, str], lists: bool) -> str:
+    """`watch=` as the graph has it (D-194): shell, whatever the builder's language. It names the
+    job's inputs and has the job's environment, no others: they would have to go into the recipe,
+    which it isn't part of."""
+    if secrets := _secrets_in(watch, None):
+        raise XinError(f"{id}: watch= takes no secrets ({', '.join(sorted(secrets))}): only a netbuild has them")
+    t = Template(watch.text) if isinstance(watch, Plain) else watch
+    more, vars = dict(inputs), dict(env)
+    text, _ = render(t, more, vars, strip=not isinstance(watch, Plain), lists=lists)
+    for name in more.keys() - inputs.keys():
+        # The same node under another expression: the name the job has for it.
+        same = next((k for k, v in inputs.items() if v == more[name]), None)
+        if same is None:
+            of = _job_of(more[name]) if isinstance(more[name], str) else None
+            raise XinError(
+                f"{id}: watch= uses {of or name!r}, which is no input of the job: use it in script= too, or name it "
+                f"in inputs= (what the watcher sees must be what the job is built from)"
+            )
+        text = re.sub(rf"\$(\{{?)in_{name}(?![A-Za-z0-9_])", rf"$\1in_{same}", text)
+        text = re.sub(rf"\$(\{{?)in_{name}_labels(?![A-Za-z0-9_])", rf"$\1in_{same}_labels", text)
+    if new := sorted(k.removeprefix("p_") for k in vars.keys() - env.keys()):
+        raise XinError(
+            f"{id}: watch= has {{{new[0]}:env}}, which the job's environment doesn't have: write it without `:env`, "
+            f"or set the variable with env="
+        )
+    return text
 
 
 def _fork_script(
@@ -2774,6 +2819,11 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
             check_list_env(id, inputs, stack)
     if env:
         conv["env"] = env
+    if "watch" in conv:
+        try:
+            conv["watch"] = _watch_script(id, conv["watch"], inputs, env, conv.get("list_env", True) is not False)
+        except XinError as e:
+            raise XinError(f"{e}\n{where(stack, 'declared')}") from None
     if conv.get("list_env") is True:
         del conv["list_env"]  # the default: not written, so the graph doesn't change
     node = STATE.declare(id, kind, conv, stack, group=group)

@@ -66,7 +66,11 @@ impl Run {
             })
             .filter(|id| {
                 let mut users = needs.neighbors_directed(id, Incoming).peekable();
-                users.peek().is_some() && users.all(|u| matches!(graph.nodes[u], Node::Build(_)))
+                users.peek().is_some()
+                    && users.all(|u| {
+                        // An extern reads its inputs (D-194), whatever becomes of its job.
+                        matches!(graph.nodes[u], Node::Build(_)) && !version.held.contains(u)
+                    })
             })
             .cloned()
             .collect();
@@ -89,7 +93,7 @@ impl Run {
             .collect();
         Ok(Run {
             host_jobs,
-            sched: Sched::new(graph.clone(), &needs),
+            sched: Sched::new(graph.clone(), &needs, version.held.clone()),
             version,
             order,
             priority,
@@ -211,7 +215,7 @@ impl Run {
 
 /// Take a new version while `old` runs (D-53). A node is kept if the old version evaluated a
 /// node of that job id with the same recipe, its dependencies are kept and its source didn't
-/// change: then a finished, successful status carries over (unless a job's outputs aren't
+/// change, and no extern holds it (D-194): then a finished, successful status carries over (unless a job's outputs aren't
 /// here any more: it is looked up again, D-146, D-151), and a running task finishes into
 /// the new version. Other running builds are cancelled; returned: the job ids.
 pub(super) fn supersede(
@@ -233,6 +237,7 @@ pub(super) fn supersede(
                 .is_some_and(|o| o.same_recipe(node))
             && node.deps().iter().all(|d| kept.contains(d))
             && !new.version.changed.contains(id)
+            && !new.version.held.contains(id)
             && !trace_turned_on(&old.version.graph.nodes[id], node);
         if same {
             kept.insert(id);

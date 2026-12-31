@@ -286,6 +286,9 @@ pub struct BuildNode {
     /// `meta.fork` (D-91): the parts of a job with a prelude, so that it can run in a fork
     /// host. Not hashed; it renders to exactly the job's script (checked when parsed).
     pub fork: Option<Fork>,
+    /// `meta.watch` (D-194): a script that `xin watch` can run in the job's place, a tool's own
+    /// watcher. Not hashed.
+    pub watch: Option<String>,
     /// `drv.args` (D-134): the arguments after the script or command, resolved into the
     /// recipe's argv when the inputs are known. With a `script`, `argv` already ends in `$0`.
     pub args: Vec<Arg>,
@@ -995,6 +998,8 @@ struct BuildMeta {
     /// Only a netbuild's (D-121).
     #[serde(default)]
     hosts: Vec<String>,
+    /// Only a build's (D-194).
+    watch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1096,7 +1101,7 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
         ),
         "netbuild" => (
             without(fields_of::<BuildDrv>(), &["outputs"]),
-            without(fields_of::<BuildMeta>(), &["fork"]),
+            without(fields_of::<BuildMeta>(), &["fork", "watch"]),
         ),
         "ingest" | "reference" => (fields_of::<SourceDrv>().to_vec(), vec![]),
         "literal" => (fields_of::<LiteralDrv>().to_vec(), vec![]),
@@ -1706,6 +1711,12 @@ fn parse_node(
                     "a netbuild has no prelude: it always runs in a sandbox of its own",
                 );
             }
+            if b.watch.is_some() {
+                return invalid(
+                    format!("{id}.meta.watch"),
+                    "only a build has one: a watcher's sandbox has no network",
+                );
+            }
             Node::Build(Box::new(BuildNode {
                 net: true,
                 expect,
@@ -2089,6 +2100,9 @@ fn parse_build(
             return invalid(at("secrets"), format!("{n:?} is named twice"));
         }
     }
+    if let Some(w) = &m.watch {
+        check_watch(&meta_at("watch"), w, &inputs)?;
+    }
     let args = parse_args(&at("args"), d.args, &inputs)?;
     let fork = m
         .fork
@@ -2113,8 +2127,34 @@ fn parse_build(
         hosts,
         secrets,
         fork,
+        watch: m.watch,
         args,
     })
+}
+
+/// `meta.watch` (D-194) names only inputs of the job: another would have to go into its recipe.
+/// A shell would take the variable of one that isn't there as empty.
+fn check_watch(at: &str, script: &str, inputs: &BTreeMap<String, InputExpr>) -> Result<()> {
+    if script.trim().is_empty() {
+        return invalid(at, "an empty script");
+    }
+    for start in script.match_indices("$").map(|(i, _)| &script[i + 1..]) {
+        let Some(rest) = start.strip_prefix('{').unwrap_or(start).strip_prefix("in_") else {
+            continue;
+        };
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        let labels_of = |n: &str| matches!(inputs.get(n), Some(InputExpr::Labelled(_)));
+        if !inputs.contains_key(name) && !name.strip_suffix("_labels").is_some_and(labels_of) {
+            return invalid(
+                at,
+                format!("`$in_{name}`: the job has no input {name:?}; add it to its inputs"),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// `drv.args` (D-134): each names inputs of the job; an input in an argument of several parts
@@ -2538,6 +2578,33 @@ mod tests {
         "#);
     }
 
+    /// D-194: `meta.watch` is not part of the recipe, and names only the job's inputs.
+    #[test]
+    fn a_watch_script_names_the_jobs_inputs() {
+        let graph = |kind: &str, meta: &str| {
+            parse(&format!(
+                r#"{{"xin":1,"nodes":{{
+                "a":{{"kind":"ingest","drv":{{"path":"a"}}}},
+                "b":{{"kind":"{kind}","drv":{{"base":"a","inputs":{{"x":"a","l":{{"k":"a"}}}},
+                    "script":"true"}},"meta":{meta}}}
+            }}}}"#
+            ))
+        };
+        let of = |w: &str| graph("build", &format!(r#"{{"watch":"{w}"}}"#));
+        let ok = of("typst watch $in_x/m ${in_l} $in_l_labels $out_out/p $in $");
+        let plain = graph("build", "{}").unwrap();
+        assert!(ok.unwrap().nodes["b"].same_recipe(&plain.nodes["b"]));
+        let error = |g: Result<Graph>| g.unwrap_err().to_string();
+        for w in ["cat $in_y", "cat ${in_y}z", "cat $in_x_labels"] {
+            let e = error(of(w));
+            assert!(e.contains("b.meta.watch: `$in_"), "{w}: {e}");
+            assert!(e.contains("add it to its inputs"), "{w}: {e}");
+        }
+        assert!(error(of(" ")).contains("an empty script"));
+        let net = error(graph("netbuild", r#"{"watch":"true"}"#));
+        assert!(net.contains("only a build has one"), "{net}");
+    }
+
     #[test]
     fn field_tables() {
         let table: Vec<String> = KINDS
@@ -2548,7 +2615,7 @@ mod tests {
             })
             .collect();
         insta::assert_snapshot!(table.join("\n"), @r"
-        build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
+        build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral watch
         fetch: drv url git sha256 unpack strip name rev submodules user_agent headers | meta store ephemeral
         ingest: drv path name | meta 
         literal: drv files executable | meta 
@@ -2949,7 +3016,7 @@ mod tests {
         l.drv.files.a: invalid type: integer `1`, expected a string
         l.drv.executable: "b" is not one of the files
         a.drv: unknown field `resources`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
-        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`
+        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`, `watch`
         a.drv.list_env: invalid type: string "no", expected a boolean
         a: missing field `drv`
         a.drv.inputs.i: no node "nope"

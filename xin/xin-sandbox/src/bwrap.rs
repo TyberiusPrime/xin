@@ -13,6 +13,10 @@ pub const SOURCE_DATE_EPOCH: &str = "315532800";
 /// anything that can influence a job's output must bump it.
 pub const PROFILE: &str = "xin-sandbox-1";
 
+/// Where an extern's inputs are (D-194), beside the objects. No object's directory is called so:
+/// those are two hex digits.
+pub const MIRROR: &str = "_in";
+
 /// Everything that varies per job.
 #[derive(Clone, Debug)]
 pub struct SandboxSpec {
@@ -30,6 +34,9 @@ pub struct SandboxSpec {
     pub nix: Vec<(PathBuf, String)>,
     /// `PATH`: the job's tool inputs in order, then the base environment's `bin/`.
     pub path: String,
+    /// An extern's inputs (D-194), mounted read-only at `/xin-<nonce>/o/_in`. xin changes them
+    /// from outside while it runs.
+    pub mirror: Option<PathBuf>,
     /// Writable outputs: (name, host path), mounted at `/xin-<nonce>/o/_out/<name>`.
     pub outputs: Vec<(String, PathBuf)>,
     /// Writable scratch on disk, mounted at `/tmp` (never tmpfs: jobs write terabytes).
@@ -103,6 +110,9 @@ impl SandboxSpec {
         }
         for (host, rel) in &self.objects {
             m.push(Mount::Ro(host.clone(), format!("{root}/o/{rel}")));
+        }
+        if let Some(mirror) = &self.mirror {
+            m.push(Mount::Ro(mirror.clone(), format!("{root}/o/{MIRROR}")));
         }
         for (name, host) in &self.outputs {
             m.push(Mount::Rw(host.clone(), format!("{root}/o/_out/{name}")));
@@ -303,6 +313,7 @@ mod tests {
                 "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool".into(),
             )],
             path: "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool/bin:/xin-base/bin".into(),
+            mirror: None,
             outputs: vec![
                 ("out".into(), "/st/tmp/l/s1/obj".into()),
                 ("plots".into(), "/st/tmp/l/s2/obj".into()),

@@ -21,6 +21,7 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 | `.xin/editor.json` | the roots whose `pyproject.toml` entries `xin.project.editor` wrote | no |
 | `.xin/views/xin-ifd/` | what the program read (`await xin.read…`) | no |
 | `.xin/views/xin-editor/` | the environments of `xin.project.editor` | no |
+| `.xin/watch/<job>/<output>/` | what a job's own watcher wrote (`watch=`, the key `e` in `xin watch`); no result. `/` in the job's id is `-` | no |
 | `results/` | the `default` export's results, by job id: links into the store | no |
 | `results-<export>/` | another export's results | no |
 | `results-adhoc/` | what `xin build <job ids or patterns>` built | no |
@@ -128,6 +129,7 @@ How a job ended, in a build's output, in snapshots and in `xin job history`:
 | `placed` | copied into the store the graph wants it in (`xin store locations makeitso`) |
 | `failed` | the job failed |
 | `skipped` | something it needs didn't succeed |
+| `held` | `xin watch` ran the job's own watcher in its place (`watch=`), or that of a job it needs: not built, and not wrong |
 | `blocked` | its result has conflicting outputs from different runs: jobs that use it wait |
 | `differs` | a check downloaded again or reran a netbuild, and got something other than the pin |
 | `superseded` | `xin watch` took a newer version of the graph before it finished |

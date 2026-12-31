@@ -7,6 +7,7 @@ pub mod bwrap;
 pub mod cgroup;
 pub mod deadlock;
 pub mod exec;
+pub mod externs;
 pub mod fetch;
 pub mod fork;
 pub mod host;

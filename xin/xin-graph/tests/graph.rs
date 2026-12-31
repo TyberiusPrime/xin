@@ -196,6 +196,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Superseded { .. } => "superseded",
         Status::Planned { .. } => "planned",
         Status::Unknown { .. } => "unknown",
+        Status::Held { .. } => "held",
     }
 }
 

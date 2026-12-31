@@ -29,10 +29,12 @@ pub(super) struct Sched {
     pub(super) lookups: Vec<Ready>,
     /// The inputs of ready `nix` expression nodes (D-84), until they run.
     pub(super) leaf_inputs: HashMap<String, BTreeMap<String, ExprInput>>,
+    /// [`super::Version::held`].
+    held: BTreeSet<String>,
 }
 
 impl Sched {
-    pub(super) fn new(graph: Arc<Graph>, needs: &Needs) -> Self {
+    pub(super) fn new(graph: Arc<Graph>, needs: &Needs, held: BTreeSet<String>) -> Self {
         let waiting = needs
             .nodes()
             .map(|id| (id.to_owned(), needs.neighbors(id).count()))
@@ -60,6 +62,7 @@ impl Sched {
             leaves: VecDeque::new(),
             lookups: Vec::new(),
             leaf_inputs: HashMap::new(),
+            held,
         }
     }
 
@@ -81,6 +84,7 @@ impl Sched {
                     Status::Differs { .. } => "differs",
                     Status::Blocked { .. } => "blocked",
                     Status::Skipped { .. } => "skipped",
+                    Status::Held { .. } => "held",
                     _ => "did not succeed",
                 });
             match groups.iter_mut().find(|(s, _)| *s == state) {
@@ -107,6 +111,8 @@ impl Sched {
                     ("differs", 1) => "differs",
                     ("differs", _) => "differ",
                     ("skipped", _) => "were skipped",
+                    ("held", 1) => "is held",
+                    ("held", _) => "are held",
                     (s, _) => s,
                 };
                 format!("{names} {verb}")
@@ -123,9 +129,21 @@ impl Sched {
         )
     }
 
-    /// The status of a node whose dependencies `missing` gave nothing: unknown in a dry run
-    /// (D-147) if they would be done (or are unknown themselves), else skipped.
+    /// The status of a node whose dependencies `missing` gave nothing: held if they are
+    /// (D-194), unknown in a dry run (D-147) if they would be done (or are unknown themselves),
+    /// else skipped.
     fn not_started(&self, missing: &[&str]) -> Status {
+        let mut held = BTreeSet::new();
+        let holds = missing.iter().all(|d| match self.statuses.get(*d) {
+            Some(Status::Held { by }) => {
+                held.extend(by.iter().cloned());
+                true
+            }
+            _ => false,
+        });
+        if holds {
+            return Status::Held { by: held };
+        }
         let mut behind = BTreeSet::new();
         for d in missing {
             match self.statuses.get(*d) {
@@ -146,6 +164,12 @@ impl Sched {
     /// Every dependency of `id` is done: queue it, or skip it (returned) if any did not succeed.
     pub(super) fn start(&mut self, id: &str) -> Option<Status> {
         self.begun.insert(id.to_owned());
+        // Also if an input went wrong: its extern goes on with the last good one.
+        if self.held.contains(id) {
+            return Some(Status::Held {
+                by: [id.to_owned()].into(),
+            });
+        }
         let node = &self.graph.nodes[id];
         let missing: Vec<&str> = node
             .deps()
@@ -261,10 +285,19 @@ mod tests {
 
     /// The graph's scheduler, its ready nodes started.
     fn sched() -> Sched {
+        holding(&[])
+    }
+
+    /// …with externs in place of the jobs `held`.
+    fn holding(held: &[&str]) -> Sched {
         let graph = Arc::new(parse(GRAPH).unwrap());
         let order = topo_order(&graph, None).unwrap();
         let needs = graph.needs(order.iter().map(String::as_str));
-        let mut s = Sched::new(graph.clone(), &needs);
+        let mut s = Sched::new(
+            graph.clone(),
+            &needs,
+            held.iter().map(|h| (*h).to_owned()).collect(),
+        );
         for id in &order {
             if s.waiting[id] == 0 {
                 assert_eq!(s.start(id), None);
@@ -352,6 +385,43 @@ mod tests {
         };
         assert_eq!(behind("c"), ["a"]);
         assert_eq!(behind("d"), ["a"]);
+    }
+
+    /// D-194: the job and what needs it are held, not wrong; an input that failed changes
+    /// nothing for the job, but what needs that too is skipped.
+    #[test]
+    fn an_extern_holds_its_job_and_what_needs_it() {
+        for a_fails in [false, true] {
+            let mut s = holding(&["c"]);
+            let mut seen = BTreeMap::new();
+            let mut progress = |id: &str, st: &Status| {
+                seen.insert(id.to_owned(), st.clone());
+            };
+            let (st, v) = match a_fails {
+                true => (super::super::failed_status(None, "no"), None),
+                false => ingested("a"),
+            };
+            s.finish("a".into(), st, v, &mut progress);
+            let (st, v) = ingested("b");
+            s.finish("b".into(), st, v, &mut progress);
+            let held = Status::Held {
+                by: ["c".to_owned()].into(),
+            };
+            assert_eq!((&seen["c"], &seen["d"]), (&held, &held));
+            assert!(!held.ok() && !held.wrong());
+            assert!(s.lookups.is_empty());
+        }
+        let mut s = sched();
+        let held = Status::Held {
+            by: ["a".to_owned()].into(),
+        };
+        s.statuses.insert("a".into(), held);
+        s.statuses
+            .insert("b".into(), super::super::failed_status(None, "no"));
+        let Status::Skipped { because } = s.not_started(&["a", "b"]) else {
+            panic!("b failed")
+        };
+        assert_eq!(because, "its inputs a is held, b failed");
     }
 
     #[test]
