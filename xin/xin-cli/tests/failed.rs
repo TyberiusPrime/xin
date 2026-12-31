@@ -1291,3 +1291,46 @@ fn a_shell_in_a_jobs_sandbox() {
         "{out}"
     );
 }
+
+/// `xin job image` (D-211): a directory with the sandbox of a job, whether it was built or
+/// failed. What isn't a job of a snapshot, or has no sandbox, has none.
+#[test]
+fn an_image_of_a_jobs_sandbox() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("good", "r1", "cat $in_r > f"),
+            ("bad", "r2", "echo partial > g; exit 3"),
+        ],
+    );
+    xin(dir, &["build"]);
+    for (job, script) in [("good", "cat $in_r > f"), ("bad", "echo partial")] {
+        let o = xin(dir, &["job", "image", job, job, "--cpus", "2"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            format!("{job}/rewind-check\n")
+        );
+        let has = |file: &str| fs_err::read_to_string(dir.join(job).join(file)).unwrap();
+        assert!(has("root/etc/xin/script").contains(script));
+        assert!(has("rewind-check").contains("--cores 2"));
+    }
+    let o = xin(dir, &["job", "image", "good", "good"]);
+    assert!(
+        !o.status.success() && text(&o).contains("good"),
+        "{}",
+        text(&o)
+    );
+    let o = xin(dir, &["job", "image", "goood", "new"]);
+    assert!(
+        text(&o).contains("goood: not a job of any snapshot"),
+        "{}",
+        text(&o)
+    );
+    assert!(!dir.join("new").exists());
+}

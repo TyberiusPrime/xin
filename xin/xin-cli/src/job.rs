@@ -109,6 +109,27 @@ pub(crate) enum JobCmd {
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
+    // D-211
+    /// Write a job's sandbox to a directory, to run it in Rewind VM.
+    ///
+    /// Rewind VM (rewindvm.dev) runs it under many thread schedules, directory orders and random
+    /// seeds, and finds the step at which two runs part. The new directory has the job's root file
+    /// system (`root/`: copies of its inputs, its outputs empty) and `rewind-check`, a script that
+    /// runs `rewind check` on it and compares the outputs. Nothing is run or built, and nothing it
+    /// finds changes the job's result.
+    Image {
+        /// A job id; it may have failed.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        job: String,
+        /// The directory to make.
+        dir: PathBuf,
+        /// How many CPUs the job sees. The machine has one, on which its threads take turns.
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..))]
+        cpus: u16,
+        /// Look the job up in this snapshot instead of the latest one that has it.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+        snap: Option<String>,
+    },
     /// How a job's result changed: its definition and its outputs' files.
     ///
     /// By default its latest successful run against the latest successful run of an earlier
@@ -268,6 +289,17 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             let s = cx.open()?;
             let snap = resolve_given(&s, snap.as_deref())?;
             return enter(&s, &sup, &job, snap.as_ref());
+        }
+        JobCmd::Image {
+            job,
+            dir,
+            cpus,
+            snap,
+        } => {
+            let s = cx.open()?;
+            let snap = resolve_given(&s, snap.as_deref())?;
+            image(&s, &job, snap.as_ref(), &dir, cpus.into())?;
+            true
         }
         JobCmd::History { job, limit } => {
             let s = cx.open_to_read()?;
@@ -1573,6 +1605,22 @@ pub fn enter(
     Ok(ExitCode::from(
         status.code().unwrap_or(1).clamp(0, 255) as u8
     ))
+}
+
+/// `xin job image <job> <dir>` (D-211).
+fn image(store: &Store, what: &str, snap: Option<&Snap>, dir: &Path, cpus: usize) -> Res<()> {
+    let (sn, j) = entry(store, what, snap)?;
+    let (ih, job) = the_recipe(store, graph_of(store, &sn).as_ref(), &j, what)?;
+    xin_sandbox::image(store, &ih, dir, cpus).wrap(|e| format!("{what}: {e}"))?;
+    if let Some(cpu) = job.cpu.map(|c| c.as_str()) {
+        eprintln!(
+            "xin: {what} names its CPU ({cpu}), which Rewind VM can't show: compare its runs there \
+             with each other only"
+        );
+    }
+    let script = dir.join(xin_sandbox::image::CHECK);
+    println!("{}", word(&script.display().to_string()));
+    Ok(())
 }
 
 #[cfg(test)]

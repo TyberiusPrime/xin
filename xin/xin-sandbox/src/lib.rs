@@ -12,6 +12,7 @@ pub mod externs;
 pub mod fetch;
 pub mod fork;
 pub mod host;
+pub mod image;
 pub mod nix;
 pub mod place;
 pub mod secrets;
@@ -25,6 +26,7 @@ pub use exec::{
 pub use fetch::{
     Download, FetchError, FetchSpec, Fetched, Http, Unpack, fetch, fetch_from, url_host,
 };
+pub use image::image;
 pub use nix::{
     ExprInput, ExprSpec, How, NixError, NixSpec, Resolved, Select, resolve, resolve_expr,
 };

@@ -100,6 +100,34 @@ need AVX2. A few instructions give other results on another vendor's CPU whateve
 
 How many CPUs a job gets can change its last bits too: `xin check --vary-cores` finds that.
 
+### Results that depend on threads or directory order
+
+A check runs a job again and compares, so it finds a race only if the race happens to go the other
+way. It can't find a job that depends on the order files are listed in: that order is the same every
+time on one disk. [Rewind VM](https://rewindvm.dev) looks for both on purpose. It runs a job in a
+virtual machine that does the same every time, under many thread schedules and directory orders, and
+names the step at which two runs part. It is a separate program, for x86-64 Linux with KVM; `xin job
+image` writes a job the way it takes it:
+
+```console
+$ xin job image align/s07 /tmp/s07
+/tmp/s07/rewind-check
+$ /tmp/s07/rewind-check --dirents 4 --seeds 4
+```
+
+`rewind-check` passes its arguments on to `rewind check` and compares the outputs (this needs
+Python 3.11 or later). Then look inside a run with `rewind shell`, `rewind gdb` or `rewind diff`.
+Failed jobs work too, which helps with one that fails now and then.
+
+- The outputs, and what the job writes to `/tmp`, are in the machine's memory: raise it with
+  `--mem` (in MiB), and choose a job with small data.
+- The machine has one CPU, on which the job's threads take turns; `--cpus` (of `xin job image`)
+  says how many the job sees. If threads that wait in a loop stop it, try `--preempt`.
+- Its CPU isn't yours, so its results can differ from the store's in the last bits. The runs are
+  compared with each other only, and nothing is written to the store.
+- The job runs as root, and its inputs are dated 1970, which is too early for zip files.
+- A job with network (a netbuild) can't run there.
+
 ### Data and downloads
 
 Data is read again every time you ask, from every file, since it can change at any time. A

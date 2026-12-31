@@ -4300,7 +4300,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
   changes btrfs/tmpfs/short XFS directories, not ext4, so unreliable; (2) a FUSE layer over
   the input mounts returning entries reversed or shuffled (Debian's disorderfs, which reprotest
   uses): works on any filesystem, needs FUSE in or beside the sandbox; (3) an LD_PRELOAD
-  shuffling `readdir`: light, but static binaries and Go don't see it. If ever: (2).
+  shuffling `readdir`: light, but static binaries and Go don't see it. If ever: (2). Rewind VM
+  does it in its guest's kernel: `xin job image` (D-211), then `rewind-check --dirents N`.
 
 - **A web viewer for results (todo, mostly UI work).** A browser view of `xin-results/` that
   refreshes a job's outputs as `xin watch` settles them (D-54). A variant is a notebook-like
@@ -6311,3 +6312,25 @@ sides of any rounding step (`log2`, D-209: 102 of a million differ, 46 with the 
   product by the number of threads. `--vary-cores` finds that, and a fixed thread count in the job's
   environment fixes it. The names are close, so a number given to `cpu=` is an error that names `cpus=`.
 - **What it doesn't fix:** instructions whose results the vendors define (D-209).
+
+**D-211. `xin job image`: a job's sandbox as a directory, for Rewind VM** (refines D-93; implemented:
+`xin-sandbox/src/image.rs`, `same_outputs.py`; the tests in `xin-sandbox/tests/image.rs`). A rerun finds a
+race only by luck, and the order of directory listings never (`--vary-order`, §9). Rewind VM (rewindvm.dev,
+0.20: a deterministic one-CPU KVM guest) varies thread schedules, directory order and the RNG's seed on
+purpose, replays any run, and names the step that decides a difference.
+- **xin only writes the directory:** `root/` is what `SandboxSpec::mounts` lists, copied, and
+  `rewind-check` has the command, environment and directory. xin doesn't run `rewind`, look for it or
+  depend on it. No sandbox runs, so it needs neither bubblewrap nor cgroups.
+- **Comparing outputs is ours.** For a root file system `rewind check` compares exit statuses only; it
+  hashes outputs only of Nix builds. `same-outputs` is a property script (`--property script=`): it reads
+  `_out` at the job's exit as a tar and compares what D-26 calls identity.
+- **Runs are compared with each other, never with the claim,** and no evidence is recorded: the guest's
+  CPU is a fixed x86-64-v3 one, so a difference from the store could be the CPU's (D-209), and a conflict
+  would block what uses the job (D-22).
+- **The nonce is the IH's first 16 hex digits,** so that an image, and with it Rewind's run ids, is the same
+  each time.
+- **Not the same as the sandbox:** uid 0, not 1000 (`rewind check` has no option for it); mtimes of 1, not
+  1980; `/` is writable; the hostname is `localhost`; everything written is in the guest's memory. A `cpu=`
+  (D-210) isn't shown.
+- **Rejected: Rewind VM as an executor.** One CPU, outputs in memory (D-31), no network, KVM.
+- **Not yet:** an option of `xin check` that does it all and records what it found.

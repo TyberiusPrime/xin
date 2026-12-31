@@ -19,6 +19,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin job log`](#xin-job-log)
   - [`xin job accessed`](#xin-job-accessed)
   - [`xin job enter`](#xin-job-enter)
+  - [`xin job image`](#xin-job-image)
   - [`xin job diff`](#xin-job-diff)
   - [`xin job history`](#xin-job-history)
 - [`xin check`](#xin-check)
@@ -294,6 +295,7 @@ Commands:
   log       The runs behind an object or job, and their logs
   accessed  What the latest traced run of a job used, per input
   enter     A shell in a job's sandbox, its command in /etc/xin/rerun
+  image     Write a job's sandbox to a directory, to run it in Rewind VM
   diff      How a job's result changed: its definition and its outputs' files
   history   A job's states, wall times and outputs over the snapshots
   help      Print this message or the help of the given subcommand(s)
@@ -481,6 +483,53 @@ Options:
           
           [default: auto]
           [possible values: auto, always, never]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin job image {#xin-job-image}
+
+```text
+Write a job's sandbox to a directory, to run it in Rewind VM.
+
+Rewind VM (rewindvm.dev) runs it under many thread schedules, directory orders and random seeds, and
+finds the step at which two runs part. The new directory has the job's root file system (`root/`:
+copies of its inputs, its outputs empty) and `rewind-check`, a script that runs `rewind check` on it
+and compares the outputs. Nothing is run or built, and nothing it finds changes the job's result.
+
+Usage: xin job image [OPTIONS] <JOB> <DIR>
+
+Arguments:
+  <JOB>
+          A job id; it may have failed
+
+  <DIR>
+          The directory to make
+
+Options:
+      --cpus <CPUS>
+          How many CPUs the job sees. The machine has one, on which its threads take turns
+          
+          [default: 4]
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --snap <SNAP>
+          Look the job up in this snapshot instead of the latest one that has it
+          
+          [alias: --snapshot]
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
