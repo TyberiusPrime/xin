@@ -111,17 +111,17 @@ impl Allowed {
     /// Say what happens in a run.
     pub(crate) fn told(&self, id: &str, e: ImpureEvent) {
         match e {
-            ImpureEvent::Runs(opened) => {
+            ImpureEvent::Runs { with, on } => {
                 let mut ran = self.ran.lock().unwrap_or_else(PoisonError::into_inner);
                 ran.insert(id.to_owned());
-                let words = opened.words();
-                let with = match words.is_empty() {
-                    true => "nothing of this machine".to_owned(),
-                    false => words.join(" "),
+                let with = match with.is_empty() {
+                    true => "nothing of the machine".to_owned(),
+                    false => with.join(" "),
                 };
+                let on = on.map_or(String::new(), |w| format!("  on {w}"));
                 println!(
                     "{}",
-                    style::status(&status("runs", &format!("{id}  with: {with}")))
+                    style::status(&status("runs", &format!("{id}{on}  with: {with}")))
                 );
             }
             ImpureEvent::InfoFailed(info) => {

@@ -111,6 +111,8 @@ if ok:
 
 ## Take a result made elsewhere
 
+A machine you reach over ssh can [run the job for you](../workers/#use-a-gpu-that-only-the-worker-has).
+
 What can't run on this machine you run yourself, wherever it can. `xin job show gpu/hits` lists where its
 inputs are, and the script. Work in an empty directory, then hand it over, in the project:
 

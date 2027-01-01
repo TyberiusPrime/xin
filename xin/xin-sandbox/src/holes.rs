@@ -226,6 +226,14 @@ impl Holes {
         from_value(v).ok()
     }
 
+    /// As declared: what they come to is for another host to say, which the job runs on (D-211).
+    pub fn unopened(&self) -> Opened {
+        Opened {
+            holes: self.clone(),
+            ..Opened::default()
+        }
+    }
+
     /// What they come to on this host, now. Every pattern has to lead somewhere: without its
     /// device a job might quietly do without.
     pub fn open(&self) -> Result<Opened, String> {
@@ -310,7 +318,7 @@ impl Opened {
 }
 
 /// What a job's `info` command did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     /// `ok`, else why it failed.
     pub status: String,

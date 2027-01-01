@@ -350,14 +350,18 @@ fn run_build_inner(
     let ih = r.ih;
     let mut hints = hints;
     let on = cx.impure.map(|i| i.on);
+    let runs = |with, at| {
+        if let (JobKind::Impure, Some(on)) = (b.kind, on) {
+            on(&r.id, ImpureEvent::Runs { with, on: at });
+        }
+    };
     if b.kind == JobKind::Impure {
-        match b.holes.open() {
-            Ok(opened) => {
-                if let Some(on) = on {
-                    on(&r.id, ImpureEvent::Runs(&opened));
-                }
-                hints.holes = Some(Arc::new(opened));
-            }
+        let opened = match place {
+            Place::Here(_) => b.holes.open(),
+            Place::There { .. } => Ok(b.holes.unopened()),
+        };
+        match opened {
+            Ok(opened) => hints.holes = Some(Arc::new(opened)),
             Err(why) => return failed_ih(Some(ih), why),
         }
     }
@@ -368,12 +372,21 @@ fn run_build_inner(
     };
     let hints_check = hints.check.is_some();
     let ran = match place {
-        Place::Here(_) => cx.sup.run_build_into(cx.store, target, &r.job, &hints),
+        Place::Here(_) => {
+            runs(hints.holes.as_ref().map_or(vec![], |o| o.words()), None);
+            cx.sup.run_build_into(cx.store, target, &r.job, &hints)
+        }
         Place::There {
             site,
             need,
             started,
-        } => site.run(cx.store, target, &r.job, &hints, need, started),
+        } => {
+            let started = |with| {
+                started();
+                runs(with, Some(site.name()));
+            };
+            site.run(cx.store, target, &r.job, &hints, need, &started)
+        }
     };
     let o = match ran {
         Ok(o) => o,

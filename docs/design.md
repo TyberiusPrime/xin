@@ -5750,9 +5750,9 @@ which inputs a result was filed under, not that it can be made again.
 
 **"The host" is the machine the job runs on,** which may be a worker (D-211): often only that one has the
 GPU. `host_paths`, `devices`, `host_env` and `info` are resolved there, and the record says what they came
-to there. A worker says which devices it has, so that `xin run` can choose one without the program naming
-it. The result is brought home before others, and the worker never evicts it before: it can't be made again on
-demand.
+to there. Later, a worker says which devices it has, so that `xin run` can choose one without the program naming
+it. The result is brought home at once. If the connection is lost first, it is lost too, though it can't be made
+again on demand: step 3 of D-211 is about that.
 
 **The holes.** The sandbox is a build's (D-31), with its limits (D-32), layout, capture scan and `xin
 job enter`, plus what the job declares. All of it is in `meta`, unhashed (which GPU was used doesn't
@@ -5791,7 +5791,7 @@ job's author declares it, often a library: xinkit knows CUDA, xin knows no vendo
 <glob>` (repeatable). A program can't ask for it, nor can a setting: a library's job could
 declare `/home`, a run may take hours, and xin doesn't know who else uses the GPU. xin prints each
 run's holes: `runs  gpu/hits  with: /dev/nvidia0 /dev/nvidiactl … /run/opengl-driver`.
-- One impure job at a time per xin, beside builds: its `resources` count for admission as a build's
+- One impure job at a time per xin and machine (D-211), beside builds: its `resources` count for admission as a build's
   do. One run per R in a store (a lock in `cache/running/`): for a second xin the job waits, and it says which
   process runs it.
 - **Under `xin watch`**, a change of its inputs cancels it, like any job (D-53).
@@ -6397,10 +6397,16 @@ skip its admission), `xin-cli/src/workers.rs` (`workers.toml`, `--on`, `ssh`). T
 - A worker checks that the recipe it parsed gives the IH it was sent. Another version of xin, whose sandbox
   may differ, would otherwise run another job than the one the result is claimed for.
 
+**Impure jobs** (implemented): `--run` says that one runs, `--on` where. The right to be a recipe's only run is
+taken at home, where the pin is too. The holes go to the worker as declared, twice: before the inputs travel, so
+that a missing device costs no transfer, and with the job, to be opened when it starts. What they come to there
+is printed here (`runs  gpu/hits  on bigbox  with: …`) and is in the record. The IH and the pin are made at home
+from the output. `Site::run`, `Holes::unopened`; test: `impure_jobs_get_the_holes_of_the_worker`.
+
 **Order of work.** (1) The above (done). (2) *Dependents before the download:* a job whose inputs were made on its
 worker needn't wait until they are home, and `ephemeral` outputs needn't come at all unless a job here
 needs them: a result is then known before its bytes are here (D-146), and the worker is one more
 source of them. (3) *Results survive a lost connection:* a job goes on, and its result, never evicted,
-waits for the next build. (4) Impure jobs on workers (D-197): a GPU only the worker has. (5) xin
+waits for the next build. (4) Impure jobs on workers (D-197): a GPU only the worker has (done, before 2 and 3). (5) xin
 chooses the worker: a job too big for this machine, or one where
 `transfer + run there < wait + run here`.

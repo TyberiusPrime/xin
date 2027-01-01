@@ -61,6 +61,26 @@ These always run on your machine: ingests, Nix nodes, downloads,
 [jobs with network access](../network-jobs/), and what the graph program builds for itself.
 A job with a [prelude](../fork-hosts/) runs on a worker without sharing it.
 
+## Use a GPU that only the worker has
+
+An [impure job](../impure-jobs/) runs there as any other, if you name it for
+both: `--run` lets it run, `--on` says where.
+
+```console
+$ xin run 'gpu/hits' --on bigbox='gpu/*'
+runs      gpu/hits  on bigbox  with: /dev/nvidia0 /dev/nvidiactl /run/opengl-driver
+built     gpu/hits  oh_3c1e…  2211.0s  (on bigbox)
+```
+
+- `host_paths` are looked up on the worker when the job starts, and `info` runs there. If one of them
+  leads nowhere, the job fails before its inputs are sent.
+- `host_env` passes variables of the worker's: those a command run over ssh has, not yours.
+- On each machine one impure job runs at a time.
+- The result comes here and is pinned in `xin.lock` here. If the connection is lost before it
+  arrived, it is gone, and the job has to run again.
+
+`xin job impure` looks only at your machine: it may say that nothing matches, though the worker has it.
+
 ## How much is sent
 
 `xin build -n --on bigbox='align/*'` says how much the jobs there would be sent at most. It

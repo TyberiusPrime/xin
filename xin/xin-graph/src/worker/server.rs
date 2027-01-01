@@ -12,6 +12,7 @@ use fs_err as fs;
 use xin_remote::mux::{Channel, Mux};
 use xin_remote::wire::{PushError, Wanted, msg, offer, read_msg, write_msg};
 use xin_sandbox::exec::Status;
+use xin_sandbox::holes::Holes;
 use xin_sandbox::{BuildJob, Hints, Limits, Outcome};
 use xin_store::{
     Forbidden, GcOptions, Ih, ImportMode, Oh, Pass, Report, Store, StoreError, Value, from_value,
@@ -103,6 +104,16 @@ impl Here<'_> {
             write_msg(&mut w, &hello).pass()?;
             return w.flush().pass();
         }
+        if let Some(holes) = m.get("holes?") {
+            // Before its inputs travel: they may be big, and the GPU isn't here.
+            let holes: Holes = from_value(holes)
+                .map_err(|e| PushError::Protocol(e.to_string()))
+                .pass()?;
+            holes.open().map_err(WorkerError::Holes)?;
+            write_msg(&mut w, &Value::object([("open", Value::Bool(true))])).pass()?;
+            w.flush().pass()?;
+            m = next(&mut r)?;
+        }
         if let Some(have) = m.get("have?") {
             let wanted = Wanted::answer(self.store, have, &mut w).pass()?;
             loop {
@@ -162,7 +173,13 @@ impl Here<'_> {
         else {
             return Ok(None);
         };
-        write_msg(w, &Value::object([("started", Value::Bool(true))])).pass()?;
+        let holes = match &run.holes {
+            Some(h) => Some(Arc::new(h.open().map_err(WorkerError::Holes)?)),
+            None => None,
+        };
+        let with = holes.iter().flat_map(|h| h.words()).map(Value::str);
+        let started = Value::object([("started", Value::Array(with.collect()))]);
+        write_msg(w, &started).pass()?;
         w.flush().pass()?;
         let cancel = Arc::new(AtomicBool::new(false));
         let mut forbidden = run.forbidden();
@@ -183,6 +200,7 @@ impl Here<'_> {
             cancel: Some(cancel.clone()),
             trace: run.trace,
             check: run.check.clone(),
+            holes,
             ..Hints::default()
         };
         let over = AtomicBool::new(false);
@@ -233,6 +251,7 @@ impl Here<'_> {
             record,
             captures: out.captures.iter().map(Into::into).collect(),
             captures_total: safe(out.captures_total),
+            info: out.info.clone(),
         };
         write_msg(w, &msg("ended", &ended).pass()?).pass()?;
         for (name, log) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {

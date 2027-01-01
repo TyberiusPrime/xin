@@ -4,9 +4,10 @@
 //!
 //! All of a build's jobs on a worker share one connection ([`xin_remote::mux`]), a channel each.
 //! On a job's channel (messages as [`xin_remote::wire`] has them):
+//! - → of an impure job, `{"holes?": …}` ← `{"open": true}`: the worker has what they ask for;
 //! - → the inputs: `{"have?": …}` ← `{"missing": …}`, → the objects and Nix paths;
-//! - → `{"run": …}` ([`Run`]) ← `{"arrived": true}`: all it needs is there ← `{"started": true}`
-//!   once it has its CPUs ← `{"ended": …}` ([`Ended`]); meanwhile → `{"cancel": true}` kills it;
+//! - → `{"run": …}` ([`Run`]) ← `{"arrived": true}`: all it needs is there ← `{"started": [word]}`
+//!   once it has its CPUs (the words: what an impure job has of the host) ← `{"ended": …}` ([`Ended`]); meanwhile → `{"cancel": true}` kills it;
 //! - ← `{"log": name, "bytes": n}` and the log, for both;
 //! - ← of a job that succeeded, its outputs, as the inputs went; ← `{"sent": true}`.
 //!
@@ -24,6 +25,7 @@ use serde_with::serde_as;
 use xin_remote::wire::PushError;
 use xin_sandbox::cgroup::Usage;
 use xin_sandbox::exec::{ExecError, Failure};
+use xin_sandbox::holes::{Holes, Info};
 use xin_sandbox::{Hints, Input, JobKind};
 use xin_store::canon::MAX_SAFE_INT;
 use xin_store::{
@@ -51,6 +53,9 @@ pub enum WorkerError {
     /// It asks for more than there is.
     #[error("{0}")]
     NoRoom(String),
+    /// An impure job asks for something of the host that isn't there (D-197).
+    #[error("{0}")]
+    Holes(String),
     #[error("could not connect: {0}")]
     Unreachable(String),
     #[error("it runs another xin ({0}): both sides need the same version")]
@@ -76,9 +81,10 @@ pub struct Workers<'a> {
 
 impl Workers<'_> {
     /// The site the job `id` of `graph` goes to; `None`: it runs here. A netbuild does: its
-    /// secrets stay, and the worker may have no network.
+    /// secrets stay, and the worker may have no network. An impure job can go: often only the
+    /// worker has the GPU (D-197).
     pub fn of(&self, graph: &Graph, id: &str) -> Option<usize> {
-        if !matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.kind == JobKind::Build) {
+        if !matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.kind != JobKind::Netbuild) {
             return None;
         }
         self.on
@@ -111,6 +117,8 @@ struct Run {
     /// Of the jobs waiting there, the highest starts first.
     priority: u64,
     forbidden: Vec<ForbiddenMsg>,
+    /// An impure job's, as declared (D-197).
+    holes: Option<Holes>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,6 +173,7 @@ impl Run {
                     bytes: f.bytes.clone(),
                 })
                 .collect(),
+            holes: hints.holes.as_ref().map(|h| h.holes.clone()),
         }
     }
 
@@ -198,6 +207,7 @@ struct Ended {
     record: Value,
     captures: Vec<CaptureMsg>,
     captures_total: u64,
+    info: Option<Info>,
 }
 
 /// The failures of a build; a netbuild's (a mismatch) can't come from a worker.

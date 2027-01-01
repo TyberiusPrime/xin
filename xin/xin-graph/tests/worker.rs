@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fs_err as fs;
+use xin_graph::eval::{Impure, ImpureEvent};
 use xin_graph::sim::{Behaviour, Job, SimBuilder};
 use xin_graph::worker::{Link, Totals, Worker, Workers, clean, open, serve};
 use xin_graph::{Budget, Builder, Context, Evaluation, Graph, Status, evaluate_with, parse};
 use xin_sandbox::exec::ExecError;
-use xin_sandbox::{BuildJob, Hints, Outcome, Supervisor};
+use xin_sandbox::{BuildJob, Hints, Info, Outcome, Supervisor};
 use xin_store::{Oh, Report, Store, Value};
 
 /// A worker's builds: [`SimBuilder`]'s, with a record and logs, and some that wait.
@@ -54,6 +55,10 @@ impl Builder for There {
             ("job_id", Value::str(&id)),
             ("failed", Value::str("failed/there")),
         ]);
+        out.info = hints.holes.as_ref().map(|h| Info {
+            status: "exit code 3".into(),
+            output: format!("{} path(s) there", h.paths.len()),
+        });
         out.record = store.put_exec_record(&out.ih, &record).unwrap();
         self.running.fetch_sub(1, Ordering::SeqCst);
         Ok(out)
@@ -74,6 +79,8 @@ struct Setup {
     connections: Arc<AtomicUsize>,
     /// The most jobs that ran, as the evaluator said (before an interrupt).
     load: Mutex<usize>,
+    /// What was said of impure jobs.
+    told: Mutex<Vec<String>>,
 }
 
 fn worker_at(dir: PathBuf, there: Arc<There>, cpus: usize, n: Arc<AtomicUsize>) -> Worker {
@@ -114,16 +121,28 @@ fn setup(cpus: usize) -> Setup {
         there,
         connections,
         load: Mutex::default(),
+        told: Mutex::default(),
         tmp,
     }
 }
 
 impl Setup {
-    /// Evaluate `g`, with the jobs `on` matches on the worker.
+    /// Evaluate `g`, with the jobs `on` matches on the worker. All impure jobs may run.
     fn run(&self, g: &Graph, on: &str, interrupt: &AtomicBool) -> Evaluation {
         let workers = Workers {
             sites: vec![&self.worker],
             on: vec![(xin_graph::glob::glob_matcher(on).unwrap(), 0)],
+        };
+        let on = |id: &str, e: ImpureEvent| {
+            let text = match e {
+                ImpureEvent::Runs { with, on } => format!("{id} {with:?} on {on:?}"),
+                ImpureEvent::InfoFailed(i) => format!("{id} info: {} {}", i.status, i.output),
+            };
+            self.told.lock().unwrap().push(text);
+        };
+        let impure = Impure {
+            may: &|_, _| true,
+            on: &on,
         };
         let cx = Context {
             store: &self.store,
@@ -145,7 +164,7 @@ impl Setup {
             exit: None,
             plan: None,
             workers: Some(&workers),
-            impure: None,
+            impure: Some(&impure),
         };
         // One CPU here: what runs there doesn't take it.
         let budget = Budget {
@@ -489,4 +508,68 @@ fn only_a_workers_store_is_taken() {
     drop(Store::init(&dir, Default::default()).unwrap());
     let e = open(&dir).err().unwrap().to_string();
     assert!(e.contains("is not a worker's directory"), "{e}");
+}
+
+/// Impure jobs (D-197): `ids`, each with the holes `meta`.
+fn impure_graph(ids: &[&str], meta: &str) -> Graph {
+    let data = "x".repeat(1000);
+    let mut text = format!(
+        r#"{{"xin": 1, "nodes": {{"base": {{"kind": "literal", "drv": {{"files": {{"f": "{data}"}}}}}}"#
+    );
+    for id in ids {
+        text.push_str(&format!(
+            r#", "{id}": {{"kind": "impure", "drv": {{"base": "base", "script": "{id}"}}, "meta": {{{meta}}}}}"#,
+        ));
+    }
+    text.push_str("}}");
+    parse(&text).unwrap()
+}
+
+/// D-197: the holes are the worker's, one runs at a time there, and the result is pinned here.
+#[test]
+fn impure_jobs_get_the_holes_of_the_worker() {
+    let s = setup(4);
+    let g = impure_graph(&["w/a", "w/b"], r#""host_paths": ["/dev/kms*"]"#);
+    let e = s.build(&g, "w/*");
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(ran(&s.there.sim), ["w/a", "w/b"]);
+    assert_eq!(s.there.most.load(Ordering::SeqCst), 1);
+    let mut told = s.told.lock().unwrap().clone();
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            r#"w/a ["/dev/kmsg"] on Some("big")"#,
+            "w/a info: exit code 3 1 path(s) there",
+            r#"w/b ["/dev/kmsg"] on Some("big")"#,
+            "w/b info: exit code 3 1 path(s) there",
+        ]
+    );
+    // Identified by its output, and pinned.
+    let Status::Built { ih, .. } = status(&e, "w/a") else {
+        panic!()
+    };
+    let out = output(&e, "w/a");
+    assert_eq!(*ih, xin_sandbox::JobKind::Impure.ih(&out));
+    assert!(s.store.has_object(&out));
+    let e = s.build(&g, "nothing");
+    assert!(matches!(status(&e, "w/a"), Status::Cached { .. }));
+    assert_eq!(output(&e, "w/a"), out);
+    assert!(ran(&s.here).is_empty());
+}
+
+#[test]
+fn a_worker_without_the_holes_is_sent_nothing() {
+    let s = setup(1);
+    let g = impure_graph(&["w/a"], r#""host_paths": ["/dev/no-such-gpu*"]"#);
+    let e = s.build(&g, "w/*");
+    let Status::Failed { why, .. } = status(&e, "w/a") else {
+        panic!()
+    };
+    assert_eq!(
+        why,
+        "on worker big: host_paths /dev/no-such-gpu*: nothing here matches"
+    );
+    assert_eq!(s.worker.totals(), Totals::default());
+    assert!(s.told.lock().unwrap().is_empty());
 }

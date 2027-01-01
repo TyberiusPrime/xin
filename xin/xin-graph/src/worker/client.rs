@@ -280,7 +280,7 @@ impl Worker {
         job: &BuildJob,
         hints: &Hints,
         need: &Need,
-        started: &dyn Fn(),
+        started: &dyn Fn(Vec<String>),
     ) -> Result<Outcome> {
         let ih = store.put_recipe(&job.recipe()).pass()?;
         let conn = self.connection()?;
@@ -291,6 +291,14 @@ impl Worker {
             c.is_some_and(|c| c.load(Ordering::Relaxed))
         };
 
+        if let Some(h) = &hints.holes {
+            write_msg(&mut w, &Value::object([("holes?", h.holes.value())])).pass()?;
+            w.flush().pass()?;
+            let m = answer(&mut r).pass()?;
+            if !m.contains_key("open") {
+                return Err(unexpected(&m)).pass();
+            }
+        }
         let (objects, nix) = needs(store, job).pass()?;
         let mut going = Some(conn.going(&objects, &nix));
         let mut sent = 0;
@@ -349,9 +357,13 @@ impl Worker {
                 if let Some(mut g) = going.take() {
                     g.arrived = true;
                 }
-            } else if m.contains_key("started") {
+            } else if let Some(Value::Array(with)) = m.get("started") {
                 self.jobs.fetch_add(1, Ordering::Relaxed);
-                started();
+                let words = with.iter().filter_map(|v| match v {
+                    Value::Str(s) => Some(s.clone()),
+                    _ => None,
+                });
+                started(words.collect());
             } else if let Some(e) = m.get("ended") {
                 break from_value(e)
                     .map_err(|e| PushError::Protocol(e.to_string()))
@@ -413,6 +425,15 @@ impl Worker {
         ended: Ended,
         (sent, received): (u64, u64),
     ) -> Result<Outcome> {
+        // An impure job is identified by its output (D-197).
+        let identity = match ended.outputs.get("out") {
+            Some(out) if job.kind.by_output() => Some(job.kind.identity(out)),
+            _ => None,
+        };
+        let ih = match &identity {
+            Some(i) => store.put_recipe(i).pass()?,
+            None => ih,
+        };
         let record = match ended.record {
             Value::Object(mut m) => {
                 let n = |b: u64| Value::Int(super::safe(b) as i64);
@@ -436,7 +457,9 @@ impl Worker {
                 let placed = target.header().store_id != store.header().store_id;
                 let outputs = ended.outputs;
                 let claim = if placed {
-                    target.put_recipe(&job.recipe()).pass()?;
+                    for r in std::iter::once(&job.recipe()).chain(&identity) {
+                        target.put_recipe(r).pass()?;
+                    }
                     let claim = target.claim(&ih, &outputs, None).pass()?;
                     let outs: Vec<Oh> = outputs.values().copied().collect();
                     if !store.glue_closure(target, &outs).pass()? {
@@ -462,7 +485,7 @@ impl Worker {
             failed: None,
             captures: ended.captures.into_iter().map(Into::into).collect(),
             captures_total: ended.captures_total,
-            info: None,
+            info: ended.info,
             fork: None,
         })
     }
@@ -533,7 +556,7 @@ impl Site for Worker {
         job: &BuildJob,
         hints: &Hints,
         need: &Need,
-        started: &dyn Fn(),
+        started: &dyn Fn(Vec<String>),
     ) -> Result<Outcome, Report<ExecError>> {
         self.run_there(store, target, job, hints, need, started)
             .map_err(|e| {

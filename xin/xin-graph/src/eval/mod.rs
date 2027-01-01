@@ -385,8 +385,11 @@ pub struct Impure<'a> {
 }
 
 pub enum ImpureEvent<'a> {
-    /// It runs, with this of the host.
-    Runs(&'a xin_sandbox::Opened),
+    /// It runs, with this of the host, which is the worker `on`, if it runs on one (D-211).
+    Runs {
+        with: Vec<String>,
+        on: Option<&'a str>,
+    },
     /// Its `info` command went wrong; the job runs all the same.
     InfoFailed(&'a xin_sandbox::Info),
 }

@@ -49,6 +49,14 @@ pub(super) enum Work {
     Leaf(String),
 }
 
+struct Placed {
+    /// Which worker.
+    site: usize,
+    /// It runs there; before, its inputs travel or it waits for the machine.
+    started: bool,
+    impure: bool,
+}
+
 pub(super) struct Queued {
     pub(super) work: Work,
     pub(super) cpus: Cpus,
@@ -216,9 +224,8 @@ pub(super) struct Engine<'a, 'f> {
     /// too (they may have died of the same Ctrl-C). One that succeeded keeps its result.
     ended_interrupted: Vec<String>,
     hosts: Hosts,
-    /// The builds that are at a worker (D-211), by task: which one, and whether it runs there yet.
-    /// They take nothing of our budget.
-    placed: HashMap<u64, (usize, bool)>,
+    /// The builds that are at a worker (D-211), by task. They take nothing of our budget.
+    placed: HashMap<u64, Placed>,
     tx: mpsc::Sender<Done>,
     /// Simulated: tasks are held and run one at a time ([`Sim`]).
     sim: Option<Sim<'a>>,
@@ -1227,8 +1234,14 @@ impl<'a, 'f> Engine<'a, 'f> {
                 Work::Build(r) => self.site_of(&r.id),
                 Work::Leaf(_) => None,
             };
-            let waiting = |s| self.placed.values().filter(|p| **p == (s, false)).count();
-            let Some(s) = site.filter(|s| waiting(*s) < AHEAD) else {
+            let waiting = |s| {
+                let waits = |p: &&Placed| p.site == s && !p.started;
+                self.placed.values().filter(waits).count()
+            };
+            let impure = matches!(&q.work, Work::Build(r) if r.job.kind == JobKind::Impure);
+            // One impure job at a time, per machine (D-197).
+            let taken = |s| impure && self.placed.values().any(|p| p.site == s && p.impure);
+            let Some(s) = site.filter(|s| waiting(*s) < AHEAD && !taken(*s)) else {
                 i += 1;
                 continue;
             };
@@ -1237,7 +1250,15 @@ impl<'a, 'f> Engine<'a, 'f> {
                 unreachable!("leaves stay here")
             };
             let task = self.new_task();
-            self.placed.insert(task, (s, false));
+            let started = false;
+            self.placed.insert(
+                task,
+                Placed {
+                    site: s,
+                    started,
+                    impure,
+                },
+            );
             let tx = self.tx.clone();
             let place = Place::There {
                 site: workers.sites[s],
@@ -1574,7 +1595,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             Done::Started(task) => {
                 if let Some(p) = self.placed.get_mut(&task) {
-                    p.1 = true;
+                    p.started = true;
                     self.task_started.insert(task, std::time::Instant::now());
                 }
                 return;
@@ -1918,7 +1939,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let netbuilding = tasks().filter(|(_, id)| is_netbuild(id)).count();
         let live = tasks().count();
         // At a worker, but not running yet (D-211).
-        let waits = |task: &u64| matches!(self.placed.get(task), Some((_, false)));
+        let waits = |task: &u64| self.placed.get(task).is_some_and(|p| !p.started);
         let waiting = tasks().filter(|(task, _)| waits(task)).count();
         let running = live - fetching - netbuilding - waiting;
         let mut jobs: Vec<Task> = tasks()

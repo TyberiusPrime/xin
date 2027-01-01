@@ -90,8 +90,9 @@ pub trait Site: Sync {
     fn name(&self) -> &str;
 
     /// Run `job` there, once it has what it `need`s, and bring its record, logs and outputs here,
-    /// as if it had run here ([`Builder::run_build_into`]). `started`: called when it starts; it
-    /// waited for its inputs or the machine before.
+    /// as if it had run here ([`Builder::run_build_into`]). `started`: called when it starts
+    /// (it waited for its inputs or the machine before), with what an impure job has of that
+    /// machine, a word each. Its holes (D-197) are opened there: `hints` has them as declared.
     fn run(
         &self,
         store: &Store,
@@ -99,7 +100,7 @@ pub trait Site: Sync {
         job: &BuildJob,
         hints: &Hints,
         need: &Need,
-        started: &dyn Fn(),
+        started: &dyn Fn(Vec<String>),
     ) -> Result<Outcome, Report<ExecError>>;
 }
 
