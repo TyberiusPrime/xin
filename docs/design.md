@@ -4282,7 +4282,7 @@ ephemeral jobs, so the shared store's GC never collected them: fixed, D-115).
   root first too. A shared store the project can't write gets no root, as before.
 
 ## 9. Parked topics
-Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
+Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM). (Remote execution: D-211.)
 
 - **Making a store and project publishable (later).** What to clean up before handing results
   on. Done: a store with only what some targets need, and only the pins they used
@@ -5748,6 +5748,12 @@ which inputs a result was filed under, not that it can be made again.
 - **A result belongs to an R, never to a job id.** A run fixes its R when it starts and pins under it,
   whatever the graph says by then.
 
+**"The host" is the machine the job runs on,** which may be a worker (D-211): often only that one has the
+GPU. `host_paths`, `devices`, `host_env` and `info` are resolved there, and the record says what they came
+to there. A worker says which devices it has, so that `xin run` can choose one without the program naming
+it. The result is brought home before others, and the worker never evicts it before: it can't be made again on
+demand.
+
 **The holes.** The sandbox is a build's (D-31), with its limits (D-32), layout, capture scan and `xin
 job enter`, plus what the job declares. All of it is in `meta`, unhashed (which GPU was used doesn't
 change what the job is), and what it came to on this host goes into the execution record. The
@@ -6339,3 +6345,53 @@ sides of any rounding step (`log2`, D-209: 102 of a million differ, 46 with the 
   product by the number of threads. `--vary-cores` finds that, and a fixed thread count in the job's
   environment fixes it. The names are close, so a number given to `cpu=` is an error that names `cpus=`.
 - **What it doesn't fix:** instructions whose results the vendors define (D-209).
+
+**D-211. Workers: other machines run jobs, and own nothing** (refines D-2, D-46, D-47, D-52; takes remote
+execution out of §9; order of work below). One or two big machines the user reaches over ssh run
+the jobs that don't fit here, or would take too long. They are places to compute, not stores:
+results come home and are claimed there. A worker that vanishes costs time, no result.
+- **Rejected: a worker as a lookup tier and a place where results stay.** That needs GC roots per project
+  there, trust in its claims, and an answer to who cleans up. A machine whose store should be read
+  is a remote (D-48).
+- **Which machines** is the user's affair, not the project's: `~/.config/xin/workers.toml`
+  (`$XIN_WORKERS_FILE` names another), a table each: `ssh` (the destination), `dir` (its directory
+  there), and optionally `cpus`, `memory` (caps) and `cache`. Graphs and lock files never name one.
+- **Which jobs:** `xin build --on bigbox='align/*'` (also `watch`; repeatable, the first match counts).
+  Where a job runs isn't in its IH (D-2). Ingests, Nix nodes, fetches and netbuilds (their
+  secrets) stay here; so do the program's own builds. A placed job with a prelude runs cold.
+- **Trust is ssh's:** whoever may log in there may run things there. No signatures.
+
+**How a job runs there.** xin runs `ssh <host> xin worker serve <dir>` once per build: a process in a
+delegated scope of its own (D-32) that ends with the connection, and its jobs with it. All jobs
+share the connection, each on a channel, with flow control per channel so that none blocks the others.
+- **Per job:** the inputs' closure goes up, Nix paths included (D-52's copy: only what is missing there,
+  checked on arrival; the worker needs no Nix). It waits for CPUs and memory *there*, and runs as it
+  would here (the same `run_build_into`, in the worker's scratch store). Its record, logs and
+  outputs come back, are checked, and the result is claimed at home. The record names the worker and the bytes moved.
+- **Each worker has a budget of its own** (D-46, D-198), held by the worker: a job in transfer holds no
+  CPU. The evaluator sends a few jobs ahead of the running ones, so the next inputs travel while
+  the CPUs are busy. At most two transfers per direction at a time: a single stream fills the link, and
+  the second lets a small job past a big one.
+- **Two xins on one worker** don't know of each other's jobs (as two on one machine don't).
+- **A failed job** brings its logs home, not its half-made outputs: `xin job enter` needs a run here.
+- **A cancelled job** (Ctrl-C, a new version) is killed there.
+- **A lost connection** fails the jobs that were there; the next build runs them again.
+
+**The cache.** Anything there that is also at home is cache: inputs, and outputs that were brought home.
+Within a run everything stays, so a chain of jobs uploads its first input only. Between runs the worker
+keeps the most recently used objects up to `cache` (default 100G, `"0"`: nothing). Nothing in it is
+protected, and the next run sends what is gone.
+
+**Bandwidth** (1 or 10 Gbit/s: 30 GB take about 4.5 minutes, or one).
+- **Compression only where it pays:** at 10 Gbit/s zstd is slower than the link, and BAM and FASTQ.gz don't
+  shrink at any speed. Each channel tries a block now and then, and compresses while the time the link
+  saves is more than the time zstd takes. The link's speed is measured, never configured.
+- **`xin build -n`** says how much a placed job would send (at most: it doesn't ask the worker).
+
+**Order of work.** (1) The above. (2) *Dependents before the download:* a job whose inputs were made on its
+worker needn't wait until they are home, and `ephemeral` outputs needn't come at all unless a job here
+needs them: a result is then known before its bytes are here (D-146), and the worker is one more
+source of them. (3) *Results survive a lost connection:* a job goes on, and its result, never evicted,
+waits for the next build. (4) Impure jobs on workers (D-197): a GPU only the worker has. (5) xin
+chooses the worker: a job too big for this machine, or one where
+`transfer + run there < wait + run here`.
