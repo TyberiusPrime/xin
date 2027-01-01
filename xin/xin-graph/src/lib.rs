@@ -12,6 +12,7 @@ pub mod results;
 pub mod sched;
 pub mod sim;
 pub mod snapshot;
+pub mod worker;
 pub mod world;
 
 /// `s` as one shell word, single-quoted (a `'` inside as `'\''`), for a command in a hint

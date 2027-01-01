@@ -241,21 +241,21 @@ fn a_receiver_stops_at_what_is_wrong() {
     let then = |v: &Value| refused(&to, &[&start[..], &message(v)].concat());
 
     // Framing.
-    snap!(refused(&to, b""), @"push protocol: the sender hung up");
+    snap!(refused(&to, b""), @"protocol: the sender hung up");
     snap!(refused(&to, &hello[..10]), @"failed to fill whole buffer");
-    snap!(refused(&to, &0x4000_0001_u32.to_be_bytes()), @"push protocol: a message of 1073741825 bytes");
-    snap!(refused(&to, &message(&Value::Null)), @"push protocol: a message that is not an object");
+    snap!(refused(&to, &0x4000_0001_u32.to_be_bytes()), @"protocol: a message of 1073741825 bytes");
+    snap!(refused(&to, &message(&Value::Null)), @"protocol: a message that is not an object");
     assert!(refused(&to, b"\0\0\0\x01{").contains("unreadable message"));
-    snap!(refused(&to, &message(&obj([("xin-push", Value::Int(2))]))), @"push protocol: not a version 1 push");
-    snap!(refused(&to, &[&hello[..], &hello].concat()), @"push protocol: expected `have?`");
+    snap!(refused(&to, &message(&obj([("xin-push", Value::Int(2))]))), @"protocol: not a version 1 push");
+    snap!(refused(&to, &[&hello[..], &hello].concat()), @"protocol: expected `have?`");
 
     // Objects.
-    snap!(then(&obj([("x", Value::Null)])), @r#"push protocol: unknown message with ["x"]"#);
-    snap!(then(&obj([("object", Value::Null)])), @"push protocol: expected an id");
-    snap!(then(&obj([("object", Value::id(there))])), @"push protocol: oh_[hash] was not asked for");
-    snap!(then(&obj([("object", Value::id(new))])), @"push protocol: expected a manifest");
+    snap!(then(&obj([("x", Value::Null)])), @r#"protocol: unknown message with ["x"]"#);
+    snap!(then(&obj([("object", Value::Null)])), @"protocol: expected an id");
+    snap!(then(&obj([("object", Value::id(there))])), @"protocol: oh_[hash] was not asked for");
+    snap!(then(&obj([("object", Value::id(new))])), @"protocol: expected a manifest");
     let other = ingest(&from, "other");
-    snap!(then(&obj([("object", Value::id(new)), ("manifest", manifest(&other))])), @"push protocol: the manifest sent for oh_[hash] describes oh_[hash]");
+    snap!(then(&obj([("object", Value::id(new)), ("manifest", manifest(&other))])), @"protocol: the manifest sent for oh_[hash] describes oh_[hash]");
     let whole = obj([("object", Value::id(new)), ("manifest", manifest(&new))]);
     let content = |data: &[u8]| refused(&to, &[&start[..], &message(&whole), data].concat());
     assert!(content(b"old").contains("does not match the manifest"));
@@ -294,8 +294,8 @@ fn a_receiver_stops_at_what_is_wrong() {
         ];
         obj([("claim", obj(c))])
     };
-    snap!(then(&claim(new, Value::Null)), @"push protocol: claim of ih_[hash]: output oh_[hash] is not here");
-    snap!(then(&claim(there, obj([("v", Value::Int(1))]))), @"push protocol: the recipe sent for ih_[hash] hashes differently");
+    snap!(then(&claim(new, Value::Null)), @"protocol: claim of ih_[hash]: output oh_[hash] is not here");
+    snap!(then(&claim(there, obj([("v", Value::Int(1))]))), @"protocol: the recipe sent for ih_[hash] hashes differently");
     assert!(to.lookup(&ih).unwrap().is_none());
     // Without a recipe or a record it is one.
     let done = message(&obj([("done", Value::Bool(true))]));
@@ -364,5 +364,5 @@ fn a_copied_nix_path_is_pushed() {
     snap!(e.to_string(), @"the receiving store: the disk is full");
     // Any other problem of ours stays ours.
     let e = send(&from, &[job("a")], "lab", &why[..0], std::io::sink()).unwrap_err();
-    snap!(e.to_string(), @"push protocol: the receiver hung up");
+    snap!(e.to_string(), @"protocol: the receiver hung up");
 }

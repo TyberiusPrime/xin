@@ -28,6 +28,7 @@ mod style;
 mod suggest;
 mod util;
 mod watch;
+mod workers;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -164,6 +165,10 @@ enum Cmd {
     /// The remote needs `ssh` in the graph and `xin` on its PATH; `XIN_SSH` replaces the ssh
     /// command.
     Push(remote::PushArgs),
+    // D-211
+    /// The other end of `xin build --on`: what runs on a worker.
+    #[command(subcommand)]
+    Worker(workers::WorkerCmd),
 }
 
 fn main() -> ExitCode {
@@ -220,6 +225,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Serve(a) => remote::serve(a),
         Cmd::Key(c) => remote::key(c),
         Cmd::Push(a) => remote::push(&cx, a),
+        Cmd::Worker(c) => workers::run(c),
     }
 }
 

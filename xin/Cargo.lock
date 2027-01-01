@@ -1957,6 +1957,7 @@ dependencies = [
  "petgraph",
  "similar",
  "tempfile",
+ "toml_edit",
  "xin-graph",
  "xin-py",
  "xin-remote",

@@ -14,7 +14,7 @@ use xin_remote::{FetchError, Fetched};
 use xin_sandbox::{JobKind, Ref};
 use xin_store::{ClaimOutcome, Forbidden, Ih, Oh, Pass, Report, StoreError, passed};
 
-use super::build::{Built, Ready, before_run, build_task, job_objects, output_pin_value};
+use super::build::{Built, Place, Ready, before_run, build_task, job_objects, output_pin_value};
 use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_outputs, put_recipe};
@@ -29,6 +29,7 @@ use super::{
 use crate::format::{BuildNode, Cpus, Node};
 use crate::hosts::{Candidate, HostEvent, Hosts};
 use crate::sched::{Admission, Budget, pin_thread};
+use crate::world::Need;
 
 /// Fetches running at once. They wait on the network, not on our CPUs, so they don't count
 /// against the budget (D-46).
@@ -37,6 +38,10 @@ const FETCH_SLOTS: usize = 4;
 const INGEST_RESERVATION: u64 = 256 << 20;
 /// A Nix evaluation (of nixpkgs, say) easily takes a gigabyte or two.
 const NIX_RESERVATION: u64 = 2 << 30;
+
+/// Jobs a worker is given beyond those that run there (D-211): their inputs travel while its CPUs
+/// are busy.
+const AHEAD: usize = 8;
 
 /// What waits for CPUs and memory: a build that missed, or an ingest or Nix node.
 pub(super) enum Work {
@@ -63,12 +68,15 @@ pub(super) enum Done {
         result: NodeResult,
         pins: NodePins,
     },
+    /// `token`: its admission; `None` on a worker.
     Build {
         task: u64,
         id: String,
-        token: u64,
+        token: Option<u64>,
         built: Built,
     },
+    /// The task, a build on a worker, started to run there.
+    Started(u64),
     /// An object and its closure from remote number `remote`.
     Download {
         oh: Oh,
@@ -208,6 +216,9 @@ pub(super) struct Engine<'a, 'f> {
     /// too (they may have died of the same Ctrl-C). One that succeeded keeps its result.
     ended_interrupted: Vec<String>,
     hosts: Hosts,
+    /// The builds that are at a worker (D-211), by task: which one, and whether it runs there yet.
+    /// They take nothing of our budget.
+    placed: HashMap<u64, (usize, bool)>,
     tx: mpsc::Sender<Done>,
     /// Simulated: tasks are held and run one at a time ([`Sim`]).
     sim: Option<Sim<'a>>,
@@ -361,6 +372,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             interrupted: None,
             ended_interrupted: Vec::new(),
             hosts: Hosts::default(),
+            placed: HashMap::new(),
             tx,
             sim,
         })
@@ -1017,6 +1029,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 && let Some(f) = &b.fork
                 && b.store.is_none()
                 && !b.trace
+                && self.site_of(&ready.id).is_none()
                 && !check::cold(cx, &ready.id)
             {
                 let cpus = cpu_count(check::cpus(cx, &ready.id, b), self.admission.budget());
@@ -1130,6 +1143,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         'a: 's,
     {
         self.queue.sort_by_key(|q| std::cmp::Reverse(q.priority));
+        self.send_to_workers(scope);
         // A netbuild whose server is busy waits (D-121); the queue goes on past it.
         let mut i = 0;
         let mut head: Option<((Cpus, u64), BTreeSet<String>)> = None;
@@ -1138,7 +1152,9 @@ impl<'a, 'f> Engine<'a, 'f> {
                 Work::Build(r) => self.hosts_of(&r.id),
                 Work::Leaf(_) => BTreeSet::new(),
             };
-            if !self.hosts_free(&hosts) {
+            // One that waits for its worker takes no room here either.
+            let away = matches!(&q.work, Work::Build(r) if self.site_of(&r.id).is_some());
+            if away || !self.hosts_free(&hosts) {
                 i += 1;
                 continue;
             }
@@ -1177,7 +1193,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             let task = self.new_task();
             self.hold_hosts(task, hosts);
             match self.queue.remove(i).work {
-                Work::Build(r) => self.start_build(scope, task, token, cpus, r),
+                Work::Build(r) => {
+                    self.start_build(scope, task, Some(token), Place::Here(cpus), r);
+                }
                 Work::Leaf(id) => self.start_leaf(scope, task, token, cpus, id),
             }
             if head
@@ -1186,6 +1204,54 @@ impl<'a, 'f> Engine<'a, 'f> {
             {
                 break;
             }
+        }
+    }
+
+    /// The worker the build `id` goes to (D-211), if it doesn't run here.
+    fn site_of(&self, id: &str) -> Option<usize> {
+        self.cx.workers?.of(self.run.graph(), id)
+    }
+
+    /// Hand workers their queued builds, by priority: each worker says itself when one starts
+    /// (D-211), and gets a few more than it has room for.
+    fn send_to_workers<'s>(&mut self, scope: &'s Scope<'s, '_>)
+    where
+        'a: 's,
+    {
+        let Some(workers) = self.cx.workers else {
+            return;
+        };
+        let mut i = 0;
+        while let Some(q) = self.queue.get(i) {
+            let site = match &q.work {
+                Work::Build(r) => self.site_of(&r.id),
+                Work::Leaf(_) => None,
+            };
+            let waiting = |s| self.placed.values().filter(|p| **p == (s, false)).count();
+            let Some(s) = site.filter(|s| waiting(*s) < AHEAD) else {
+                i += 1;
+                continue;
+            };
+            let q = self.queue.remove(i);
+            let Work::Build(r) = q.work else {
+                unreachable!("leaves stay here")
+            };
+            let task = self.new_task();
+            self.placed.insert(task, (s, false));
+            let tx = self.tx.clone();
+            let place = Place::There {
+                site: workers.sites[s],
+                need: Need {
+                    cpus: q.cpus,
+                    reserve: q.reserve,
+                    alone: q.alone,
+                    priority: q.priority,
+                },
+                started: Box::new(move || {
+                    let _ = tx.send(Done::Started(task));
+                }),
+            };
+            self.start_build(scope, task, None, place, r);
         }
     }
 
@@ -1213,21 +1279,21 @@ impl<'a, 'f> Engine<'a, 'f> {
         &mut self,
         scope: &'s Scope<'s, '_>,
         task: u64,
-        token: u64,
-        cpus: Vec<usize>,
+        token: Option<u64>,
+        place: Place<'a>,
         mut r: Box<Ready>,
     ) where
         'a: 's,
     {
         let cx = self.cx;
         if let Some(plan) = cx.plan {
-            self.admission.release(token);
+            self.released(task, token);
             self.task_ended(task);
             return self.plan_build(plan, *r);
         }
         // The check's time is up: it keeps its result, unchecked (D-93).
         if let Some((s, v)) = check::expired(cx, &mut r) {
-            self.admission.release(token);
+            self.released(task, token);
             self.task_ended(task);
             self.finish(r.id.clone(), s, v);
             return;
@@ -1237,8 +1303,8 @@ impl<'a, 'f> Engine<'a, 'f> {
         };
         if let Some(f) = &b.fork {
             // Fork hosts need the sandbox; a simulated builder runs every job cold.
-            r.fork = Some(match (r.host, cx.sup.supervisor()) {
-                (Some(ih), Some(sup)) => {
+            r.fork = Some(match (r.host, cx.sup.supervisor(), &place) {
+                (Some(ih), Some(sup), Place::Here(cpus)) => {
                     let c = Candidate {
                         job: &r.job,
                         fork: f,
@@ -1252,7 +1318,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                         task,
                         c,
                         ih,
-                        &cpus,
+                        cpus,
                         plan,
                         &mut host_events(cx),
                     )
@@ -1281,7 +1347,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             let built = match before_run(cx, &r, &lock) {
                 Ok(alone) => Built {
                     alone,
-                    ..build_task(cx, forbidden, r, &b, cpus, snapshot, cancel)
+                    ..build_task(cx, forbidden, r, &b, place, snapshot, cancel)
                 },
                 Err(result) => Built::not_run(*result, r.remake.clone()),
             };
@@ -1402,7 +1468,10 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     /// No task, fetch or download runs.
     fn idle(&self) -> bool {
-        self.fetches_running == 0 && self.admission.idle() && !self.transfers.downloading()
+        self.fetches_running == 0
+            && self.admission.idle()
+            && self.placed.is_empty()
+            && !self.transfers.downloading()
     }
 
     /// Nothing runs, yet work waits to start, and no delay will end: no message would come.
@@ -1503,6 +1572,13 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.more = false;
                 return;
             }
+            Done::Started(task) => {
+                if let Some(p) = self.placed.get_mut(&task) {
+                    p.1 = true;
+                    self.task_started.insert(task, std::time::Instant::now());
+                }
+                return;
+            }
             Done::Version(v) => return self.next_version(*v),
             Done::Leaf {
                 task,
@@ -1583,11 +1659,25 @@ impl<'a, 'f> Engine<'a, 'f> {
         Some(result)
     }
 
+    /// What a build held is free again: our CPUs and memory, or a place at a worker.
+    fn released(&mut self, task: u64, token: Option<u64>) {
+        if let Some(t) = token {
+            self.admission.release(t);
+        }
+        self.placed.remove(&task);
+    }
+
     /// A build task ended: its result to settle, if any.
-    fn build_ended(&mut self, task: u64, id: &str, token: u64, built: Built) -> Option<NodeResult> {
+    fn build_ended(
+        &mut self,
+        task: u64,
+        id: &str,
+        token: Option<u64>,
+        built: Built,
+    ) -> Option<NodeResult> {
         let cx = self.cx;
         self.task_ended(task);
-        self.admission.release(token);
+        self.released(task, token);
         self.hosts.finished(task);
         self.cancels.remove(&task);
         let Built {
@@ -1827,8 +1917,12 @@ impl<'a, 'f> Engine<'a, 'f> {
         let fetching = tasks().filter(|(_, id)| is_fetch(id)).count();
         let netbuilding = tasks().filter(|(_, id)| is_netbuild(id)).count();
         let live = tasks().count();
-        let running = live - fetching - netbuilding;
+        // At a worker, but not running yet (D-211).
+        let waits = |task: &u64| matches!(self.placed.get(task), Some((_, false)));
+        let waiting = tasks().filter(|(task, _)| waits(task)).count();
+        let running = live - fetching - netbuilding - waiting;
         let mut jobs: Vec<Task> = tasks()
+            .filter(|(task, _)| !waits(task))
             .filter_map(|(task, id)| {
                 Some(Task {
                     id: id.clone(),
@@ -1868,7 +1962,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .filter(|s| matches!(s, Status::Skipped { .. }))
                 .count(),
             running,
-            queued: self.queue.len() + self.twins.waiting(),
+            queued: self.queue.len() + self.twins.waiting() + waiting,
             deciding,
             downloading: self.transfers.waiting(),
             fetching: fetching + self.fetches.len(),

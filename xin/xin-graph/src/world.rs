@@ -8,6 +8,8 @@ use xin_sandbox::exec::ExecError;
 use xin_sandbox::{BuildJob, Hints, Outcome, Supervisor};
 use xin_store::{Ih, Oh, Report, Store};
 
+use crate::format::Cpus;
+
 /// Runs a build that missed: in the sandbox, or in the simulator.
 pub trait Builder: Sync {
     /// Run `job`, commit its outputs into `target` and claim them (as
@@ -69,6 +71,36 @@ impl RemoteTier for Remote {
 /// `remotes` as the tiers a [`crate::Context`] takes.
 pub fn tiers(remotes: &[Remote]) -> Vec<&dyn RemoteTier> {
     remotes.iter().map(|r| r as &dyn RemoteTier).collect()
+}
+
+/// What a job asks of the machine it runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Need {
+    pub cpus: Cpus,
+    /// The memory it is expected to use (D-46), in bytes.
+    pub reserve: u64,
+    /// It runs with nothing beside it (D-51).
+    pub alone: bool,
+    /// Where jobs wait, the highest starts first.
+    pub priority: u64,
+}
+
+/// Another machine that runs jobs (D-211): a [`crate::worker::Worker`], or a simulated one.
+pub trait Site: Sync {
+    fn name(&self) -> &str;
+
+    /// Run `job` there, once it has what it `need`s, and bring its record, logs and outputs here,
+    /// as if it had run here ([`Builder::run_build_into`]). `started`: called when it starts; it
+    /// waited for its inputs or the machine before.
+    fn run(
+        &self,
+        store: &Store,
+        target: &Store,
+        job: &BuildJob,
+        hints: &Hints,
+        need: &Need,
+        started: &dyn Fn(),
+    ) -> Result<Outcome, Report<ExecError>>;
 }
 
 /// The builder of a dry run (D-147): the engine never asks it to run anything.

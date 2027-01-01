@@ -68,6 +68,8 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin key generate`](#xin-key-generate)
   - [`xin key public`](#xin-key-public)
 - [`xin push`](#xin-push)
+- [`xin worker`](#xin-worker)
+  - [`xin worker serve`](#xin-worker-serve)
 
 ## xin {#xin}
 
@@ -91,6 +93,7 @@ Commands:
   serve     Serve a store to other machines: signed lookups
   key       Signing keys
   push      Copy jobs' latest results into a remote's store over ssh
+  worker    The other end of `xin build --on`: what runs on a worker
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -224,6 +227,12 @@ Options:
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
+      --on <WORKER=GLOB>
+          Run the jobs a glob matches on another machine, e.g. `--on bigbox='align/*'`; their
+          results come back here. Repeatable: the first match counts. The machine is a table in
+          `~/.config/xin/workers.toml`. Fetches, Nix nodes and jobs with network access run here all
+          the same
+
   -q, --quiet
           Show only the jobs that did something or went wrong: no cache hits, no leaves that were
           already there, and no summary unless something failed
@@ -292,6 +301,12 @@ Options:
           result waits. `<job>@<grant>`: only if the job is still what `xin job impure` showed with
           that grant
 
+      --on <WORKER=GLOB>
+          Run the jobs a glob matches on another machine, e.g. `--on bigbox='align/*'`; their
+          results come back here. Repeatable: the first match counts. The machine is a table in
+          `~/.config/xin/workers.toml`. Fetches, Nix nodes and jobs with network access run here all
+          the same
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -341,6 +356,12 @@ Options:
 
   -n, --dry-run
           Only say what would be done, as for `build`
+
+      --on <WORKER=GLOB>
+          Run the jobs a glob matches on another machine, e.g. `--on bigbox='align/*'`; their
+          results come back here. Repeatable: the first match counts. The machine is a table in
+          `~/.config/xin/workers.toml`. Fetches, Nix nodes and jobs with network access run here all
+          the same
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2289,6 +2310,69 @@ Options:
           
           [default: auto]
           [possible values: auto, always, never]
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## xin worker {#xin-worker}
+
+```text
+The other end of `xin build --on`: what runs on a worker
+
+Usage: xin worker [OPTIONS] <COMMAND>
+
+Commands:
+  serve  Run the jobs another machine's `xin build --on` sends (it starts this over ssh)
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --store <STORE>  The store to operate on [default: `.xin/store` in the project root (for
+                       `build`) or in the current directory]
+      --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+                       [default: auto] [possible values: auto, always, never]
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
+  -h, --help           Print help
+```
+
+### xin worker serve {#xin-worker-serve}
+
+```text
+Run the jobs another machine's `xin build --on` sends (it starts this over ssh).
+
+Speaks with it on stdin and stdout, and ends with the connection. What is left in the directory is a
+cache: whatever was used longest ago goes first.
+
+Usage: xin worker serve [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>
+          The worker's directory: made if missing, and nobody else's, as xin empties it
+
+Options:
+      --cores <CORES>
+          Use at most this many CPUs (default: all this process may use)
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --memory <MEMORY>
+          Reserve at most this much memory, e.g. `16G` (default: 90% of what is available now)
+
+      --cache <CACHE>
+          Keep at most this much between runs, e.g. `100G`; `0`: nothing
+          
+          [default: 100G]
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

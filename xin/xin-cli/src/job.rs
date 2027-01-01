@@ -1099,6 +1099,23 @@ fn show_run(store: &Store, ih: &Ih, how: ShowAs) -> Res<()> {
     show_entry(store, &job, None, &j, how)
 }
 
+/// Where a run was, if on a worker (D-211), and what it moved.
+fn worker_text(record: &BTreeMap<String, Value>) -> Option<String> {
+    let Value::Object(w) = record.get("worker")? else {
+        return None;
+    };
+    let bytes = |k: &str| match w.get(k) {
+        Some(Value::Int(n)) => crate::format::human(*n as u64),
+        _ => "?".into(),
+    };
+    Some(format!(
+        "{}  ({} sent, {} received)",
+        s(w, "name"),
+        bytes("sent_bytes"),
+        bytes("received_bytes")
+    ))
+}
+
 /// `xin job show` of job `job` with entry `j`, as snapshot `snap` has it (`None`: no snapshot
 /// has it, D-153).
 fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: ShowAs) -> Res<()> {
@@ -1365,6 +1382,9 @@ fn show_entry(store: &Store, job: &str, snap: Option<&Snap>, j: &Entry, how: Sho
                 "ran",
                 &format!("{}  (run {n} of {})", ran_text(r), runs.len()),
             );
+            if let Some(w) = worker_text(r) {
+                row("worker", &w);
+            }
             let parts = crate::log::usage_parts(r).unwrap_or_default();
             let width = parts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
             let mut col = Column::new();

@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use fs_err as fs;
 use xin_graph::eval::Version;
+use xin_graph::worker::Workers;
 use xin_graph::{Evaluation, Planned, Source, Status};
-use xin_store::{Oh, Pass, Store};
+use xin_store::{NixPath, Oh, Pass, Store, Value};
 
 use crate::context::{Ctx, LOCK};
 use crate::format::{duration, human, plural, status};
@@ -24,6 +25,7 @@ pub(crate) fn plan(
     file: Option<&Path>,
     targets: &[String],
     budget: xin_graph::Budget,
+    workers: Option<&Workers>,
     quiet: bool,
     allowed: &Allowed,
 ) -> Res<ExitCode> {
@@ -64,7 +66,7 @@ pub(crate) fn plan(
         let fenced = fence::no_writes();
         let store = Store::open_unleased(&store_dir, None).pass()?;
         let r = dry_run(
-            &store, &root, &graph, &target, targets, budget, quiet, allowed,
+            &store, &root, &graph, &target, targets, budget, workers, quiet, allowed,
         );
         if let Err(e) = &r
             && fenced
@@ -91,6 +93,7 @@ fn dry_run(
     target: &xin_graph::Target,
     targets: &[String],
     budget: xin_graph::Budget,
+    workers: Option<&Workers>,
     quiet: bool,
     allowed: &Allowed,
 ) -> Res<ExitCode> {
@@ -123,6 +126,7 @@ fn dry_run(
         exit: None,
         plan: Some(&plan),
         impure: Some(&impure),
+        workers,
     };
     let version = Version {
         graph: Arc::new(graph.clone()),
@@ -150,7 +154,10 @@ fn dry_run(
     let eval = eval.expect("one version, evaluated");
     let ids: Vec<String> = eval.nodes.iter().map(|(id, _)| id.clone()).collect();
     let walls = xin_graph::eval::expected_walls(store, graph, &ids);
-    let report = Report::new(store, graph, &eval, &plan.sources(), &walls);
+    let mut report = Report::new(store, graph, &eval, &plan.sources(), &walls);
+    if let Some(w) = workers {
+        report.placed(store, graph, &eval, w)?;
+    }
     if !quiet {
         for l in &report.lines {
             println!("{}", style::status(l));
@@ -246,9 +253,78 @@ struct Report {
     held: usize,
     /// The runs of impure jobs going on in the store.
     running: Vec<xin_store::Running>,
+    /// Per worker (D-211): the jobs that would run there, the bytes they would need sent, and how
+    /// many jobs of it (also those that wait) need something that isn't here yet.
+    placed: BTreeMap<String, (usize, u64, usize)>,
 }
 
 impl Report {
+    /// What the jobs that would run on workers would send: at most, as a worker isn't asked what
+    /// it has.
+    fn placed(
+        &mut self,
+        store: &Store,
+        graph: &xin_graph::Graph,
+        eval: &Evaluation,
+        workers: &Workers,
+    ) -> Res<()> {
+        let status: BTreeMap<&str, &Status> =
+            eval.nodes.iter().map(|(id, s)| (id.as_str(), s)).collect();
+        let mut needs: BTreeMap<usize, (BTreeSet<Oh>, BTreeSet<NixPath>)> = BTreeMap::new();
+        for id in self.run.iter().chain(&self.again) {
+            let Some(site) = workers.of(graph, id) else {
+                continue;
+            };
+            let (objects, nix) = needs.entry(site).or_default();
+            let mut unknown = false;
+            for dep in graph.nodes[id.as_str()].deps() {
+                match status.get(dep) {
+                    Some(Status::Resolved { path, .. }) => _ = nix.insert(path.clone()),
+                    Some(st) => match outputs(st) {
+                        outs if !outs.is_empty() && outs.iter().all(|oh| store.available(oh)) => {
+                            objects.extend(outs);
+                        }
+                        // Made there, it needn't go there.
+                        _ => unknown |= workers.of(graph, dep) != Some(site),
+                    },
+                    None => unknown = true,
+                }
+            }
+            let name = workers.sites[site].name().to_owned();
+            let p = self.placed.entry(name).or_default();
+            p.0 += 1;
+            p.2 += usize::from(unknown);
+        }
+        for (id, _) in eval
+            .nodes
+            .iter()
+            .filter(|(_, st)| matches!(st, Status::Unknown { .. }))
+        {
+            if let Some(site) = workers.of(graph, id) {
+                let name = workers.sites[site].name().to_owned();
+                self.placed.entry(name).or_default().2 += 1;
+            }
+        }
+        for (site, (roots, mut nix)) in needs {
+            let objects = store.closure(roots).pass()?;
+            let mut bytes = 0;
+            for oh in &objects {
+                if let Some(Value::Int(n)) = store.manifest(oh).pass()?.get("size") {
+                    bytes += *n as u64;
+                }
+                nix.extend(store.nix_refs(oh).pass()?);
+            }
+            // A path that isn't imported yet is left out.
+            nix.retain(|p| matches!(store.nix_import(p), Ok(Some(_))));
+            for p in store.nix_closure(nix).pass()? {
+                bytes += store.nix_import(&p).pass()?.map_or(0, |r| r.nar_size);
+            }
+            let p = self.placed.entry(workers.sites[site].name().to_owned());
+            p.or_default().1 = bytes;
+        }
+        Ok(())
+    }
+
     fn new(
         store: &Store,
         graph: &xin_graph::Graph,
@@ -291,16 +367,7 @@ impl Report {
         sources: &BTreeMap<Oh, Source>,
         walls: &BTreeMap<String, u64>,
     ) -> Option<(&'static str, String)> {
-        let outputs: Vec<Oh> = match st {
-            Status::Cached { outputs, .. } | Status::Known { outputs, .. } => {
-                outputs.values().copied().collect()
-            }
-            Status::Fetched { oh, .. } => vec![*oh],
-            Status::Ingested { oh, .. }
-            | Status::Written { oh, .. }
-            | Status::Referenced { oh, .. } => vec![*oh],
-            _ => vec![],
-        };
+        let outputs = outputs(st);
         // How its outputs would come, if they would.
         let brought: Vec<&Source> = outputs.iter().filter_map(|oh| sources.get(oh)).collect();
         if let Some(first) = brought.first() {
@@ -477,6 +544,16 @@ impl Report {
             };
             out.push(format!("run {}{before}", jobs(self.run.len())));
         }
+        for (name, (n, bytes, unknown)) in &self.placed {
+            let more = match unknown {
+                0 => String::new(),
+                n => format!(", and what isn't here yet for {}", jobs(*n)),
+            };
+            out.push(format!(
+                "of these, run {n} on {name}, sending at most {}{more}",
+                human(*bytes)
+            ));
+        }
         if self.fetch > 0 {
             out.push(format!("fetch {}", nodes(self.fetch)));
         }
@@ -539,6 +616,20 @@ impl Report {
         } else {
             0
         }
+    }
+}
+
+/// The objects a node's status names.
+fn outputs(st: &Status) -> Vec<Oh> {
+    match st {
+        Status::Cached { outputs, .. } | Status::Known { outputs, .. } => {
+            outputs.values().copied().collect()
+        }
+        Status::Fetched { oh, .. }
+        | Status::Ingested { oh, .. }
+        | Status::Written { oh, .. }
+        | Status::Referenced { oh, .. } => vec![*oh],
+        _ => vec![],
     }
 }
 
@@ -658,6 +749,61 @@ mod tests {
 
     fn planned(what: Planned) -> Status {
         Status::Planned { ih: None, what }
+    }
+
+    /// What is here counts once per worker, with its closure; what two jobs there share too.
+    #[test]
+    fn what_a_worker_would_be_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::init(&tmp.path().join("store"), Default::default()).unwrap();
+        let put = |text: &str| {
+            let st = store.stage().unwrap();
+            fs::create_dir(st.payload()).unwrap();
+            fs::write(st.payload().join("f"), text).unwrap();
+            store.commit(&st, &Default::default()).unwrap().oh
+        };
+        let big = put(&"x".repeat(3000));
+        let user = put(&format!("{}{big}", "y".repeat(1000)));
+        let size = |oh: &Oh| match store.manifest(oh).unwrap()["size"] {
+            Value::Int(n) => n as u64,
+            _ => panic!(),
+        };
+        let job = |id: &str, input: &str| {
+            format!(
+                r#""{id}": {{"kind": "build", "drv": {{"base": "b", "inputs": {{"i": "{input}"}}, "script": "{id}"}}}}"#
+            )
+        };
+        let graph = xin_graph::parse(&format!(
+            r#"{{"xin": 1, "nodes": {{"b": {{"kind": "literal", "drv": {{"files": {{"f": "b"}}}}}}, "u": {{"kind": "literal", "drv": {{"files": {{"f": "u"}}}}}}, {}, {}, {}}}}}"#,
+            job("w/1", "u"),
+            job("w/2", "u"),
+            job("here", "u"),
+        ))
+        .unwrap();
+        let written = |oh| Status::Written { oh, new: false };
+        let eval = Evaluation {
+            nodes: vec![
+                ("b".into(), written(big)),
+                ("u".into(), written(user)),
+                ("w/1".into(), planned(Planned::Run)),
+                ("w/2".into(), planned(Planned::Run)),
+                ("here".into(), planned(Planned::Run)),
+            ],
+            ..Evaluation::default()
+        };
+        let worker = xin_graph::worker::Worker::new("big", || unreachable!("not asked"));
+        let workers = Workers {
+            sites: vec![&worker],
+            on: vec![(xin_graph::glob::glob_matcher("w/*").unwrap(), 0)],
+        };
+        let mut r = Report::new(&store, &graph, &eval, &BTreeMap::new(), &BTreeMap::new());
+        r.placed(&store, &graph, &eval, &workers).unwrap();
+        assert_eq!(r.placed["big"], (2, size(&big) + size(&user), 0));
+        let line = r.summary().into_iter().find(|l| l.contains("big")).unwrap();
+        assert!(
+            line.starts_with("of these, run 2 on big, sending at most 4."),
+            "{line}"
+        );
     }
 
     /// Two of each, so that a count is neither 0 nor 1.

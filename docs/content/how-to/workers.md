@@ -1,0 +1,86 @@
+---
+title: Run jobs on another machine
+weight: 22
+---
+
+# Run jobs on another machine
+
+A *worker* is a machine you reach over ssh that runs jobs for your build: a bigger one, say.
+It only computes. Inputs are sent there, results come back into your store, and what stays on
+the worker is a cache that can go at any time.
+
+## Set up the worker
+
+It needs the same version of xin as yours, on the `PATH` of a command run over ssh, and what
+xin needs anywhere ([Set up a machine](../install/)). On NixOS:
+
+```nix
+{
+  imports = [ xin.nixosModules.default ];
+  programs.xin.enable = true;
+  services.openssh.enable = true;
+  # Log in with a key: xin never asks for a password.
+  users.users.you.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAA… you@laptop" ];
+}
+```
+
+It doesn't need Nix: the Nix paths your jobs use are sent like other inputs. Check that
+`ssh bigbox xin --version` works without a question.
+
+## Name it
+
+In `~/.config/xin/workers.toml` on your machine, a table for each worker:
+
+```toml
+[bigbox]
+ssh = "bigbox"           # the host, as ssh takes it: also you@host, or a name from ~/.ssh/config
+dir = "/scratch/you/xin" # xin makes it, and empties it: a directory of its own
+# cpus = 64              # use at most this many
+# memory = "400G"        # reserve at most this much
+# cache = "100G"         # keep at most this much between builds; "0": nothing
+```
+
+The project knows nothing about it: a graph is the same wherever its jobs run, and so are
+their results.
+
+## Say what runs there
+
+```console
+$ xin build --on bigbox='align/*'
+built     align/s1  oh_5e0c…  814.2s  (on bigbox)
+built     align/s2  oh_91ab…  790.6s  (on bigbox)
+built     report    oh_77d3…  2.1s
+bigbox: 2 jobs, 31.4 GiB sent, 12.0 GiB received
+```
+
+`--on` can be repeated; the first glob that matches a job counts. `xin watch` takes it too.
+The rest runs here, at the same time. A worker has CPUs and memory of its own: `-j` and
+`--memory` are about your machine, and `cpus="all"` on a worker means all of the worker's.
+
+These always run on your machine: ingests, Nix nodes, downloads,
+[jobs with network access](../network-jobs/), and what the graph program builds for itself.
+A job with a [prelude](../fork-hosts/) runs on a worker without sharing it.
+
+## How much is sent
+
+`xin build -n --on bigbox='align/*'` says how much the jobs there would be sent at most. It
+doesn't ask the worker, which may have some of it.
+
+- An input is sent once, however many jobs use it, and what was made there isn't sent back. In
+  the next build it may still be in the worker's cache.
+- Results are brought here before the jobs that use them start, also if those run on the
+  same worker. Files that only one job after it needs are best made in the same job.
+- Data is compressed while that is faster than sending it as it is. There is nothing to set.
+
+`xin job show` has what each run moved.
+
+## When something goes wrong
+
+- **A job fails:** its logs are here, as always. What it wrote is not, so to look around in its
+  sandbox (`xin job enter`), run it here: build it without `--on`.
+- **The worker can't be reached,** or the connection is lost: the jobs that were there fail, and
+  the rest goes on. The next build runs them again.
+- **You press Ctrl-C:** the jobs there are killed.
+
+Two builds can use one worker at a time, also from different machines, each with the same `dir`.
+They don't know of each other's jobs, so together they may ask for more CPUs than there are.

@@ -3,10 +3,12 @@
 //! marks.
 
 pub mod client;
+pub mod mux;
 pub mod proto;
 pub mod push;
 pub mod server;
 pub mod sign;
+pub mod wire;
 
 pub use client::{FetchError, Fetched, Hit, Lookup, Remote, default_marks_dir};
 pub use proto::ObjectInfo;

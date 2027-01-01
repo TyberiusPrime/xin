@@ -12,6 +12,7 @@ use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed, pa
 use super::estimates::Learned;
 use super::{Context, ImpureEvent, NodeResult, Settled, Status, check, failed_ih};
 use crate::format::{BuildNode, InputExpr, RefExpr};
+use crate::world::{Need, Site};
 
 /// A build node whose inputs are known: its job and IH.
 #[derive(Clone)]
@@ -142,17 +143,29 @@ pub(super) fn before_run(
     Err(Box::new(Ok((cached, Some(value)))))
 }
 
-/// Run a build that missed, pinned to `cpus` (on a task's thread).
+/// Where a build runs.
+pub(super) enum Place<'a> {
+    /// Here, pinned to these CPUs.
+    Here(Vec<usize>),
+    /// On a worker (D-211), which has CPUs of its own. `started`: to call when it starts.
+    There {
+        site: &'a dyn Site,
+        need: Need,
+        started: Box<dyn Fn() + Send + 'a>,
+    },
+}
+
+/// Run a build that missed (on a task's thread).
 pub(super) fn build_task(
     cx: &Context,
     forbidden: &[Forbidden],
     r: Box<Ready>,
     b: &BuildNode,
-    cpus: Vec<usize>,
+    place: Place,
     snapshot: Option<Snap>,
     cancel: Arc<AtomicBool>,
 ) -> Built {
-    let (result, oom, used) = run_build_node(cx, forbidden, &r, b, cpus, snapshot, cancel);
+    let (result, oom, used) = run_build_node(cx, forbidden, &r, b, place, snapshot, cancel);
     let pin = match &result {
         Ok((Status::Built { outputs, .. }, _))
             if r.job.kind.by_output() && r.expected.is_none() =>
@@ -254,14 +267,14 @@ pub(super) fn build_job(
     }
 }
 
-/// Run a build that missed, pinned to `cpus`. The flag: it was killed by the OOM killer
+/// Run a build that missed. The flag: it was killed by the OOM killer
 /// although it declares no memory limit. Then what a successful run used.
 fn run_build_node(
     cx: &Context,
     forbidden: &[Forbidden],
     r: &Ready,
     b: &BuildNode,
-    cpus: Vec<usize>,
+    place: Place,
     snapshot: Option<Snap>,
     cancel: Arc<AtomicBool>,
 ) -> (NodeResult, bool, Option<Learned>) {
@@ -271,7 +284,10 @@ fn run_build_node(
         job_id: Some(r.id.clone()),
         group: Some(b.group(&r.id)),
         limits: Limits {
-            cpus,
+            cpus: match &place {
+                Place::Here(cpus) => cpus.clone(),
+                Place::There { .. } => vec![],
+            },
             memory_bytes: b.resources.memory_bytes,
             pids: b.resources.pids,
         },
@@ -296,7 +312,7 @@ fn run_build_node(
                 .is_some_and(|c| c.load(Ordering::Relaxed))
         {}
     }
-    let result = run_build_inner(cx, r, b, hints, &oom, &used);
+    let result = run_build_inner(cx, r, b, &place, hints, &oom, &used);
     (result, oom.get(), used.get())
 }
 
@@ -326,6 +342,7 @@ fn run_build_inner(
     cx: &Context,
     r: &Ready,
     b: &BuildNode,
+    place: &Place,
     hints: Hints,
     oom: &std::cell::Cell<bool>,
     used: &std::cell::Cell<Option<Learned>>,
@@ -350,7 +367,15 @@ fn run_build_inner(
         Err(why) => return failed_ih(Some(ih), why),
     };
     let hints_check = hints.check.is_some();
-    let o = match cx.sup.run_build_into(cx.store, target, &r.job, &hints) {
+    let ran = match place {
+        Place::Here(_) => cx.sup.run_build_into(cx.store, target, &r.job, &hints),
+        Place::There {
+            site,
+            need,
+            started,
+        } => site.run(cx.store, target, &r.job, &hints, need, started),
+    };
+    let o = match ran {
         Ok(o) => o,
         Err(e) if matches!(e.current_context(), xin_sandbox::exec::ExecError::Store(_)) => {
             return Err(passed_as::<StoreError, _, _>(e));

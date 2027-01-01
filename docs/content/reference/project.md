@@ -158,5 +158,6 @@ line, unless their page says otherwise.
 |---|---|
 | `NO_COLOR` | no colour in the output, as `--color never` |
 | `COMPLETE` | `bash`, `zsh` or `fish`: print the shell completion script |
-| `XIN_SSH` | the command used instead of `ssh` by `xin push` |
+| `XIN_SSH` | the command used instead of `ssh` by `xin push` and `xin build --on` |
+| `XIN_WORKERS_FILE` | the file that names the [workers](../../how-to/workers/), instead of `~/.config/xin/workers.toml` |
 | `XIN_LINK_PREFIX` | `<from>=<to>[:…]`: rewrites paths in the terminal's clickable links, for a terminal that sees the files elsewhere (over sshfs, say) |

@@ -1196,6 +1196,7 @@ fn run(
                 exit: None,
                 plan: None,
                 impure: None,
+                workers: None,
             };
             let version = xin_graph::eval::Version {
                 graph: std::sync::Arc::new(sc.graph.clone()),

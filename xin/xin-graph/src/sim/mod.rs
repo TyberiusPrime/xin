@@ -494,6 +494,7 @@ impl World {
             exit: None,
             plan: None,
             impure: Some(&impure),
+            workers: None,
         };
         let knowable = self.knowable(store, &first.graph, &lock, attached, &tiers)?;
         let mut versions = vec![];
@@ -583,6 +584,7 @@ impl World {
             exit: None,
             plan: Some(&plan),
             impure: Some(&impure),
+            workers: None,
         };
         let mut eval = None;
         simulate(

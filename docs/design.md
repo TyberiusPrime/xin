@@ -6386,9 +6386,18 @@ protected, and the next run sends what is gone.
 - **Compression only where it pays:** at 10 Gbit/s zstd is slower than the link, and BAM and FASTQ.gz don't
   shrink at any speed. Each channel tries a block now and then, and compresses while the time the link
   saves is more than the time zstd takes. The link's speed is measured, never configured.
-- **`xin build -n`** says how much a placed job would send (at most: it doesn't ask the worker).
+- **`xin build -n`** says how much the placed jobs would send (at most: it doesn't ask the worker).
 
-**Order of work.** (1) The above. (2) *Dependents before the download:* a job whose inputs were made on its
+**In the code** (step 1, implemented): `xin-remote/src/mux.rs` (the channels, flow control, compression) and
+`wire.rs` (the messages and transfers of objects, which `xin push` uses too), `xin-graph/src/worker/` (the two
+ends: `client.rs`, `server.rs` with the cache), `world::Site` (what the evaluator sees of a worker; placed jobs
+skip its admission), `xin-cli/src/workers.rs` (`workers.toml`, `--on`, `ssh`). Two guards not foreseen above:
+- A worker's directory has a marker file, `xin-worker`, and only a store with one is served: cleaning
+  deletes everything that isn't used, which must not happen to a project's store named by mistake.
+- A worker checks that the recipe it parsed gives the IH it was sent. Another version of xin, whose sandbox
+  may differ, would otherwise run another job than the one the result is claimed for.
+
+**Order of work.** (1) The above (done). (2) *Dependents before the download:* a job whose inputs were made on its
 worker needn't wait until they are home, and `ephemeral` outputs needn't come at all unless a job here
 needs them: a result is then known before its bytes are here (D-146), and the worker is one more
 source of them. (3) *Results survive a lost connection:* a job goes on, and its result, never evicted,

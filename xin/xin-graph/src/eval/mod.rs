@@ -428,6 +428,8 @@ pub struct Context<'a> {
     pub plan: Option<&'a Plan>,
     /// The impure jobs that run (D-197).
     pub impure: Option<&'a Impure<'a>>,
+    /// Other machines, and the jobs that run there (D-211).
+    pub workers: Option<&'a crate::worker::Workers<'a>>,
 }
 
 /// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current

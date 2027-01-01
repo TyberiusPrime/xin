@@ -17,6 +17,7 @@ use fs_err as fs;
 use xin_graph::eval::{Carried, EvalError, Version};
 use xin_graph::results::Live;
 use xin_graph::snapshot::ProgramBuilds;
+use xin_graph::worker::Workers;
 use xin_graph::{Evaluation, Graph, Status};
 use xin_store::{Ih, LockFile, Oh, Pass, Report, Snap, Store};
 
@@ -24,6 +25,7 @@ use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
 use crate::program::{Loaded, load, run_program};
 use crate::util::{parse_memory, supervisor};
+use crate::workers::{OnArgs, Placed};
 use crate::{Res, complete, err, interrupt, job, keys, log, snapshot, statusbar, style, watch};
 use xin_sandbox::JobKind;
 use xin_sandbox::cgroup::Supervisor;
@@ -52,6 +54,8 @@ pub(crate) struct BuildArgs {
     /// is available now).
     #[arg(long, value_parser = parse_memory)]
     memory: Option<u64>,
+    #[command(flatten)]
+    on: OnArgs,
     /// Show only the jobs that did something or went wrong: no cache hits, no leaves
     /// that were already there, and no summary unless something failed.
     #[arg(short, long)]
@@ -104,6 +108,8 @@ pub(crate) struct RunArgs {
     /// Only say what would be done, as for `build`.
     #[arg(short = 'n', long)]
     dry_run: bool,
+    #[command(flatten)]
+    on: OnArgs,
 }
 
 /// `xin watch`'s arguments.
@@ -124,15 +130,26 @@ pub(crate) struct WatchArgs {
     memory: Option<u64>,
     #[command(flatten)]
     allow: AllowArgs,
+    #[command(flatten)]
+    on: OnArgs,
 }
 
 /// `xin build`.
 pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool) -> Res<ExitCode> {
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
     let allowed = Allowed::new(&a.allow.run)?;
+    let placed = Placed::new(&a.on)?;
     if a.dry_run {
         let file = a.file.as_deref();
-        return crate::plan::plan(cx, file, &a.targets, budget, a.quiet, &allowed);
+        return crate::plan::plan(
+            cx,
+            file,
+            &a.targets,
+            budget,
+            placed.workers().as_ref(),
+            a.quiet,
+            &allowed,
+        );
     }
     let how = How {
         watching: false,
@@ -140,17 +157,34 @@ pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool) -> Res<ExitCode> 
         show_status,
         profile: a.profile,
     };
-    run(cx, a.file.as_deref(), &a.targets, budget, how, &allowed)
+    run(
+        cx,
+        a.file.as_deref(),
+        &a.targets,
+        budget,
+        &placed,
+        how,
+        &allowed,
+    )
 }
 
 /// `xin run` (D-197).
 pub(crate) fn run_impure(cx: &Ctx, a: RunArgs, show_status: bool) -> Res<ExitCode> {
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
     let allowed = Allowed::new(&a.jobs)?;
+    let placed = Placed::new(&a.on)?;
     let targets = allowed.jobs();
     let file = a.file.as_deref();
     if a.dry_run {
-        return crate::plan::plan(cx, file, &targets, budget, a.quiet, &allowed);
+        return crate::plan::plan(
+            cx,
+            file,
+            &targets,
+            budget,
+            placed.workers().as_ref(),
+            a.quiet,
+            &allowed,
+        );
     }
     let how = How {
         watching: false,
@@ -158,7 +192,7 @@ pub(crate) fn run_impure(cx: &Ctx, a: RunArgs, show_status: bool) -> Res<ExitCod
         show_status,
         profile: false,
     };
-    let code = run(cx, file, &targets, budget, how, &allowed)?;
+    let code = run(cx, file, &targets, budget, &placed, how, &allowed)?;
     if let Ok(store) = cx.open_to_read() {
         allowed.outdated(&store)?;
     }
@@ -168,6 +202,7 @@ pub(crate) fn run_impure(cx: &Ctx, a: RunArgs, show_status: bool) -> Res<ExitCod
 /// `xin watch`.
 pub(crate) fn watch(cx: &Ctx, a: WatchArgs, show_status: bool) -> Res<ExitCode> {
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
+    let placed = Placed::new(&a.on)?;
     let how = How {
         watching: true,
         quiet: false,
@@ -175,7 +210,15 @@ pub(crate) fn watch(cx: &Ctx, a: WatchArgs, show_status: bool) -> Res<ExitCode> 
         profile: false,
     };
     let allowed = Allowed::new(&a.allow.run)?;
-    run(cx, a.file.as_deref(), &a.targets, budget, how, &allowed)
+    run(
+        cx,
+        a.file.as_deref(),
+        &a.targets,
+        budget,
+        &placed,
+        how,
+        &allowed,
+    )
 }
 
 /// `xin eval`: run the program, write its graph. `profile`: under Python's profiler (D-131).
@@ -504,6 +547,7 @@ impl<'a> Rounds<'a> {
             plan: None,
             // The program reads nothing that comes from one (D-197).
             impure: None,
+            workers: None,
         };
         let first = version_of(g, export)?;
         // A status of its own: the build's line keeps counting the build's jobs.
@@ -538,6 +582,7 @@ impl<'a> Rounds<'a> {
             rounds: None,
             for_program: true,
             home,
+            workers: None,
         };
         let r = xin_graph::eval::evaluate_versions(
             &ecx,
@@ -648,6 +693,7 @@ fn run(
     file: Option<&Path>,
     targets: &[String],
     budget: xin_graph::Budget,
+    placed: &Placed,
     how: How,
     allowed: &Allowed,
 ) -> Res<ExitCode> {
@@ -742,6 +788,7 @@ fn run(
             Err(error) => Err(l.unusable(error)),
         }
     };
+    let workers = placed.workers();
     let mut profile = how.profile;
     // Once, but for `xin watch` when the graph declares other stores or remotes: what is open
     // stays so for a whole evaluation, so it starts again with those (D-53).
@@ -807,6 +854,7 @@ fn run(
             exit: Some(&interrupt::EXIT),
             plan: None,
             impure: Some(&impure),
+            workers: workers.as_ref(),
         };
         // The snapshot first: every job then started knows where it comes from (D-53).
         let (snap, _) = xin_graph::snapshot::begin(
@@ -883,6 +931,7 @@ fn run(
             rounds: Some(&rounds),
             for_program: false,
             home: &root,
+            workers: workers.as_ref(),
         };
         let result = xin_graph::eval::evaluate_versions(
             &ecx,
@@ -920,6 +969,11 @@ fn run(
     };
     drop(keys);
     drop(bar);
+    if !how.quiet {
+        for l in placed.summary() {
+            println!("{l}");
+        }
+    }
     Ok(if interrupted {
         ExitCode::from(130)
     } else if failed {
@@ -989,6 +1043,8 @@ struct Progress<'a> {
     /// The project root the stores know us by: `root`, but for a nested project's (D-205), which
     /// gets no view either.
     home: &'a Path,
+    /// The workers jobs may run on (D-211).
+    workers: Option<&'a Workers<'a>>,
 }
 
 impl Progress<'_> {
@@ -1495,6 +1551,10 @@ impl Progress<'_> {
                     }
                     _ => String::new(),
                 };
+                let there = self
+                    .ran_on(id)
+                    .map(|w| format!("  (on {w})"))
+                    .unwrap_or_default();
                 // For the program: the ih, which finds this run when no snapshot has it (D-153).
                 let ih = if self.for_program {
                     format!(" (ih_{})", short(ih))
@@ -1504,7 +1564,7 @@ impl Progress<'_> {
                 status(
                     "built",
                     &format!(
-                        "{id}{ih}  {}  {:.1}s{into}{same}{conflict}",
+                        "{id}{ih}  {}  {:.1}s{there}{into}{same}{conflict}",
                         outs(outputs),
                         wall.as_secs_f64()
                     ),
@@ -1518,7 +1578,11 @@ impl Progress<'_> {
                 wall,
             } => self.failed(
                 id,
-                why,
+                // Without a record it didn't get to run there, and the error says so.
+                &match self.ran_on(id).filter(|_| record.is_some()) {
+                    Some(w) => format!("{} (on {w})", why.trim_end()),
+                    None => why.clone(),
+                },
                 ih.as_ref(),
                 kept.as_deref(),
                 record.as_deref(),
@@ -1569,6 +1633,12 @@ impl Progress<'_> {
             // Only a dry run (`xin build -n`, D-147) has these; it says them itself.
             Status::Planned { .. } | Status::Unknown { .. } => status(st.state(), id),
         })
+    }
+
+    /// The worker the job `id` ran on, if not here.
+    fn ran_on(&self, id: &str) -> Option<&str> {
+        let w = self.workers?;
+        Some(w.sites[w.of(&self.current.borrow(), id)?].name())
     }
 
     /// The `FAILED` block of a job ([`failed_block`]), where the current graph declared it.
