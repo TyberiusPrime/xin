@@ -1108,12 +1108,7 @@ fn worker_text(record: &BTreeMap<String, Value>) -> Option<String> {
         Some(Value::Int(n)) => crate::format::human(*n as u64),
         _ => "?".into(),
     };
-    Some(format!(
-        "{}  ({} sent, {} received)",
-        s(w, "name"),
-        bytes("sent_bytes"),
-        bytes("received_bytes")
-    ))
+    Some(format!("{}  ({} sent)", s(w, "name"), bytes("sent_bytes"),))
 }
 
 /// `xin job show` of job `job` with entry `j`, as snapshot `snap` has it (`None`: no snapshot

@@ -8,7 +8,8 @@
 //! its producer is made again; else what needs it fails, naming it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
@@ -17,6 +18,7 @@ use xin_store::{Ih, Oh, Pass, Report, Store, StoreError, passed_as};
 use super::build::Ready;
 use super::engine::{Done, Queued, Work};
 use super::{Context, EvalError, Evaluation, NodeResult, SoftMisses, Status, failed_status};
+use crate::world::{RemoteTier, Site};
 
 /// Downloads from one remote at once (D-47, D-50).
 const DOWNLOAD_SLOTS: usize = 2;
@@ -60,10 +62,15 @@ impl Maker {
     }
 }
 
-/// Missing objects and how they come (module docs). An object is downloaded once (with its
+/// Missing objects and how they come (module docs). Sources are numbered: the remotes, then the
+/// workers (D-211), which have the outputs made there. An object is downloaded once (with its
 /// closure), however many jobs wait for it.
 pub(super) struct Transfers {
-    /// Per object announced in a remote's lookup answer: the remotes that have it.
+    /// Remotes among the sources: the first ones.
+    remotes: usize,
+    /// Set once the workers' downloads are to end.
+    cancel: Arc<AtomicBool>,
+    /// Per object announced in a remote's lookup answer, or made at a worker: who has it.
     sources: HashMap<Oh, Vec<usize>>,
     /// Per object being downloaded: from which remote.
     downloading: HashMap<Oh, usize>,
@@ -114,19 +121,21 @@ pub(super) struct Transfers {
 }
 
 impl Transfers {
-    pub(super) fn new(remotes: usize) -> Self {
+    pub(super) fn new(remotes: usize, workers: usize) -> Self {
         Transfers {
+            remotes,
+            cancel: Arc::default(),
             sources: HashMap::new(),
             downloading: HashMap::new(),
             failures: HashMap::new(),
             producer: HashMap::new(),
             asked: HashMap::new(),
             probing: BTreeSet::new(),
-            queues: vec![VecDeque::new(); remotes],
+            queues: vec![VecDeque::new(); remotes + workers],
             placed: HashMap::new(),
             unplaced: BTreeMap::new(),
             to_claim: HashMap::new(),
-            running: vec![0; remotes],
+            running: vec![0; remotes + workers],
             waiters: HashMap::new(),
             pending: HashMap::new(),
             stats: BTreeMap::new(),
@@ -275,7 +284,7 @@ impl Transfers {
             self.queues[i].push_back(oh);
             return true;
         }
-        if self.can_probe(&oh, self.queues.len()) {
+        if self.can_probe(&oh, self.remotes) {
             self.probing.insert(oh);
             return true;
         }
@@ -383,7 +392,7 @@ impl Transfers {
         if let Some(by) = missing.iter().find_map(|oh| self.held.get(oh)) {
             return Some(After::Finish(Status::Held { by: by.clone() }, None));
         }
-        let remotes = self.queues.len();
+        let remotes = self.remotes;
         let lost: Vec<Oh> = missing
             .iter()
             .filter(|o| {
@@ -511,8 +520,26 @@ impl Transfers {
         m.jobs.extend(jobs.iter().cloned());
     }
 
-    /// Interrupted: nobody waits any more, and no new download starts.
+    /// Worker number `worker` made `outputs`, and has them.
+    pub(super) fn made_at(&mut self, worker: usize, outputs: &BTreeMap<String, Oh>) {
+        for oh in outputs.values() {
+            self.announced(*oh, self.remotes + worker);
+        }
+    }
+
+    /// The jobs that ran, and whose outputs are not here yet.
+    pub(super) fn coming(&self) -> Vec<String> {
+        let built = self
+            .pending
+            .iter()
+            .filter(|(_, (after, _))| matches!(after, After::Finish(Status::Built { .. }, _)));
+        built.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Interrupted: nobody waits any more, and no new download starts. What comes from a worker
+    /// stops: it goes away with this process.
     pub(super) fn stop(&mut self) {
+        std::mem::take(&mut self.cancel).store(true, Ordering::Relaxed);
         self.forget_jobs();
         for q in &mut self.queues {
             q.clear();
@@ -564,18 +591,21 @@ impl Transfers {
         e.unplaced = std::mem::take(&mut self.unplaced);
     }
 
-    /// The downloads that have a slot, as tasks to start.
+    /// The downloads that have a slot, as tasks to start; `remotes`: also those from remotes.
     pub(super) fn spawn<'a>(
         &mut self,
         cx: &'a Context<'a>,
         tx: &mpsc::Sender<Done>,
+        remotes: bool,
     ) -> Vec<super::engine::TaskFn<'a>> {
         let mut tasks: Vec<super::engine::TaskFn<'a>> = vec![];
         if let Some(plan) = cx.plan {
             return self.plan_downloads(cx, plan, tx);
         }
-        for (i, remote) in cx.remotes.iter().enumerate() {
-            while self.running[i] < DOWNLOAD_SLOTS
+        let first = if remotes { 0 } else { self.remotes };
+        for i in first..self.queues.len() {
+            let source = source(cx, i);
+            while self.running[i] < source.slots()
                 && let Some(oh) = self.queues[i].pop_front()
             {
                 self.running[i] += 1;
@@ -600,16 +630,21 @@ impl Transfers {
                     }
                     s
                 });
+                let cancel = self.cancel.clone();
                 tasks.push(Box::new(move || {
+                    let fetch = |s: &Store| match source {
+                        Source::Remote(r) => r.fetch_closure(s, oh),
+                        Source::Worker(w) => w.fetch(s, oh, &|| cancel.load(Ordering::Relaxed)),
+                    };
                     let result = match into {
-                        None => remote.fetch_closure(cx.store, oh),
-                        Some(s) => remote.fetch_closure(s, oh).and_then(|f| {
+                        None => fetch(cx.store),
+                        Some(s) => fetch(s).and_then(|f| {
                             if cx.store.glue_closure(s, &[oh]).pass()? {
                                 return Ok(f);
                             }
                             // Its GC took it as it came: the next source.
                             Err(Report::new(FetchError::Remote {
-                                name: remote.name().to_owned(),
+                                name: source.name().to_owned(),
                                 why: format!(
                                     "{oh} left {} before it was glued in",
                                     s.root().display()
@@ -681,14 +716,18 @@ impl Transfers {
         result: Result<Fetched, Report<FetchError>>,
     ) -> Result<Vec<(String, After)>, Report<EvalError>> {
         self.running[remote] -= 1;
-        let name = cx.remotes[remote].name();
+        let source = source(cx, remote);
+        let name = source.name();
         match result {
             Ok(f) => {
-                let t = self.stats.entry(name.to_owned()).or_default();
-                t.objects += f.objects;
-                t.bytes += f.bytes;
-                t.resumed += f.resumed;
-                t.received += f.received;
+                // A worker counts what it moves itself.
+                if let Source::Remote(_) = source {
+                    let t = self.stats.entry(name.to_owned()).or_default();
+                    t.objects += f.objects;
+                    t.bytes += f.bytes;
+                    t.resumed += f.resumed;
+                    t.received += f.received;
+                }
                 self.claim_arrived(cx)?;
                 Ok(self.arrived(oh))
             }
@@ -696,9 +735,16 @@ impl Transfers {
                 Err(passed_as::<StoreError, _, _>(e))
             }
             Err(e) => {
-                let why = format!(
-                    "needs {oh}, which is on remotes only; downloading it from {name} failed: {e}"
-                );
+                let why = match source {
+                    Source::Remote(_) => format!(
+                        "needs {oh}, which is on remotes only; downloading it from {name} failed: {e}"
+                    ),
+                    Source::Worker(_) => {
+                        format!(
+                            "needs {oh}, which worker {name} made; bringing it here failed: {e}"
+                        )
+                    }
+                };
                 Ok(self
                     .failed(oh, remote, why.clone())
                     .into_iter()
@@ -817,6 +863,40 @@ impl Transfers {
     }
 }
 
+/// Where an object is downloaded from.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Remote(&'a dyn RemoteTier),
+    Worker(&'a dyn Site),
+}
+
+/// Source number `i` (see [`Transfers`]).
+fn source<'a>(cx: &'a Context<'a>, i: usize) -> Source<'a> {
+    match cx.remotes.get(i) {
+        Some(r) => Source::Remote(*r),
+        None => Source::Worker(
+            cx.workers.expect("the sources after the remotes").sites[i - cx.remotes.len()],
+        ),
+    }
+}
+
+impl Source<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Source::Remote(r) => r.name(),
+            Source::Worker(w) => w.name(),
+        }
+    }
+
+    fn slots(&self) -> usize {
+        match self {
+            Source::Remote(_) => DOWNLOAD_SLOTS,
+            // One fills the link, the second lets a small output past a big one.
+            Source::Worker(_) => 2,
+        }
+    }
+}
+
 /// One job held by the jobs of both.
 fn both(a: Status, b: Status) -> Status {
     match (a, b) {
@@ -914,7 +994,7 @@ mod tests {
 
     #[test]
     fn a_job_goes_on_once_everything_it_needs_arrived() {
-        let mut t = Transfers::new(2);
+        let mut t = Transfers::new(2, 0);
         let (a, b) = (oh("a"), oh("b"));
         t.announced(a, 1);
         t.announced(b, 0);
@@ -936,7 +1016,7 @@ mod tests {
 
     #[test]
     fn objects_nothing_can_bring_fail_the_job_at_once() {
-        let mut t = Transfers::new(1);
+        let mut t = Transfers::new(1, 0);
         let Some(After::Finish(Status::Failed { why, .. }, None)) =
             t.need("j".into(), finish(), [oh("x")].into())
         else {
@@ -952,7 +1032,7 @@ mod tests {
 
     #[test]
     fn a_failed_download_tries_the_next_remote_then_gives_up() {
-        let mut t = Transfers::new(2);
+        let mut t = Transfers::new(2, 0);
         let a = oh("a");
         t.announced(a, 0);
         t.announced(a, 1);
@@ -1008,7 +1088,7 @@ mod tests {
         }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut t = Transfers::new(1);
+            let mut t = Transfers::new(1, 0);
             t.answered(0, &[ih], &answer);
             let _ = tx.send(t);
         });
@@ -1022,7 +1102,7 @@ mod tests {
     #[test]
     fn a_failed_download_asks_the_remotes_not_asked_yet() {
         // Resolution spec O-7: remote 0 had the hit, so remote 1 was never asked.
-        let mut t = Transfers::new(2);
+        let mut t = Transfers::new(2, 0);
         let (a, ih) = (oh("a"), Ih::new(Digest::of(b"ih")));
         t.answered(0, &[ih], &answer(ih, a));
         assert!(t.need("j".into(), finish(), [a].into()).is_none());
@@ -1039,7 +1119,7 @@ mod tests {
     #[test]
     fn a_known_object_is_asked_for_before_anyone_gives_up() {
         // D-146: known here, its bytes not: the remotes are asked for its producer.
-        let mut t = Transfers::new(1);
+        let mut t = Transfers::new(1, 0);
         let (a, ih) = (oh("a"), Ih::new(Digest::of(b"ih")));
         t.producer.insert(a, ih);
         assert!(t.need("j".into(), finish(), [a].into()).is_none());
@@ -1055,7 +1135,7 @@ mod tests {
 
     #[test]
     fn abandoned_jobs_fail_and_say_it_is_a_bug() {
-        let mut t = Transfers::new(1);
+        let mut t = Transfers::new(1, 0);
         let a = oh("a");
         t.announced(a, 0);
         assert!(t.need("j".into(), finish(), [a].into()).is_none());

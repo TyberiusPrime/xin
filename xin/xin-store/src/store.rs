@@ -1114,6 +1114,18 @@ impl Store {
                 return Err(Report::new(StoreError::OutputNotCommitted(*oh)));
             }
         }
+        self.claim_known(ih, outputs, exec)
+    }
+
+    /// [`Store::claim`], of outputs that needn't be here: a worker made them (D-211), and a result
+    /// is known without its bytes (D-146).
+    pub fn claim_known(
+        &self,
+        ih: &Ih,
+        outputs: &BTreeMap<String, Oh>,
+        exec: Option<&str>,
+    ) -> Result<ClaimOutcome> {
+        self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         let record = self.claim_record(ih, outputs, exec)?;
         let dst = self.claim_path(ih);
         let outcome = if self.put_immutable(&dst, &record)? {

@@ -83,14 +83,17 @@ pub struct Need {
     pub alone: bool,
     /// Where jobs wait, the highest starts first.
     pub priority: u64,
+    /// The result counts only with its outputs here. Otherwise it is known, and they stay there
+    /// until [`Site::fetch`] brings them.
+    pub bring: bool,
 }
 
 /// Another machine that runs jobs (D-211): a [`crate::worker::Worker`], or a simulated one.
 pub trait Site: Sync {
     fn name(&self) -> &str;
 
-    /// Run `job` there, once it has what it `need`s, and bring its record, logs and outputs here,
-    /// as if it had run here ([`Builder::run_build_into`]). `started`: called when it starts
+    /// Run `job` there, once it has what it `need`s, and bring its record and logs here (and its
+    /// outputs, if it says so), as if it had run here ([`Builder::run_build_into`]). `started`: called when it starts
     /// (it waited for its inputs or the machine before), with what an impure job has of that
     /// machine, a word each. Its holes (D-197) are opened there: `hints` has them as declared.
     fn run(
@@ -102,6 +105,17 @@ pub trait Site: Sync {
         need: &Need,
         started: &dyn Fn(Vec<String>),
     ) -> Result<Outcome, Report<ExecError>>;
+
+    /// Is `oh` there, as far as is known here? A job that runs there needs no copy of it here.
+    fn has(&self, oh: &Oh) -> bool;
+
+    /// Bring `oh`, which a job there made, into `store`, with its closure.
+    fn fetch(
+        &self,
+        store: &Store,
+        oh: Oh,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Fetched, Report<FetchError>>;
 }
 
 /// The builder of a dry run (D-147): the engine never asks it to run anything.

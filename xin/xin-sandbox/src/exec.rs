@@ -665,7 +665,7 @@ impl BuildJob {
     }
 
     /// Everything the job depends on directly: inputs and base.
-    fn all_refs(&self) -> Vec<Ref> {
+    pub fn all_refs(&self) -> Vec<Ref> {
         self.inputs
             .values()
             .flat_map(Input::refs)

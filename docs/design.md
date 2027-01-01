@@ -6367,7 +6367,7 @@ share the connection, each on a channel, with flow control per channel so that n
 - **Per job:** the inputs' closure goes up, Nix paths included (D-52's copy: only what is missing there,
   checked on arrival; the worker needs no Nix). It waits for CPUs and memory *there*, and runs as it
   would here (the same `run_build_into`, in the worker's scratch store). Its record, logs and
-  outputs come back, are checked, and the result is claimed at home. The record names the worker and the bytes moved.
+  outputs come back, are checked, and the result is claimed at home. The record names the worker and the bytes sent.
 - **Each worker has a budget of its own** (D-46, D-198), held by the worker: a job in transfer holds no
   CPU. The evaluator sends a few jobs ahead of the running ones, so the next inputs travel while
   the CPUs are busy. At most two transfers per direction at a time: a single stream fills the link, and
@@ -6403,10 +6403,23 @@ that a missing device costs no transfer, and with the job, to be opened when it 
 is printed here (`runs  gpu/hits  on bigbox  with: …`) and is in the record. The IH and the pin are made at home
 from the output. `Site::run`, `Holes::unopened`; test: `impure_jobs_get_the_holes_of_the_worker`.
 
-**Order of work.** (1) The above (done). (2) *Dependents before the download:* a job whose inputs were made on its
-worker needn't wait until they are home, and `ephemeral` outputs needn't come at all unless a job here
-needs them: a result is then known before its bytes are here (D-146), and the worker is one more
-source of them. (3) *Results survive a lost connection:* a job goes on, and its result, never evicted,
-waits for the next build. (4) Impure jobs on workers (D-197): a GPU only the worker has (done, before 2 and 3). (5) xin
-chooses the worker: a job too big for this machine, or one where
-`transfer + run there < wait + run here`.
+**Dependents before the download** (implemented). A result is known once its job ended: it is claimed at home
+without its bytes (`Store::claim_known`, D-146), and the worker is one more source of them, after the remotes
+in `Transfers`.
+- **Jobs on the same worker start at once** (`Sched::known`). The job itself is done, and is printed, when its
+  outputs are home; jobs here and on other workers wait for that. A result that conflicts starts nothing (D-22).
+- **`ephemeral` outputs only jobs use stay there** until a job that runs elsewhere needs them, and go with the worker. A
+  later build that needs them makes them again. Others always come, also those D-146 would leave at a remote:
+  a worker keeps nothing for us.
+- **If an output can't be fetched,** its job is made again (D-115, D-146). If only the connection was lost, it
+  is fetched once more over a new one: the worker's cache most likely has it.
+- **Outputs that come first, and are claimed after:** those of impure jobs (they can't be made again), of jobs that
+  are made again, and placed ones (D-43).
+- A drain (D-122) lets what was made come home; an interrupt doesn't.
+- Two outputs on their way may share what they refer to: the second waits for it, as uploads do.
+- Tests: `xin-graph/tests/worker.rs`, with random graphs and lost connections in `random_graphs_are_built`.
+
+**Order of work.** (1) The above (done). (2) *Dependents before the download* (done). (3) *Results survive a
+lost connection:* a job goes on, and its result, never evicted, waits for the next build. (4) Impure jobs on
+workers (D-197): a GPU only the worker has (done). (5) xin chooses the worker: a job too big for this machine,
+or one where `transfer + run there < wait + run here`.

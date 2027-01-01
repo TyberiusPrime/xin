@@ -9,7 +9,9 @@
 //! - → `{"run": …}` ([`Run`]) ← `{"arrived": true}`: all it needs is there ← `{"started": [word]}`
 //!   once it has its CPUs (the words: what an impure job has of the host) ← `{"ended": …}` ([`Ended`]); meanwhile → `{"cancel": true}` kills it;
 //! - ← `{"log": name, "bytes": n}` and the log, for both;
-//! - ← of a job that succeeded, its outputs, as the inputs went; ← `{"sent": true}`.
+//!
+//! The outputs stay there. On a channel of their own: → `{"get": [oh]}` ← them with their closure,
+//! as the inputs went, ← `{"sent": true}`.
 //!
 //! The first channel says hello: → `{"hello": 1}` ← `{"v": 1, "cpus", "memory", "xin"}`. An
 //! `{"error": why}` ends a channel.
@@ -56,6 +58,9 @@ pub enum WorkerError {
     /// An impure job asks for something of the host that isn't there (D-197).
     #[error("{0}")]
     Holes(String),
+    /// An input is neither here nor there any more.
+    #[error("its input {0} was only there, and the connection was lost since")]
+    Gone(Oh),
     #[error("could not connect: {0}")]
     Unreachable(String),
     #[error("it runs another xin ({0}): both sides need the same version")]
@@ -345,16 +350,19 @@ fn closure(
     Ok((objects, store.nix_closure(nix)?))
 }
 
-/// What a job binds: its inputs and base, with all they need.
+/// What a job binds: its inputs and base, with all they need; without the objects `but`.
 fn needs(
     store: &Store,
     job: &xin_sandbox::BuildJob,
+    but: &Objects,
 ) -> Result<(Objects, NixPaths), Report<StoreError>> {
     let refs = job.inputs.values().flat_map(Input::refs);
     let refs: Vec<_> = refs.chain([job.base.clone()]).collect();
     closure(
         store,
-        refs.iter().filter_map(|r| r.object()),
+        refs.iter()
+            .filter_map(|r| r.object())
+            .filter(|oh| !but.contains(oh)),
         refs.iter().filter_map(|r| r.nix().cloned()).collect(),
     )
 }

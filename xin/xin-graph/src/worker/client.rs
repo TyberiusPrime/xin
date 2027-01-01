@@ -8,18 +8,21 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use xin_remote::mux::{Channel, Mux};
-use xin_remote::wire::{PushError, Wanted, answer, msg, offer, read_msg, write_msg};
+use xin_remote::wire::{PushError, Wanted, answer, msg, offer, offered, read_msg, write_msg};
+use xin_remote::{FetchError, Fetched};
 use xin_sandbox::exec::{ExecError, Status};
-use xin_sandbox::{BuildJob, Hints, Outcome};
-use xin_store::{Ih, NixPath, Oh, Pass, Report, Store, StoreError, Value, from_value, human};
+use xin_sandbox::{BuildJob, Hints, Outcome, Ref};
+use xin_store::{
+    Ih, NixPath, Oh, Pass, Report, Store, StoreError, Value, from_value, human, passed_as,
+};
 
 use super::{Ended, NixPaths, Objects, PROTOCOL, Run, WorkerError, needs};
 use crate::world::{Need, Site};
 
 type Result<T, E = Report<WorkerError>> = std::result::Result<T, E>;
 
-/// Transfers at a time, in each direction: one fills the link, the second lets a small job past
-/// a big one.
+/// Uploads at a time (and downloads, which the evaluator counts): one fills the link, the second
+/// lets a small job past a big one.
 const TRANSFERS: usize = 2;
 /// A worker that couldn't be reached is tried again after this long.
 const AGAIN: Duration = Duration::from_secs(30);
@@ -38,6 +41,8 @@ pub struct Worker {
     name: String,
     connect: Connect,
     conn: Mutex<Conn>,
+    /// The latest connection: `conn` is locked as long as a new one is made.
+    latest: Mutex<Weak<Connection>>,
     sent: AtomicU64,
     received: AtomicU64,
     jobs: AtomicU64,
@@ -65,7 +70,6 @@ struct Connection {
     there: Mutex<There>,
     moved: Condvar,
     up: Slots,
-    down: Slots,
 }
 
 /// What the worker has, for this connection: what was offered and arrived there, or is on its way.
@@ -75,6 +79,8 @@ struct There {
     nix: NixPaths,
     objects_going: Objects,
     nix_going: NixPaths,
+    /// On their way here.
+    coming: Objects,
 }
 
 /// So many at a time.
@@ -111,6 +117,20 @@ impl Drop for Slot<'_> {
     fn drop(&mut self) {
         *lock(&self.0.free) += 1;
         self.0.changed.notify_one();
+    }
+}
+
+/// Objects on their way here, until it is dropped.
+struct Coming<'a> {
+    conn: &'a Connection,
+    objects: Objects,
+}
+
+impl Drop for Coming<'_> {
+    fn drop(&mut self) {
+        let mut t = lock(&self.conn.there);
+        t.coming.retain(|oh| !self.objects.contains(oh));
+        self.conn.moved.notify_all();
     }
 }
 
@@ -151,7 +171,6 @@ impl Connection {
             there: Mutex::default(),
             moved: Condvar::new(),
             up: Slots::new(TRANSFERS),
-            down: Slots::new(TRANSFERS),
         });
         let ch = conn.mux().open().pass()?;
         let hello = Value::object([("hello", Value::Int(PROTOCOL))]);
@@ -184,6 +203,24 @@ impl Connection {
             objects,
             nix,
             arrived: false,
+        }
+    }
+
+    /// Those of `objects` that `store` lacks come now, once none of them is on its way for
+    /// another output: outputs may share what they refer to.
+    fn coming(&self, store: &Store, mut objects: Objects) -> Coming<'_> {
+        let busy = |t: &mut There| {
+            objects.retain(|oh| !store.available(oh));
+            !t.coming.is_disjoint(&objects)
+        };
+        let mut t = self
+            .moved
+            .wait_while(lock(&self.there), busy)
+            .unwrap_or_else(|e| e.into_inner());
+        t.coming.extend(&objects);
+        Coming {
+            conn: self,
+            objects,
         }
     }
 }
@@ -234,6 +271,7 @@ impl Worker {
             name: name.into(),
             connect: Box::new(connect),
             conn: Mutex::new(Conn::No),
+            latest: Mutex::default(),
             sent: AtomicU64::new(0),
             received: AtomicU64::new(0),
             jobs: AtomicU64::new(0),
@@ -262,6 +300,7 @@ impl Worker {
         let opened = (self.connect)().pass().and_then(Connection::open);
         match opened {
             Ok(c) => {
+                *lock(&self.latest) = Arc::downgrade(&c);
                 *conn = Conn::Up(c.clone());
                 Ok(c)
             }
@@ -299,7 +338,17 @@ impl Worker {
                 return Err(unexpected(&m)).pass();
             }
         }
-        let (objects, nix) = needs(store, job).pass()?;
+        // What was made there and isn't here: all it needs is there too.
+        let mut only_there = Objects::new();
+        for oh in job.all_refs().iter().filter_map(Ref::object) {
+            if !store.available(&oh) {
+                if !lock(&conn.there).objects.contains(&oh) {
+                    return Err(Report::new(WorkerError::Gone(oh)));
+                }
+                only_there.insert(oh);
+            }
+        }
+        let (objects, nix) = needs(store, job, &only_there).pass()?;
         let mut going = Some(conn.going(&objects, &nix));
         let mut sent = 0;
         if let Some(g) = &going
@@ -385,37 +434,70 @@ impl Worker {
             }
         }
 
-        let mut received = 0;
-        if !ended.outputs.is_empty() {
-            let m = answer(&mut r).pass()?;
-            let Some(have) = m.get("have?") else {
-                return Err(unexpected(&m)).pass();
-            };
-            let _slot = conn.down.take();
-            let wanted = Wanted::answer(target, have, &mut w).pass()?;
-            loop {
-                if cancelled() {
-                    return Ok(never_ran(ih));
-                }
-                let m = answer(&mut r).pass()?;
-                match wanted.take(target, &m, &mut r).pass()? {
-                    Some(bytes) => received += bytes,
-                    None if m.contains_key("sent") => break,
-                    None => return Err(unexpected(&m)).pass(),
-                }
+        lock(&conn.there).objects.extend(ended.outputs.values());
+        if need.bring {
+            for oh in ended.outputs.values() {
+                match self.bring(target, *oh, &cancelled) {
+                    Err(_) if cancelled() => return Ok(never_ran(ih)),
+                    r => r?,
+                };
             }
-            self.received.fetch_add(received, Ordering::Relaxed);
-            if let Some(oh) = ended.outputs.values().find(|oh| !target.available(oh)) {
-                return Err(PushError::Protocol(format!("the output {oh} didn't come"))).pass();
-            }
-            // They are there, for the next job.
-            let made = target.closure(ended.outputs.values().copied()).pass()?;
-            lock(&conn.there).objects.extend(made);
         }
-        self.settle(store, target, job, ih, ended, (sent, received))
+        self.settle(store, target, job, ih, ended, sent, need.bring)
     }
 
-    /// Record the run and claim its result, as the sandbox does for a run here.
+    /// Bring `oh` here with its closure. If the connection is lost, it may still be in the
+    /// worker's cache: once more, on a new one.
+    fn bring(&self, store: &Store, oh: Oh, cancelled: &dyn Fn() -> bool) -> Result<Fetched> {
+        let conn = self.connection()?;
+        match self.bring_on(&conn, store, oh, cancelled) {
+            Err(_) if conn.mux().lost().is_some() && !cancelled() => {
+                self.bring_on(&*self.connection()?, store, oh, cancelled)
+            }
+            r => r,
+        }
+    }
+
+    fn bring_on(
+        &self,
+        conn: &Connection,
+        store: &Store,
+        oh: Oh,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Fetched> {
+        let ch = conn.mux().open().pass()?;
+        let mut w = BufWriter::new(&ch);
+        let mut r = CancellableRead { ch: &ch, cancelled };
+        write_msg(&mut w, &msg("get", &[oh]).pass()?).pass()?;
+        w.flush().pass()?;
+        let m = answer(&mut r).pass()?;
+        let Some(have) = m.get("have?") else {
+            return Err(unexpected(&m)).pass();
+        };
+        let _coming = conn.coming(store, offered(have).pass()?);
+        let wanted = Wanted::answer(store, have, &mut w).pass()?;
+        let mut got = Fetched::default();
+        loop {
+            let m = answer(&mut r).pass()?;
+            match wanted.take(store, &m, &mut r).pass()? {
+                Some(bytes) => {
+                    got.objects += 1;
+                    got.bytes += bytes;
+                    self.received.fetch_add(bytes, Ordering::Relaxed);
+                }
+                None if m.contains_key("sent") => break,
+                None => return Err(unexpected(&m)).pass(),
+            }
+        }
+        if !store.available(&oh) {
+            return Err(PushError::Protocol(format!("the output {oh} didn't come"))).pass();
+        }
+        Ok(got)
+    }
+
+    /// Record the run and claim its result, as the sandbox does for a run here; `here`: are its
+    /// outputs?
+    #[allow(clippy::too_many_arguments)]
     fn settle(
         &self,
         store: &Store,
@@ -423,7 +505,8 @@ impl Worker {
         job: &BuildJob,
         ih: Ih,
         ended: Ended,
-        (sent, received): (u64, u64),
+        sent: u64,
+        here: bool,
     ) -> Result<Outcome> {
         // An impure job is identified by its output (D-197).
         let identity = match ended.outputs.get("out") {
@@ -441,11 +524,7 @@ impl Worker {
                 if m.contains_key("failed") {
                     m.insert("failed".into(), Value::Null);
                 }
-                let worker = [
-                    ("name", Value::str(&self.name)),
-                    ("sent_bytes", n(sent)),
-                    ("received_bytes", n(received)),
-                ];
+                let worker = [("name", Value::str(&self.name)), ("sent_bytes", n(sent))];
                 m.insert("worker".into(), Value::object(worker));
                 store.put_exec_record(&ih, &Value::Object(m)).pass()?
             }
@@ -454,6 +533,7 @@ impl Worker {
         let status = match ended.failure {
             Some(f) => Status::Failed(f.into()),
             None => {
+                debug_assert!(here || std::ptr::eq(store, target));
                 let placed = target.header().store_id != store.header().store_id;
                 let outputs = ended.outputs;
                 let claim = if placed {
@@ -469,7 +549,10 @@ impl Worker {
                     claim
                 } else {
                     let by = (!record.is_empty()).then_some(record.as_str());
-                    store.claim(&ih, &outputs, by).pass()?
+                    match here {
+                        true => store.claim(&ih, &outputs, by).pass()?,
+                        false => store.claim_known(&ih, &outputs, by).pass()?,
+                    }
                 };
                 Status::Built { outputs, claim }
             }
@@ -507,6 +590,25 @@ impl<W: Write> Write for Cancellable<'_, W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+/// A reader that stops once what it reads is no longer wanted.
+struct CancellableRead<'a> {
+    ch: &'a Channel,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Read for CancellableRead<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if (self.cancelled)() {
+                return Err(io::Error::other("cancelled"));
+            }
+            if self.ch.ready(Duration::from_millis(50)) {
+                return (&mut &*self.ch).read(buf);
+            }
+        }
     }
 }
 
@@ -570,6 +672,30 @@ impl Site for Worker {
                     self.name
                 )))
             })
+    }
+
+    fn has(&self, oh: &Oh) -> bool {
+        let latest = lock(&self.latest).upgrade();
+        latest.is_some_and(|c| c.mux().lost().is_none() && lock(&c.there).objects.contains(oh))
+    }
+
+    fn fetch(
+        &self,
+        store: &Store,
+        oh: Oh,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Fetched, Report<FetchError>> {
+        self.bring(store, oh, cancelled).map_err(|e| {
+            // Our own store's errors (a full disk) are no reason to make it again.
+            if e.downcast_ref::<StoreError>().is_some() {
+                return passed_as::<StoreError, _, _>(e);
+            }
+            let why = e.to_string();
+            e.change_context(FetchError::Remote {
+                name: self.name.clone(),
+                why,
+            })
+        })
     }
 }
 

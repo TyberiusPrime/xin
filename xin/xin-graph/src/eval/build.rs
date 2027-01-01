@@ -89,6 +89,8 @@ pub(super) struct Built {
     pub(super) remake: Option<(BTreeMap<String, Oh>, String)>,
     /// An impure job's right to run (D-197), given up once its result is pinned.
     pub(super) alone: Option<xin_store::Alone>,
+    /// It ran at a worker, where its outputs still are (D-211).
+    pub(super) there: Option<Box<Ready>>,
 }
 
 impl Built {
@@ -104,6 +106,7 @@ impl Built {
             pin: None,
             remake,
             alone: None,
+            there: None,
         }
     }
 }
@@ -165,6 +168,7 @@ pub(super) fn build_task(
     snapshot: Option<Snap>,
     cancel: Arc<AtomicBool>,
 ) -> Built {
+    let stays = matches!(&place, Place::There { need, .. } if !need.bring);
     let (result, oom, used) = run_build_node(cx, forbidden, &r, b, place, snapshot, cancel);
     let pin = match &result {
         Ok((Status::Built { outputs, .. }, _))
@@ -177,12 +181,13 @@ pub(super) fn build_task(
     };
     let remake = r.remake.clone();
     Built {
-        result,
+        there: (stays && matches!(&result, Ok((Status::Built { .. }, _)))).then(|| r.clone()),
         oom: oom.then_some(r),
         used,
         pin,
         remake,
         alone: None,
+        result,
     }
 }
 

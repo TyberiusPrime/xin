@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use fs_err as fs;
 use xin_remote::mux::{Channel, Mux};
-use xin_remote::wire::{PushError, Wanted, msg, offer, read_msg, write_msg};
+use xin_remote::wire::{PushError, Wanted, dec, msg, offer, read_msg, write_msg};
 use xin_sandbox::exec::Status;
 use xin_sandbox::holes::Holes;
 use xin_sandbox::{BuildJob, Hints, Limits, Outcome};
@@ -85,7 +85,7 @@ struct Here<'a> {
 }
 
 impl Here<'_> {
-    /// One channel: a hello, or a job.
+    /// One channel: a hello, a job, or outputs to bring home.
     fn answer(&self, ch: &Channel) -> Result<()> {
         let (mut r, mut w) = (ch, BufWriter::with_capacity(256 << 10, ch));
         let gone = || PushError::Protocol("the other side hung up".into());
@@ -102,6 +102,13 @@ impl Here<'_> {
                 ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
             ]);
             write_msg(&mut w, &hello).pass()?;
+            return w.flush().pass();
+        }
+        if let Some(get) = m.get("get") {
+            let roots: Vec<Oh> = dec(get).pass()?;
+            let (objects, nix) = closure(self.store, roots, BTreeSet::new()).pass()?;
+            offer(self.store, &objects, &nix, &mut r, &mut w).pass()?;
+            write_msg(&mut w, &Value::object([("sent", Value::Bool(true))])).pass()?;
             return w.flush().pass();
         }
         if let Some(holes) = m.get("holes?") {
@@ -135,7 +142,7 @@ impl Here<'_> {
                 env!("CARGO_PKG_VERSION").into(),
             )));
         }
-        let (objects, nix) = super::needs(self.store, &job).pass()?;
+        let (objects, nix) = super::needs(self.store, &job, &Objects::new()).pass()?;
         {
             // A copied Nix path is an object too.
             let copies =
@@ -152,7 +159,7 @@ impl Here<'_> {
         let Some(out) = self.run(ch, &run, &job, &mut w)? else {
             return Ok(());
         };
-        self.send_back(&out, &mut r, &mut w)
+        self.send_back(&out, &mut w)
     }
 
     /// Run `job` once there is room. `None`: it was cancelled before.
@@ -223,12 +230,8 @@ impl Here<'_> {
         Ok(Some(out.pass()?))
     }
 
-    fn send_back(
-        &self,
-        out: &Outcome,
-        r: &mut impl Read,
-        w: &mut BufWriter<&Channel>,
-    ) -> Result<()> {
+    /// How it ended, with its logs. Its outputs are fetched from here if they are needed.
+    fn send_back(&self, out: &Outcome, w: &mut BufWriter<&Channel>) -> Result<()> {
         let (outputs, failure) = match &out.status {
             Status::Built { outputs, .. } => (outputs.clone(), None),
             Status::Failed(f) => (BTreeMap::new(), Some(FailureMsg::from(f))),
@@ -263,19 +266,13 @@ impl Here<'_> {
             write_msg(w, &Value::object(head)).pass()?;
             w.write_all(&text).pass()?;
         }
-        w.flush().pass()?;
-        if !outputs.is_empty() {
-            let (objects, nix) =
-                closure(self.store, outputs.values().copied(), BTreeSet::new()).pass()?;
-            self.used
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .extend(&objects);
-            offer(self.store, &objects, &nix, r, w).pass()?;
-            write_msg(w, &Value::object([("sent", Value::Bool(true))])).pass()?;
-            w.flush().pass()?;
-        }
-        Ok(())
+        // Before they are known to be here.
+        let (objects, _) =
+            closure(self.store, outputs.values().copied(), BTreeSet::new()).pass()?;
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        used.extend(objects);
+        drop(used);
+        w.flush().pass()
     }
 }
 

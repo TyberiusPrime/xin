@@ -238,6 +238,29 @@ impl Sched {
         }
     }
 
+    /// What `id` gives is known, though it isn't finished: its outputs are at a worker (D-211).
+    /// The builds that wait for it and nothing else unknown, and that `go`, start.
+    pub(super) fn known(
+        &mut self,
+        id: &str,
+        value: BTreeMap<String, Ref>,
+        go: impl Fn(&str) -> bool,
+    ) {
+        self.values.insert(id.to_owned(), value);
+        for d in self.dependents.get(id).cloned().unwrap_or_default() {
+            let node = &self.graph.nodes[&d];
+            if matches!(node, Node::Build(_))
+                && !self.begun.contains(&d)
+                && !self.held.contains(&d)
+                && node.deps().iter().all(|x| self.values.contains_key(*x))
+                && go(&d)
+            {
+                let s = self.start(&d);
+                debug_assert!(s.is_none(), "all it needs is known");
+            }
+        }
+    }
+
     /// Record a finished node and start what waited for it.
     pub(super) fn finish(
         &mut self,
@@ -249,9 +272,11 @@ impl Sched {
         let mut work = vec![(id, status, value)];
         while let Some((id, status, value)) = work.pop() {
             progress(&id, &status);
-            if let Some(v) = value {
-                self.values.insert(id.clone(), v);
-            }
+            match value {
+                Some(v) => self.values.insert(id.clone(), v),
+                // It was known, but its outputs can't be had after all.
+                None => self.values.remove(&id),
+            };
             let dependents = self.dependents.get(&id).cloned().unwrap_or_default();
             self.statuses.insert(id, status);
             for d in dependents {

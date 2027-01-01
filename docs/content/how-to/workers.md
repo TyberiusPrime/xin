@@ -88,18 +88,23 @@ doesn't ask the worker, which may have some of it.
 
 - An input is sent once, however many jobs use it, and what was made there isn't sent back. In
   the next build it may still be in the worker's cache.
-- Results are brought here before the jobs that use them start, also if those run on the
-  same worker. Files that only one job after it needs are best made in the same job.
+- Results are brought here. A job on the same worker that uses one doesn't wait for that: it starts
+  as soon as the result is made.
+- An [ephemeral](../free-space/) result stays there, unless a job on your machine or another worker
+  needs it, you asked for it, or a result that comes here contains its path. So mark big
+  intermediate files `ephemeral=True`, and give their jobs and those that use them to one worker. If
+  a later build needs such a result, its job runs again.
 - Data is compressed while that is faster than sending it as it is. There is nothing to set.
 
-`xin job show` has what each run moved.
+`xin job show` has what each run was sent.
 
 ## When something goes wrong
 
 - **A job fails:** its logs are here, as always. What it wrote is not, so to look around in its
   sandbox (`xin job enter`), run it here: build it without `--on`.
-- **The worker can't be reached,** or the connection is lost: the jobs that were there fail, and
-  the rest goes on. The next build runs them again.
+- **The worker can't be reached,** or the connection is lost: the jobs that were running there fail, and
+  the rest goes on. The next build runs them again. Results of jobs that had finished are fetched
+  over a new connection, if there is one again.
 - **You press Ctrl-C:** the jobs there are killed.
 
 Two builds can use one worker at a time, also from different machines, each with the same `dir`.

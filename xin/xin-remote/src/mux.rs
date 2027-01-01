@@ -217,7 +217,12 @@ impl Shared {
     }
 
     fn send(&self, kind: u8, channel: u32, payload: &[u8]) -> io::Result<()> {
-        self.frame(&mut lock(&self.out), kind, channel, payload)
+        let sent = self.frame(&mut lock(&self.out), kind, channel, payload);
+        if let Err(e) = &sent {
+            // Perhaps half of it went: nothing can follow.
+            self.lose(&e.to_string());
+        }
+        sent
     }
 
     /// The link's speed, smoothed.

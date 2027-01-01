@@ -370,7 +370,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             cancels: HashMap::new(),
             remakes: HashMap::new(),
             fatal: None,
-            transfers: Transfers::new(cx.remotes.len()),
+            transfers: Transfers::new(cx.remotes.len(), cx.workers.map_or(0, |w| w.sites.len())),
             twins: Twins::default(),
             after_twin: HashSet::new(),
             retried: BTreeSet::new(),
@@ -426,11 +426,16 @@ impl<'a, 'f> Engine<'a, 'f> {
                     }
                     // Fetches and downloads last: lookups, probes and remakes queue them.
                     self.spawn_fetches(scope);
-                    for task in self.transfers.spawn(self.cx, &self.tx) {
+                    for task in self.transfers.spawn(self.cx, &self.tx, true) {
                         self.spawn(scope, task);
                     }
                     self.reprioritize();
                     self.admit(scope);
+                } else if self.fatal.is_none() && self.interrupted.is_none() {
+                    // Draining: a job that ran at a worker has to bring its outputs (D-211).
+                    for task in self.transfers.spawn(self.cx, &self.tx, false) {
+                        self.spawn(scope, task);
+                    }
                 }
                 let idle = self.idle();
                 if idle
@@ -554,6 +559,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 cancelled.push(id);
             }
         }
+        cancelled.extend(self.transfers.coming());
         cancelled.sort();
         self.interrupted = Some(cancelled);
         self.queue.clear();
@@ -1078,7 +1084,12 @@ impl<'a, 'f> Engine<'a, 'f> {
         let Node::Build(b) = &graph.nodes[&ready.id] else {
             unreachable!()
         };
-        let missing = match absent(cx, job_objects(&ready.job).iter()) {
+        // What its worker has needn't come here for it (D-211).
+        let site = self.site_of(&ready.id);
+        let site = site.and_then(|s| Some(cx.workers?.sites[s]));
+        let needs = job_objects(&ready.job);
+        let needs = needs.iter().filter(|oh| !site.is_some_and(|s| s.has(oh)));
+        let missing = match absent(cx, needs) {
             Ok(m) => m,
             Err(e) => {
                 self.fatal.get_or_insert(e);
@@ -1249,6 +1260,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             let Work::Build(r) = q.work else {
                 unreachable!("leaves stay here")
             };
+            // An impure job can't be made again, others are made again to have the outputs here,
+            // and placed ones go to a store the worker doesn't know.
+            let bring = impure || r.remake.is_some() || r.store.is_some();
             let task = self.new_task();
             let started = false;
             self.placed.insert(
@@ -1267,6 +1281,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                     reserve: q.reserve,
                     alone: q.alone,
                     priority: q.priority,
+                    bring,
                 },
                 started: Box::new(move || {
                     let _ = tx.send(Done::Started(task));
@@ -1628,12 +1643,22 @@ impl<'a, 'f> Engine<'a, 'f> {
                 task,
                 id,
                 token,
-                built,
+                mut built,
             } => {
+                let site = self.placed.get(&task).map(|p| p.site);
+                let there = built.there.take().zip(site);
+                if let (Some((_, site)), Ok((Status::Built { outputs, .. }, _))) =
+                    (&there, &built.result)
+                {
+                    self.transfers.made_at(*site, outputs);
+                }
                 let Some(result) = self.build_ended(task, &id, token, built) else {
                     return;
                 };
-                (id, result)
+                match there {
+                    Some((ready, site)) => return self.made_there(id, result, &ready, site),
+                    None => (id, result),
+                }
             }
             Done::Download { oh, remote, result } => {
                 match self.transfers.downloaded(self.cx, oh, remote, result) {
@@ -1649,6 +1674,11 @@ impl<'a, 'f> Engine<'a, 'f> {
                 return;
             }
         };
+        self.settle(id, result);
+    }
+
+    /// `id` was evaluated: its status and what it gives.
+    fn settle(&mut self, id: String, result: NodeResult) {
         let result = check::result(self.cx, &mut self.run, &id, result);
         match result {
             Ok((s, v)) => self.finish(id, s, v),
@@ -1656,6 +1686,42 @@ impl<'a, 'f> Engine<'a, 'f> {
             Err(e) => {
                 self.fatal.get_or_insert(e);
             }
+        }
+    }
+
+    /// Build `id` ran at worker `site`, and its outputs are still there (D-211). It is done once
+    /// they are here; jobs that go to the same worker needn't wait for that. Those of an ephemeral
+    /// job that only builds need stay there, until one that runs here needs them.
+    fn made_there(&mut self, id: String, result: NodeResult, ready: &Ready, site: usize) {
+        let (s, v) = match result {
+            Ok((s, Some(v))) if s.ok() => (s, v),
+            // Another result than before: nothing may use it (D-22).
+            r => return self.settle(id, r),
+        };
+        let Status::Built { outputs, .. } = &s else {
+            return self.settle(id, Ok((s, Some(v))));
+        };
+        // If the worker is lost before they are needed.
+        self.transfers.can_make(ready, outputs);
+        let ephemeral = matches!(&self.run.graph().nodes[&id], Node::Build(b) if b.ephemeral);
+        if ephemeral && self.run.lazy.contains(&id) {
+            return self.settle(id, Ok((s, Some(v))));
+        }
+        let coming = match absent(self.cx, outputs.values()) {
+            Ok(a) => a,
+            Err(e) => {
+                self.fatal.get_or_insert(e);
+                return;
+            }
+        };
+        let after = After::Finish(s, Some(v.clone()));
+        if let Some(after) = self.transfers.need(id.clone(), after, coming) {
+            return self.proceed(id, after);
+        }
+        if let Some(workers) = self.cx.workers {
+            let graph = self.run.version.graph.clone();
+            let same = |d: &str| workers.of(&graph, d) == Some(site);
+            self.run.sched.known(&id, v, same);
         }
     }
 
@@ -1708,6 +1774,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             pin,
             remake,
             alone,
+            there: _,
         } = built;
         // Pinned whether or not this version still wants it (as for leaves).
         if let Some((key, oh)) = pin {

@@ -10,7 +10,9 @@ use fs_err as fs;
 use xin_graph::eval::{Impure, ImpureEvent};
 use xin_graph::sim::{Behaviour, Job, SimBuilder};
 use xin_graph::worker::{Link, Totals, Worker, Workers, clean, open, serve};
-use xin_graph::{Budget, Builder, Context, Evaluation, Graph, Status, evaluate_with, parse};
+use xin_graph::world::{Need, Site};
+use xin_graph::{Budget, Builder, Context, Evaluation, Graph, Node, Status, evaluate_with, parse};
+use xin_remote::{FetchError, Fetched};
 use xin_sandbox::exec::ExecError;
 use xin_sandbox::{BuildJob, Hints, Info, Outcome, Supervisor};
 use xin_store::{Oh, Report, Store, Value};
@@ -77,13 +79,99 @@ struct Setup {
     there: Arc<There>,
     worker: Worker,
     connections: Arc<AtomicUsize>,
+    wire: Wire,
+    drain: AtomicBool,
     /// The most jobs that ran, as the evaluator said (before an interrupt).
     load: Mutex<usize>,
     /// What was said of impure jobs.
     told: Mutex<Vec<String>>,
 }
 
-fn worker_at(dir: PathBuf, there: Arc<There>, cpus: usize, n: Arc<AtomicUsize>) -> Worker {
+type Pipe = Arc<Mutex<Option<std::io::PipeWriter>>>;
+
+/// What the latest connection writes to the worker, until it is cut.
+#[derive(Clone, Default)]
+struct Wire(Arc<Mutex<Pipe>>);
+
+struct WireEnd(Pipe);
+
+impl std::io::Write for WireEnd {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match &mut *self.0.lock().unwrap() {
+            Some(w) => w.write(buf),
+            None => Err(std::io::Error::other("cut")),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Wire {
+    fn cut(&self) {
+        self.0.lock().unwrap().lock().unwrap().take();
+    }
+}
+
+/// The worker, with something done before it runs a job or an output is brought.
+struct Via<'a> {
+    worker: &'a Worker,
+    run: &'a (dyn Fn(&Store, &BuildJob, &Hints) + Sync),
+    fetch: &'a (dyn Fn(Oh, &dyn Fn() -> bool) + Sync),
+}
+
+impl Site for Via<'_> {
+    fn name(&self) -> &str {
+        self.worker.name()
+    }
+
+    fn run(
+        &self,
+        store: &Store,
+        target: &Store,
+        job: &BuildJob,
+        hints: &Hints,
+        need: &Need,
+        started: &dyn Fn(Vec<String>),
+    ) -> Result<Outcome, Report<ExecError>> {
+        (self.run)(store, job, hints);
+        self.worker.run(store, target, job, hints, need, started)
+    }
+
+    fn has(&self, oh: &Oh) -> bool {
+        self.worker.has(oh)
+    }
+
+    fn fetch(
+        &self,
+        store: &Store,
+        oh: Oh,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Fetched, Report<FetchError>> {
+        (self.fetch)(oh, cancelled);
+        self.worker.fetch(store, oh, cancelled)
+    }
+}
+
+/// Wait for something that comes soon, if it comes.
+fn wait_for(what: &str, mut is: impl FnMut() -> bool) {
+    for _ in 0..2000 {
+        if is() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("no {what} after 10 s");
+}
+
+fn worker_at(
+    dir: PathBuf,
+    there: Arc<There>,
+    cpus: usize,
+    n: Arc<AtomicUsize>,
+    wire: Wire,
+) -> Worker {
     Worker::new("big", move || {
         n.fetch_add(1, Ordering::SeqCst);
         let (r, to_there) = std::io::pipe()?;
@@ -97,9 +185,11 @@ fn worker_at(dir: PathBuf, there: Arc<There>, cpus: usize, n: Arc<AtomicUsize>) 
             };
             serve(&store, &*there, budget, r, w);
         });
+        let pipe = Arc::new(Mutex::new(Some(to_there)));
+        *wire.0.lock().unwrap() = pipe.clone();
         Ok(Link {
             r: Box::new(from_there),
-            w: Box::new(to_there),
+            w: Box::new(WireEnd(pipe)),
             child: None,
         })
     })
@@ -109,6 +199,7 @@ fn setup(cpus: usize) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let there = Arc::new(There::default());
     let connections = Arc::new(AtomicUsize::new(0));
+    let wire = Wire::default();
     Setup {
         store: Store::init(&tmp.path().join("store"), Default::default()).unwrap(),
         here: SimBuilder::default(),
@@ -117,7 +208,10 @@ fn setup(cpus: usize) -> Setup {
             there.clone(),
             cpus,
             connections.clone(),
+            wire.clone(),
         ),
+        wire,
+        drain: AtomicBool::new(false),
         there,
         connections,
         load: Mutex::default(),
@@ -129,8 +223,24 @@ fn setup(cpus: usize) -> Setup {
 impl Setup {
     /// Evaluate `g`, with the jobs `on` matches on the worker. All impure jobs may run.
     fn run(&self, g: &Graph, on: &str, interrupt: &AtomicBool) -> Evaluation {
+        self.run_at(&self.worker, g, on, interrupt)
+    }
+
+    /// …with something done on the way.
+    fn via(
+        &self,
+        g: &Graph,
+        run: &(dyn Fn(&Store, &BuildJob, &Hints) + Sync),
+        fetch: &(dyn Fn(Oh, &dyn Fn() -> bool) + Sync),
+    ) -> Evaluation {
+        let worker = &self.worker;
+        let via = Via { worker, run, fetch };
+        self.run_at(&via, g, "w/*", &AtomicBool::new(false))
+    }
+
+    fn run_at(&self, site: &dyn Site, g: &Graph, on: &str, interrupt: &AtomicBool) -> Evaluation {
         let workers = Workers {
-            sites: vec![&self.worker],
+            sites: vec![site],
             on: vec![(xin_graph::glob::glob_matcher(on).unwrap(), 0)],
         };
         let on = |id: &str, e: ImpureEvent| {
@@ -160,7 +270,7 @@ impl Setup {
                 }
             }),
             interrupt: Some(interrupt),
-            drain: None,
+            drain: Some(&self.drain),
             exit: None,
             plan: None,
             workers: Some(&workers),
@@ -200,13 +310,26 @@ fn graph(bytes: usize, nodes: &[(&str, &[&str], &str)]) -> Graph {
     parse(&text).unwrap()
 }
 
+/// `g` with the jobs `ids` ephemeral.
+fn ephemeral(mut g: Graph, ids: &[&str]) -> Graph {
+    for id in ids {
+        let Some(Node::Build(b)) = g.nodes.get_mut(*id) else {
+            panic!("{id}")
+        };
+        b.ephemeral = true;
+    }
+    g
+}
+
 fn status<'a>(e: &'a Evaluation, id: &str) -> &'a Status {
     &e.nodes.iter().find(|(i, _)| i == id).expect(id).1
 }
 
 fn output(e: &Evaluation, id: &str) -> Oh {
     match status(e, id) {
-        Status::Built { outputs, .. } | Status::Cached { outputs, .. } => outputs["out"],
+        Status::Built { outputs, .. }
+        | Status::Cached { outputs, .. }
+        | Status::Known { outputs, .. } => outputs["out"],
         s => panic!("{id}: {s:?}"),
     }
 }
@@ -572,4 +695,262 @@ fn a_worker_without_the_holes_is_sent_nothing() {
     );
     assert_eq!(s.worker.totals(), Totals::default());
     assert!(s.told.lock().unwrap().is_empty());
+}
+
+const ABC: [(&str, &[&str], &str); 3] =
+    [("w/a", &[], ""), ("w/b", &["w/a"], ""), ("c", &["w/b"], "")];
+
+fn size(s: &Store, oh: &Oh) -> u64 {
+    s.tree(oh).unwrap().total_size()
+}
+
+fn has_run(s: &Setup, id: &str) -> bool {
+    s.there.sim.runs().iter().any(|r| r.id == id)
+}
+
+/// D-211: a chain on one worker doesn't wait for the link.
+#[test]
+fn a_job_starts_before_its_input_is_home() {
+    let s = setup(4);
+    let brought = Mutex::new(vec![]);
+    let e = s.via(&graph(10, &ABC), &|_, _, _| {}, &|oh, _| {
+        // No output comes until the whole chain there has run.
+        wait_for("w/b", || has_run(&s, "w/b"));
+        brought.lock().unwrap().push(oh);
+    });
+    assert!(e.ok(), "{:?}", e.nodes);
+    let mut want = [output(&e, "w/a"), output(&e, "w/b")];
+    want.sort();
+    let mut brought = brought.into_inner().unwrap();
+    brought.sort();
+    assert_eq!(brought, want);
+    for id in ["w/a", "w/b", "c"] {
+        assert!(matches!(status(&e, id), Status::Built { .. }), "{id}");
+        assert!(s.store.has_object(&output(&e, id)), "{id}");
+    }
+    assert!(s.here.runs()[0].absent.is_empty());
+}
+
+#[test]
+fn an_ephemeral_output_stays_there() {
+    let s = setup(4);
+    let g = ephemeral(graph(10, &ABC), &["w/a"]);
+    let e = s.build(&g, "w/*");
+    assert!(e.ok(), "{:?}", e.nodes);
+    let (a, b) = (output(&e, "w/a"), output(&e, "w/b"));
+    assert!(!s.store.has_object(&a) && s.store.has_object(&b));
+    assert_eq!(s.worker.totals().received, size(&s.store, &b));
+
+    // Nothing to do, though it isn't here.
+    let e = s.build(&g, "w/*");
+    assert!(matches!(status(&e, "w/a"), Status::Known { .. }));
+    assert!(matches!(status(&e, "c"), Status::Cached { .. }));
+    assert_eq!(ran(&s.there.sim), ["w/a", "w/b"]);
+
+    // A new job here needs it: it is made again.
+    let mut nodes = ABC.to_vec();
+    nodes.push(("d", &["w/a"], ""));
+    let g = ephemeral(graph(10, &nodes), &["w/a"]);
+    let e = s.build(&g, "w/*");
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(ran(&s.there.sim), ["w/a", "w/a", "w/b"]);
+    assert_eq!(output(&e, "w/a"), a);
+}
+
+#[test]
+fn an_ephemeral_output_comes_if_a_job_here_needs_it() {
+    let s = setup(4);
+    let mut nodes = ABC.to_vec();
+    nodes.push(("d", &["w/a"], ""));
+    let g = ephemeral(graph(10, &nodes), &["w/a"]);
+    let e = s.build(&g, "w/*");
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert!(s.store.has_object(&output(&e, "w/a")));
+    assert_eq!(ran(&s.there.sim), ["w/a", "w/b"]);
+    assert!(s.here.runs().iter().all(|r| r.absent.is_empty()));
+}
+
+/// The worker still has what it made when the connection is there again.
+#[test]
+fn outputs_survive_a_lost_connection() {
+    for emptied in [false, true] {
+        let s = setup(4);
+        let cut = AtomicBool::new(false);
+        let g = graph(10, &[("w/a", &[], ""), ("c", &["w/a"], "")]);
+        let e = s.via(&g, &|_, _, _| {}, &|_, _| {
+            if cut.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            s.wire.cut();
+            if emptied {
+                let store = Store::open(&s.tmp.path().join("worker"), None).unwrap();
+                wait_for("end of the worker", || {
+                    clean(&store, &Default::default(), 0).unwrap() > 0
+                });
+            }
+        });
+        assert!(e.ok(), "{:?}", e.nodes);
+        assert_eq!(s.connections.load(Ordering::SeqCst), 2);
+        // Gone, it is made again, which is the same result.
+        let runs: &[&str] = if emptied { &["w/a", "w/a"] } else { &["w/a"] };
+        assert_eq!(ran(&s.there.sim), runs);
+        assert!(s.store.has_object(&output(&e, "w/a")));
+    }
+}
+
+/// D-22: nothing uses a result that differs from the one there is, also not at the worker.
+#[test]
+fn a_conflict_blocks_the_jobs_there_too() {
+    let s = setup(4);
+    let e = s.via(
+        &graph(10, &ABC),
+        &|store, job, hints| {
+            if hints.job_id.as_deref() == Some("w/a") {
+                let other = [("out".to_owned(), *job.base.object().as_ref().unwrap())].into();
+                let ih = job.recipe().encode_with_id::<xin_store::Ih>().1;
+                store.claim(&ih, &other, None).unwrap();
+            }
+        },
+        &|_, _| {},
+    );
+    let Status::Skipped { because } = status(&e, "w/b") else {
+        panic!("{:?}", e.nodes)
+    };
+    assert_eq!(because, "its input w/a is conflicted");
+    assert_eq!(ran(&s.there.sim), ["w/a"]);
+}
+
+/// Both refer to w/a's output, which is brought once, whichever needs it first.
+#[test]
+fn what_outputs_share_comes_once() {
+    let s = setup(4);
+    for id in ["w/b", "w/c", "w/d"] {
+        let refs = Job {
+            refs: vec!["i0".into()],
+            behaviour: Behaviour::Ok,
+        };
+        s.there.sim.script(id, refs);
+    }
+    let g = graph(
+        10,
+        &[
+            ("w/a", &[], ""),
+            ("w/b", &["w/a"], ""),
+            ("w/c", &["w/a"], ""),
+            ("w/d", &["w/a"], ""),
+        ],
+    );
+    let e = s.build(&ephemeral(g, &["w/a"]), "w/*");
+    assert!(e.ok(), "{:?}", e.nodes);
+    let all: u64 = ["w/a", "w/b", "w/c", "w/d"]
+        .iter()
+        .map(|id| size(&s.store, &output(&e, id)))
+        .sum();
+    assert_eq!(s.worker.totals().received, all);
+}
+
+#[test]
+fn an_interrupt_stops_what_is_brought() {
+    let s = setup(4);
+    let stop = AtomicBool::new(false);
+    let g = graph(10, &[("w/a", &[], "")]);
+    let via = Via {
+        worker: &s.worker,
+        run: &|_, _, _| {},
+        fetch: &|_, cancelled| {
+            stop.store(true, Ordering::SeqCst);
+            wait_for("cancel", cancelled);
+        },
+    };
+    let e = s.run_at(&via, &g, "w/*", &stop);
+    assert!(e.interrupted);
+    assert_eq!(e.cancelled, ["w/a"]);
+    // The next build finds it known, and its bytes nowhere.
+    let e = s.build(&g, "w/*");
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert!(s.store.has_object(&output(&e, "w/a")));
+}
+
+/// D-122: `x` lets the jobs that run finish, and that is with their outputs here.
+#[test]
+fn a_drain_waits_for_the_outputs() {
+    let s = setup(4);
+    let g = graph(10, &ABC);
+    let e = s.via(
+        &g,
+        &|_, _, _| s.drain.store(true, Ordering::SeqCst),
+        &|_, _| {},
+    );
+    assert!(e.drained);
+    assert!(matches!(status(&e, "w/a"), Status::Built { .. }));
+    assert!(s.store.has_object(&output(&e, "w/a")));
+    assert!(ran(&s.here).is_empty());
+}
+
+/// Random graphs, placements and lost connections: everything gets built, each job with its
+/// inputs, and what isn't ephemeral is here at the end.
+#[test]
+fn random_graphs_are_built() {
+    for seed in 0..25u64 {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut roll = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut nodes: Vec<(String, Vec<String>)> = vec![];
+        for i in 0..12 {
+            let id = match roll(3) {
+                0 => format!("h{i}"),
+                _ => format!("w/{i}"),
+            };
+            let n = roll(3).min(i);
+            let mut deps: Vec<String> = (0..n).map(|_| nodes[roll(i) as usize].0.clone()).collect();
+            deps.sort();
+            deps.dedup();
+            nodes.push((id, deps));
+        }
+        let deps: Vec<Vec<&str>> = nodes
+            .iter()
+            .map(|(_, d)| d.iter().map(String::as_str).collect())
+            .collect();
+        let g: Vec<(&str, &[&str], &str)> = nodes
+            .iter()
+            .zip(&deps)
+            .map(|((id, _), d)| (id.as_str(), d.as_slice(), ""))
+            .collect();
+        let eph: Vec<&str> = g.iter().map(|n| n.0).filter(|_| roll(3) == 0).collect();
+        let g = ephemeral(graph(1000, &g), &eph);
+        let s = setup(3);
+        for (id, d) in &nodes {
+            let refs = Job {
+                refs: (0..d.len())
+                    .filter(|_| roll(2) == 0)
+                    .map(|i| format!("i{i}"))
+                    .collect(),
+                behaviour: Behaviour::Ok,
+            };
+            s.there.sim.script(id, refs);
+        }
+        // Cut as an output is to be brought: what runs there then fails, as nothing else may.
+        let cut_at = (seed % 2 == 1).then(|| roll(4) as usize);
+        let fetches = AtomicUsize::new(0);
+        let mut e = s.via(&g, &|_, _, _| {}, &|_, _| {
+            if Some(fetches.fetch_add(1, Ordering::SeqCst)) == cut_at {
+                s.wire.cut();
+            }
+        });
+        if cut_at.is_some() {
+            e = s.build(&g, "w/*");
+        }
+        assert!(e.ok(), "seed {seed}: {:?}", e.nodes);
+        for r in s.here.runs().iter().chain(&s.there.sim.runs()) {
+            assert!(r.absent.is_empty(), "seed {seed}: {r:?}");
+        }
+        for (id, _) in &nodes {
+            let here = s.store.has_object(&output(&e, id));
+            assert!(here || eph.contains(&id.as_str()), "seed {seed}: {id}");
+        }
+    }
 }

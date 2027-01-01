@@ -233,6 +233,11 @@ pub fn offer(
     Ok(sent)
 }
 
+/// The objects an offer (the value of a `have?` message) names.
+pub fn offered(have: &Value) -> Result<BTreeSet<Oh>> {
+    Ok(dec::<Lists>(have)?.objects.into_iter().collect())
+}
+
 /// What a receiver lacks of an offer, and so takes.
 #[derive(Debug)]
 pub struct Wanted {
