@@ -9,6 +9,7 @@ use petgraph::Direction::Incoming;
 use xin_store::{Store, Value};
 
 use crate::format::{BuildNode, Graph, Needs, Node};
+use crate::speed::{SAME, count, power};
 
 /// The memory reserved for a build that declares none and has no history (D-46).
 const DEFAULT_RESERVATION: u64 = 1 << 30;
@@ -17,9 +18,22 @@ const DEFAULT_RESERVATION: u64 = 1 << 30;
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Learned {
     pub(super) memory_peak: Option<u64>,
+    /// Where it ran: it takes another time elsewhere ([`Learned::wall`]).
     pub(super) wall_ms: Option<u64>,
+    /// The CPUs it had there, if that was noted.
+    pub(super) cpus: Option<usize>,
+    /// Their speed, if that was noted: this machine's.
+    pub(super) speed: Option<u32>,
     /// The size of its outputs (D-211).
     pub(super) output_bytes: Option<u64>,
+}
+
+impl Learned {
+    /// The wall time in ms to expect with `cpus` CPUs of `speed` (D-211).
+    fn wall(&self, cpus: usize, speed: u32) -> Option<u64> {
+        let had = power(self.cpus.unwrap_or(cpus), self.speed.unwrap_or(SAME));
+        Some((self.wall_ms? as f64 * had / power(cpus, speed)).round() as u64)
+    }
 }
 
 /// Runs kept per group in `cache/estimates/` (D-53).
@@ -33,9 +47,36 @@ pub(super) struct Estimates {
     /// A job's own last run, `None` if it has none; absent if not read yet.
     jobs: HashMap<String, Option<Learned>>,
     groups: HashMap<String, VecDeque<Learned>>,
+    /// The CPUs of this machine.
+    cpus: usize,
 }
 
 impl Estimates {
+    pub(super) fn new(cpus: usize) -> Estimates {
+        Estimates {
+            cpus,
+            ..Estimates::default()
+        }
+    }
+
+    pub(super) fn cpus(&self) -> usize {
+        self.cpus
+    }
+
+    /// How long build `id` is expected to take here, in ms.
+    pub(super) fn wall_here(&self, id: &str, b: &BuildNode) -> Option<u64> {
+        self.wall(id, b, count(b.resources.cpus, self.cpus), SAME)
+    }
+
+    /// … with `cpus` CPUs of `speed` (D-211): as its own last run, or the median of its group's.
+    pub(super) fn wall(&self, id: &str, b: &BuildNode, cpus: usize, speed: u32) -> Option<u64> {
+        if let Some(Some(l)) = self.jobs.get(id) {
+            return l.wall(cpus, speed);
+        }
+        let runs = self.groups.get(&b.group(id))?;
+        median(runs.iter().filter_map(|l| l.wall(cpus, speed)).collect())
+    }
+
     /// A job's own last run if read ([`Self::load_job`]), else its group's.
     pub(super) fn get(&self, id: &str, group: &str) -> Option<Learned> {
         if let Some(Some(l)) = self.jobs.get(id) {
@@ -44,19 +85,15 @@ impl Estimates {
         self.group(group)
     }
 
-    /// What the runs of `group` used: the biggest peak, the median time and size.
+    /// What the runs of `group` used: the biggest peak, the median size. Not how long they took:
+    /// that depends on where.
     fn group(&self, group: &str) -> Option<Learned> {
         let runs = self.groups.get(group).filter(|r| !r.is_empty())?;
-        let median = |of: fn(&Learned) -> Option<u64>| {
-            let mut all: Vec<u64> = runs.iter().filter_map(of).collect();
-            all.sort_unstable();
-            all.get(all.len() / 2).copied()
-        };
         Some(Learned {
-            // An OOM costs a run: the biggest; time: the median.
+            // An OOM costs a run.
             memory_peak: runs.iter().filter_map(|l| l.memory_peak).max(),
-            wall_ms: median(|l| l.wall_ms),
-            output_bytes: median(|l| l.output_bytes),
+            output_bytes: median(runs.iter().filter_map(|l| l.output_bytes).collect()),
+            ..Learned::default()
         })
     }
 
@@ -100,6 +137,11 @@ impl Estimates {
     }
 }
 
+fn median(mut all: Vec<u64>) -> Option<u64> {
+    all.sort_unstable();
+    all.get(all.len() / 2).copied()
+}
+
 fn estimates_path(store: &Store, group: &str) -> PathBuf {
     store.root().join("cache/estimates").join(format!(
         "{}.json",
@@ -121,6 +163,8 @@ fn learned_value(job: &str, l: Learned) -> Value {
         ("job", Value::str(job)),
         ("memory_peak_bytes", n(l.memory_peak)),
         ("wall_ms", n(l.wall_ms)),
+        ("cpus", n(l.cpus.map(|c| c as u64))),
+        ("speed", n(l.speed.map(u64::from))),
         ("output_bytes", n(l.output_bytes)),
     ])
 }
@@ -129,6 +173,8 @@ fn learned(v: &Value) -> Learned {
     Learned {
         memory_peak: num(v, &["memory_peak_bytes"]),
         wall_ms: num(v, &["wall_ms"]),
+        cpus: num(v, &["cpus"]).map(|n| n as usize),
+        speed: num(v, &["speed"]).and_then(|n| n.try_into().ok()),
         output_bytes: num(v, &["output_bytes"]),
     }
 }
@@ -164,9 +210,9 @@ fn num(v: &Value, path: &[&str]) -> Option<u64> {
 }
 
 /// The estimates of the groups of the graph's builds, from the store's cache; a job's own
-/// last run is read when it is queued ([`Estimates::load_job`], D-171).
-pub(super) fn learn(store: &Store, graph: &Graph, order: &[String]) -> Estimates {
-    let mut out = Estimates::default();
+/// last run is read when it is queued ([`Estimates::load_job`], D-171). `cpus`: this machine's.
+pub(super) fn learn(store: &Store, graph: &Graph, order: &[String], cpus: usize) -> Estimates {
+    let mut out = Estimates::new(cpus);
     let groups: BTreeSet<String> = order
         .iter()
         .filter_map(|id| match &graph.nodes[id] {
@@ -209,7 +255,7 @@ pub(super) fn critical_paths(
     for id in order.iter().rev() {
         let own = match &graph.nodes[id] {
             Node::Build(b) => {
-                let own = own_wall(learned.get(id, &b.group(id)));
+                let own = own_wall(learned.wall_here(id, b));
                 owns.insert(id.clone(), own);
                 own
             }
@@ -226,8 +272,8 @@ pub(super) fn critical_paths(
 }
 
 /// A build's own share of a critical path: its estimated wall time, at least 1 ms.
-pub(super) fn own_wall(learned: Option<Learned>) -> u64 {
-    learned.and_then(|l| l.wall_ms).unwrap_or(0).max(1)
+pub(super) fn own_wall(expected: Option<u64>) -> u64 {
+    expected.unwrap_or(0).max(1)
 }
 
 #[cfg(test)]
@@ -246,9 +292,8 @@ mod tests {
         e.add("a/*", l(100, 10));
         e.add("a/*", l(300, 30));
         e.add("a/*", l(200, 1000));
-        // The biggest peak, the median time.
-        let g = e.get("a/9", "a/*").unwrap();
-        assert_eq!((g.memory_peak, g.wall_ms), (Some(300), Some(30)));
+        // The biggest peak.
+        assert_eq!(e.get("a/9", "a/*").unwrap().memory_peak, Some(300));
         // A job's own history comes first.
         e.jobs.insert("a/1".into(), Some(l(5, 5)));
         assert_eq!(e.get("a/1", "a/*").unwrap().memory_peak, Some(5));
@@ -330,7 +375,7 @@ mod tests {
             (["src", "long", "short", "end"].map(|id| p[id]), own)
         };
         // Nothing known: a millisecond each.
-        assert_eq!(paths(&learn(&store, &graph, &order)).0, [3, 2, 2, 1]);
+        assert_eq!(paths(&learn(&store, &graph, &order, 1)).0, [3, 2, 2, 1]);
         let mut e = Estimates::default();
         for (id, wall_ms) in [("long", 500), ("short", 20), ("end", 7)] {
             let Node::Build(b) = &graph.nodes[id] else {
@@ -343,13 +388,45 @@ mod tests {
             };
             e.record(&store, &b.group(id), id, l);
         }
-        let (p, own) = paths(&learn(&store, &graph, &order));
+        let (p, own) = paths(&learn(&store, &graph, &order, 1));
         assert_eq!(p, [508, 507, 27, 7]);
         assert_eq!((own["long"], own["short"], own.len()), (500, 20, 3));
         // A new version knows what was read of the jobs' own runs.
         let mut next = Estimates::default();
         next.keep_jobs(&mut e);
         assert_eq!(next.get("long", "none").unwrap().wall_ms, Some(500));
+    }
+
+    /// D-211: on another machine it takes another time, and a run there says how long one here does.
+    #[test]
+    fn a_time_is_that_of_a_machine() {
+        let graph = crate::format::parse(GRAPH).unwrap();
+        let Node::Build(b) = &graph.nodes["long"] else {
+            panic!()
+        };
+        let ran = |wall: u64, on: Option<(usize, u32)>| Learned {
+            wall_ms: Some(wall),
+            cpus: on.map(|o| o.0),
+            speed: on.map(|o| o.1),
+            ..Learned::default()
+        };
+        let mut e = Estimates::new(4);
+        assert_eq!(e.wall_here("long", b), None);
+        // The median of what each run would take here: 300, 1000 and 1500.
+        let g = b.group("long");
+        e.add(&g, ran(500, Some((1, 3000))));
+        e.add(&g, ran(500, Some((1, 2000))));
+        e.add(&g, ran(300, None));
+        assert_eq!(e.wall_here("long", b), Some(1000));
+        assert_eq!(e.wall("long", b, 1, 500), Some(2000));
+        // Its own, with all CPUs: 16 times as many are 12.1 times as fast.
+        e.jobs
+            .insert("long".into(), Some(ran(1000, Some((64, SAME)))));
+        assert_eq!(e.wall("long", b, 4, SAME), Some(12_126));
+        assert_eq!(e.wall("long", b, 64, 2000), Some(500));
+        // Noted before machines were told apart.
+        e.jobs.insert("long".into(), Some(ran(1000, None)));
+        assert_eq!(e.wall("long", b, 4, 2000), Some(500));
     }
 
     #[test]

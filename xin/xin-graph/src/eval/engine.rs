@@ -19,7 +19,7 @@ use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, known_memory, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_outputs, put_recipe};
 use super::pins::{NodePins, Pins};
-use super::place::{Machine, Moves, There, left, travel, wall};
+use super::place::{Machine, Moves, Share, There, guess, left, travel};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
 use super::twins::{Twin, Twins};
@@ -30,6 +30,7 @@ use super::{
 use crate::format::{BuildNode, Cpus, Node};
 use crate::hosts::{Candidate, HostEvent, Hosts};
 use crate::sched::{Admission, Budget, pin_thread};
+use crate::speed::{SAME, count};
 use crate::worker::{Workers, left_at, not_left};
 use crate::world::{Need, Room};
 
@@ -68,14 +69,6 @@ struct Placed {
     /// What it was given: bytes that go there first, and what it is expected to take.
     up: u64,
     share: Share,
-}
-
-/// What a job takes of its machine.
-#[derive(Clone, Copy)]
-struct Share {
-    need: (Cpus, u64),
-    /// Its expected wall time in ms.
-    wall: Option<u64>,
 }
 
 /// So much of the queue is looked at for jobs to send to workers (D-211), each time.
@@ -381,7 +374,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             Mode::Sim(sim) => (!sim.versions.is_empty(), Some(sim)),
         };
         let pins = Pins::load(cx, &first.graph)?;
-        let mut estimates = Estimates::default();
+        let mut estimates = Estimates::new(budget.cpus.len());
         let run = Run::new(cx, first, &mut estimates)?;
         let mut admission = Admission::new(budget);
         let externs = admission.hold();
@@ -1200,7 +1193,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let p = self.run.priority[id];
         match (self.cx.check, self.run.own_wall.get(id)) {
             (None, Some(&then)) => {
-                (p - then.min(p)).saturating_add(own_wall(self.estimates.get(id, &b.group(id))))
+                (p - then.min(p)).saturating_add(own_wall(self.estimates.wall_here(id, b)))
             }
             _ => p,
         }
@@ -1240,10 +1233,14 @@ impl<'a, 'f> Engine<'a, 'f> {
         loop {
             let answered = self.answered();
             self.send_to_workers(scope);
+            // What a faster machine ends sooner, though here is room.
+            if self.fatal.is_none() {
+                self.offload(scope, true);
+            }
             self.admit_here(scope);
             // One that went may have been in the way of others. If a worker that was asked elsewhere
             // answered meanwhile, no message says so, and jobs may wait for it.
-            let went = self.fatal.is_none() && self.offload(scope);
+            let went = self.fatal.is_none() && self.offload(scope, false);
             if self.fatal.is_some() || !went && self.answered() == answered {
                 return;
             }
@@ -1285,7 +1282,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 continue;
             }
             let need = (q.cpus, q.reserve);
-            let share = self.share(q);
+            let share = self.share(q, &self.room_here());
             let admitted = match &head {
                 None => self.admission.try_admit(need.0, need.1),
                 // Nor may it take a server the head needs.
@@ -1365,7 +1362,8 @@ impl<'a, 'f> Engine<'a, 'f> {
     ) where
         'a: 's,
     {
-        let share = self.share(&q);
+        let room = workers.sites[s].room().unwrap_or_else(|| self.room_here());
+        let share = self.share(&q, &room);
         let free = matches!(&q.work, Work::Build(r) if workers.free(self.run.graph(), &r.id));
         let up = match free {
             true => self.moves(&mut q).map_or(0, |m| m.to(workers.sites[s])),
@@ -1473,8 +1471,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             return workers.auto.first().copied().filter(|_| free);
         }
         let sites = self.sites_for(q)?.1;
-        let fewest = sites.iter().min_by_key(|(s, _)| self.waiting(*s));
-        fewest.map(|(s, _)| *s)
+        // Of two with as many, the one that ends it sooner.
+        let first = |(s, room): &&(usize, Room)| (self.waiting(*s), self.share(q, room).wall);
+        sites.iter().min_by_key(first).map(|(s, _)| *s)
     }
 
     /// The workers that said what they have.
@@ -1504,19 +1503,33 @@ impl<'a, 'f> Engine<'a, 'f> {
         unknown || self.bigger(q).is_some()
     }
 
-    fn share(&self, q: &Queued) -> Share {
+    /// What `q` takes of a machine with `room`.
+    fn share(&self, q: &Queued, room: &Room) -> Share {
         let wall = match &q.work {
             Work::Build(r) => match &self.run.graph().nodes[&r.id] {
-                Node::Build(b) => self.estimates.get(&r.id, &b.group(&r.id)),
+                Node::Build(b) => {
+                    let cpus = count(q.cpus, room.cpus);
+                    self.estimates.wall(&r.id, b, cpus, room.speed)
+                }
                 _ => None,
-            }
-            .and_then(|l| l.wall_ms),
+            },
             // Most are short.
             Work::Leaf(_) => Some(1000),
         };
+        let here = self.admission.budget().cpus.len();
         Share {
             need: (q.cpus, q.reserve),
-            wall,
+            wall: wall.unwrap_or_else(|| guess(q.cpus, room, here)),
+            guess: wall.is_none(),
+        }
+    }
+
+    fn room_here(&self) -> Room {
+        let budget = self.admission.budget();
+        Room {
+            cpus: budget.cpus.len(),
+            memory_bytes: budget.memory_bytes,
+            speed: SAME,
         }
     }
 
@@ -1546,14 +1559,10 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     /// This machine, with what runs on it.
     fn machine_here(&self) -> Machine {
-        let budget = self.admission.budget();
-        let mut m = Machine::new(Room {
-            cpus: budget.cpus.len(),
-            memory_bytes: budget.memory_bytes,
-        });
+        let mut m = Machine::new(self.room_here());
         for (task, s) in &self.here {
             let elapsed = self.task_started.get(task).map(Instant::elapsed);
-            m.runs(s.need, left(s.wall, elapsed.unwrap_or_default()));
+            m.runs(s.need, left(s, elapsed.unwrap_or_default()));
         }
         m
     }
@@ -1572,17 +1581,17 @@ impl<'a, 'f> Engine<'a, 'f> {
             .partition(|(_, p)| p.started);
         for (task, p) in run {
             let elapsed = self.task_started.get(task).map(Instant::elapsed);
-            let left = left(p.share.wall, elapsed.unwrap_or_default());
+            let left = left(&p.share, elapsed.unwrap_or_default());
             out.machine.runs(p.share.need, left);
         }
         for (_, p) in wait {
             out.going += p.up;
-            out.machine.queue(p.share.need, wall(p.share.wall));
+            out.machine.queue(p.share.need, p.share.wall);
         }
         for q in self.queue.iter().take(LOOKED_AT) {
             if matches!(&q.work, Work::Build(r) if self.site_of(&r.id) == Some(s)) {
-                let share = self.share(q);
-                out.machine.queue(share.need, wall(share.wall));
+                let share = self.share(q, &room);
+                out.machine.queue(share.need, share.wall);
             }
         }
         out
@@ -1601,12 +1610,14 @@ impl<'a, 'f> Engine<'a, 'f> {
         if sites.is_empty() || self.moves(q).is_none() {
             return;
         }
-        let (need, back) = (self.share(q).need, self.back(q));
+        let back = self.back(q);
+        let room_here = self.room_here();
+        let job = self.share(q, &room_here);
         let mut here = self.machine_here();
         for q in self.queue.iter().take(LOOKED_AT) {
             if !self.goes_away(q) {
-                let share = self.share(q);
-                here.queue(share.need, wall(share.wall));
+                let share = self.share(q, &room_here);
+                here.queue(share.need, share.wall);
             }
         }
         let fits = self.fits_here(q);
@@ -1616,9 +1627,10 @@ impl<'a, 'f> Engine<'a, 'f> {
             .map(|(s, room)| {
                 let site = workers.sites[s];
                 let bytes = missing.iter().filter_map(|oh| site.size(oh)).sum();
-                let here = here.start(need).max(travel(site, bytes));
+                let here = here.start(job.need).max(travel(site, bytes)) + job.wall;
                 let there = self.there(workers, s, room);
-                (there.delay(need, moves.to(site), back), here, s)
+                let job = self.share(q, &room);
+                (there.end(&job, moves.to(site), back), here, s)
             })
             .min();
         if let (Some((there, here, s)), Work::Build(r)) = (best, &q.work)
@@ -1628,9 +1640,10 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
     }
 
-    /// Of the jobs that don't fit here now, give workers those that are expected to end sooner
-    /// there (D-211): whether any went. The others wait on, and may still go either way.
-    fn offload<'s>(&mut self, scope: &'s Scope<'s, '_>) -> bool
+    /// Give workers the jobs that are expected to end sooner there (D-211): whether any went. Of
+    /// those that could start here now if `early`, else of those that have to wait, which may still
+    /// go either way after this.
+    fn offload<'s>(&mut self, scope: &'s Scope<'s, '_>, early: bool) -> bool
     where
         'a: 's,
     {
@@ -1654,7 +1667,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 sites.insert(s, (self.there(workers, s, room), waiting));
             }
         }
-        let mut here = self.machine_here();
+        let (mut here, room_here) = (self.machine_here(), self.room_here());
         let (mut i, mut went) = (0, false);
         while i < self.queue.len().min(LOOKED_AT) && !sites.is_empty() {
             let q = &self.queue[i];
@@ -1662,16 +1675,21 @@ impl<'a, 'f> Engine<'a, 'f> {
                 i += 1;
                 continue;
             }
-            let share = self.share(q);
+            let share = self.share(q, &room_here);
             let (starts, back) = (here.start(share.need), self.back(q));
-            let may: Vec<usize> = match self.sites_for(q) {
+            // If it needn't wait, a little isn't worth it: how fast machines are is roughly known.
+            let before = match early {
+                true => share.wall - share.wall / 10,
+                false => starts + share.wall,
+            };
+            let may: Vec<(usize, Share)> = match self.sites_for(q) {
                 // Nothing could be quicker than without a transfer.
-                Some((_, may)) if starts > 0 => may
+                Some((_, may)) if (starts == 0) == early => may
                     .into_iter()
-                    .map(|(s, _)| s)
-                    .filter(|s| {
+                    .map(|(s, room)| (s, self.share(q, &room)))
+                    .filter(|(s, job)| {
                         let there = sites.get(s);
-                        there.is_some_and(|(t, _)| t.delay(share.need, 0, back) < starts)
+                        there.is_some_and(|(t, _)| t.end(job, 0, back) < before)
                     })
                     .collect(),
                 _ => vec![],
@@ -1681,25 +1699,26 @@ impl<'a, 'f> Engine<'a, 'f> {
                 false => {
                     let mut q = self.queue.remove(i);
                     let best = self.moves(&mut q).and_then(|moves| {
-                        let delay = |s: usize| {
+                        let end = |s: usize, job: &Share| {
                             let t = &sites[&s].0;
-                            t.delay(share.need, moves.to(t.site), back)
+                            t.end(job, moves.to(t.site), back)
                         };
-                        may.iter().map(|s| (delay(*s), *s)).min()
+                        let ends = may.iter().map(|(s, job)| (end(*s, job), *s, job.wall));
+                        ends.min()
                     });
                     self.queue.insert(i, q);
-                    best.filter(|(there, _)| *there < starts).map(|(_, s)| s)
+                    best.filter(|(there, ..)| *there < before)
                 }
             };
-            let Some(s) = best else {
-                here.queue(share.need, wall(share.wall));
+            let Some((_, s, wall_there)) = best else {
+                here.queue(share.need, share.wall);
                 i += 1;
                 continue;
             };
             let q = self.queue.remove(i);
             let (there, waiting) = sites.get_mut(&s).expect("one of them");
             there.going += q.moves.as_ref().map_or(0, |m| m.to(there.site));
-            there.machine.queue(share.need, wall(share.wall));
+            there.machine.queue(share.need, wall_there);
             *waiting += 1;
             if *waiting >= AHEAD {
                 sites.remove(&s);
@@ -2560,11 +2579,13 @@ impl<'a, 'f> Engine<'a, 'f> {
                     started: *self.task_started.get(task)?,
                     network: is_fetch(id) || is_netbuild(id),
                     expected: match graph.nodes.get(id) {
-                        Some(Node::Build(b)) => self
-                            .estimates
-                            .get(id, &b.group(id))
-                            .and_then(|l| l.wall_ms)
-                            .map(std::time::Duration::from_millis),
+                        Some(Node::Build(_)) => {
+                            let placed = self.placed.get(task).map(|p| &p.share);
+                            let share = self.here.get(task).or(placed);
+                            share
+                                .filter(|s| !s.guess)
+                                .map(|s| std::time::Duration::from_millis(s.wall))
+                        }
                         _ => None,
                     },
                 })

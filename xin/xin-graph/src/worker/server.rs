@@ -260,6 +260,12 @@ impl<'a> Here<'a> {
             ("xin".into(), Value::str(env!("CARGO_PKG_VERSION"))),
             ("ends_with_login".into(), Value::Bool(self.ends_with_login)),
         ]);
+        // Jobs of another build may run: that is allowed for.
+        if m.get("measure") == Some(&Value::Bool(true)) {
+            let (score, new) = crate::speed::measured(self.store, &b.cpus);
+            hello.insert("score".into(), Value::Int(safe(score) as i64));
+            hello.insert("measured".into(), Value::Bool(new));
+        }
         // Another version's hello may have neither.
         if let (Some(Value::Str(home)), Some(Value::Str(build))) = (m.get("home"), m.get("build")) {
             let left = Left::new(self.store, home)?;

@@ -31,7 +31,7 @@ fn setup(dir: &Path, jobs: &[(&str, &str, &str)], settings: &str) {
     fs::write(
         dir.join("workers.toml"),
         format!(
-            "[big]\nssh = \"me@big\"\ndir = \"{}/w\"\n{settings}",
+            "[big]\nssh = \"me@big\"\ndir = \"{}/w\"\nspeed = 1\n{settings}",
             dir.display()
         ),
     )

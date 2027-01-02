@@ -9,6 +9,7 @@ use xin_sandbox::BuildJob;
 use xin_store::{NixPath, Oh, Report, Store, StoreError, Value};
 
 use crate::format::Cpus;
+use crate::speed::{SAME, count, power};
 use crate::world::{Room, Site};
 
 /// What a job elsewhere costs beyond all else, in ms: a job isn't sent to gain less.
@@ -16,19 +17,31 @@ const TRIP: u64 = 1000;
 /// How long a job takes of which nothing is known.
 const UNKNOWN: u64 = 60_000;
 
-/// A job's wall time in ms, as far as is known.
-pub(super) fn wall(expected: Option<u64>) -> u64 {
-    expected.unwrap_or(UNKNOWN)
+/// What a job takes of a machine.
+#[derive(Clone, Copy)]
+pub(super) struct Share {
+    pub(super) need: (Cpus, u64),
+    /// Its wall time there, in ms.
+    pub(super) wall: u64,
+    /// That is a guess: nothing is known of it.
+    pub(super) guess: bool,
 }
 
-/// How long a job goes on, in ms, that runs for `elapsed` and was `expected` to take so long. One
-/// that takes longer than that goes on for as long as it has already.
-pub(super) fn left(expected: Option<u64>, elapsed: Duration) -> u64 {
+/// How long a job takes of which nothing is known, on `room`, in ms: what takes a minute here,
+/// with `here` CPUs.
+pub(super) fn guess(need: Cpus, room: &Room, here: usize) -> u64 {
+    let all = power(count(need, here), SAME);
+    (UNKNOWN as f64 * all / power(count(need, room.cpus), room.speed)).round() as u64
+}
+
+/// How long a job goes on, in ms, that runs for `elapsed`. One that takes longer than expected
+/// goes on for as long as it has already.
+pub(super) fn left(share: &Share, elapsed: Duration) -> u64 {
     let elapsed = elapsed.as_millis() as u64;
-    match expected {
-        Some(e) if e > elapsed => e - elapsed,
-        Some(_) => elapsed,
-        None => elapsed.max(UNKNOWN),
+    match share.wall {
+        w if share.guess => elapsed.max(w),
+        w if w > elapsed => w - elapsed,
+        _ => elapsed,
     }
 }
 
@@ -169,11 +182,10 @@ pub(super) struct There<'a> {
 }
 
 impl There<'_> {
-    /// How much later than one that started now a job's result would be here: `up` bytes go
-    /// there first, and `down` come back.
-    pub(super) fn delay(&self, need: (Cpus, u64), up: u64, down: u64) -> u64 {
+    /// When a job's result would be here: `up` bytes go there first, and `down` come back.
+    pub(super) fn end(&self, job: &Share, up: u64, down: u64) -> u64 {
         let ready = travel(self.site, self.going.saturating_add(up));
-        self.machine.start(need).max(ready) + travel(self.site, down) + TRIP
+        self.machine.start(job.need).max(ready) + job.wall + travel(self.site, down) + TRIP
     }
 }
 
@@ -181,11 +193,16 @@ impl There<'_> {
 mod tests {
     use super::*;
 
-    fn machine(cpus: usize) -> Machine {
-        Machine::new(Room {
+    fn room(cpus: usize, speed: u32) -> Room {
+        Room {
             cpus,
             memory_bytes: 100,
-        })
+            speed,
+        }
+    }
+
+    fn machine(cpus: usize) -> Machine {
+        Machine::new(room(cpus, SAME))
     }
 
     #[test]
@@ -221,10 +238,21 @@ mod tests {
 
     #[test]
     fn a_job_that_takes_longer_goes_on_for_long() {
-        let s = Duration::from_secs;
-        assert_eq!(left(Some(5000), s(2)), 3000);
-        assert_eq!(left(Some(5000), s(7)), 7000);
-        assert_eq!(left(None, s(7)), UNKNOWN);
-        assert_eq!(left(None, s(70)), 70_000);
+        let left = |wall, guess, secs| {
+            let need = (Cpus::Count(1), 1);
+            left(&Share { need, wall, guess }, Duration::from_secs(secs))
+        };
+        assert_eq!(left(5000, false, 2), 3000);
+        assert_eq!(left(5000, false, 7), 7000);
+        assert_eq!(left(UNKNOWN, true, 7), UNKNOWN);
+        assert_eq!(left(UNKNOWN, true, 70), 70_000);
+    }
+
+    #[test]
+    fn an_unknown_job_takes_less_on_a_faster_machine() {
+        let one = Cpus::Count(1);
+        assert_eq!(guess(one, &room(4, SAME), 4), UNKNOWN);
+        assert_eq!(guess(one, &room(64, 2000), 4), 30_000);
+        assert_eq!(guess(Cpus::All, &room(64, SAME), 4), 4948);
     }
 }

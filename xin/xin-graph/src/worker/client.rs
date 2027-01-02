@@ -20,6 +20,7 @@ use xin_store::{
 };
 
 use super::{Ended, NixPaths, Objects, PROTOCOL, Run, WorkerError, needs};
+use crate::speed::{self, SAME};
 use crate::world::{Need, Room, Site};
 
 type Result<T, E = Report<WorkerError>> = std::result::Result<T, E>;
@@ -67,6 +68,10 @@ pub struct Worker {
     /// Since when it can't be reached, if it can't.
     failed: Mutex<Option<Instant>>,
     /// What it has for its jobs, unless it can't be reached.
+    /// Of its CPUs, if the user said so.
+    speed: Option<u32>,
+    /// How fast this machine measured itself, and whether that was now.
+    score: OnceLock<(u64, bool)>,
     room: Mutex<Option<Room>>,
     /// Its jobs run here if it can't be reached.
     optional: bool,
@@ -114,6 +119,8 @@ struct Connection {
 struct Hello {
     ends_with_login: bool,
     room: Option<Room>,
+    /// How fast it measured itself, and whether that was now.
+    score: Option<(u64, bool)>,
     /// Jobs of earlier connections, with their outputs if they ended.
     left: BTreeMap<Ih, Option<Vec<Oh>>>,
 }
@@ -213,7 +220,7 @@ impl Connection {
         self.mux.as_ref().expect("until it is dropped")
     }
 
-    fn open(link: Link, home: &str, build: &str) -> Result<Arc<Connection>> {
+    fn open(link: Link, home: &str, build: &str, measure: bool) -> Result<Arc<Connection>> {
         let mut conn = Connection {
             mux: Some(Mux::client(link.r, link.w)),
             child: Mutex::new(link.child),
@@ -228,6 +235,7 @@ impl Connection {
             ("hello", Value::Int(PROTOCOL)),
             ("home", Value::str(home)),
             ("build", Value::str(build)),
+            ("measure", Value::Bool(measure)),
         ]);
         write_msg(&mut BufWriter::new(&ch), &hello).pass()?;
         let m = answer(&mut &ch).pass()?;
@@ -241,7 +249,14 @@ impl Connection {
                 (Some(Value::Int(c)), Some(Value::Int(m))) => Some(Room {
                     cpus: *c as usize,
                     memory_bytes: *m as u64,
+                    speed: SAME,
                 }),
+                _ => None,
+            },
+            score: match m.get("score") {
+                Some(Value::Int(n)) => {
+                    Some((*n as u64, m.get("measured") == Some(&Value::Bool(true))))
+                }
                 _ => None,
             },
             left: m
@@ -385,6 +400,8 @@ impl Worker {
             learned: AtomicBool::new(false),
             failed: Mutex::default(),
             room: Mutex::default(),
+            speed: None,
+            score: OnceLock::new(),
             optional: false,
             lost: Mutex::default(),
             had: Mutex::default(),
@@ -405,6 +422,38 @@ impl Worker {
     pub fn optional(mut self) -> Worker {
         self.optional = true;
         self
+    }
+
+    /// A CPU there is `thousandths` of one here: it isn't measured.
+    pub fn cpu_speed(mut self, thousandths: u32) -> Worker {
+        self.speed = Some(thousandths);
+        self
+    }
+
+    /// What is known once it is connected to, or asked; nothing of it waits for the connection.
+    fn ready(&self, store: &Store) {
+        self.home.get_or_init(|| store.header().store_id.clone());
+        if self.speed.is_none() {
+            self.score.get_or_init(|| speed::here(store));
+        }
+    }
+
+    /// What it has, with the speed of its CPUs.
+    fn room_of(&self, hello: &Hello) -> Option<Room> {
+        let mut room = hello.room?;
+        if let Some(s) = self.speed {
+            room.speed = s;
+        } else if let (Some((there, new)), Some((here, new_here))) = (hello.score, self.score.get())
+        {
+            room.speed = speed::relative(there, *here);
+            if new || *new_here {
+                (self.say)(&format!(
+                    "measured: a CPU there is {:.2} times as fast as one here",
+                    f64::from(room.speed) / f64::from(SAME)
+                ));
+            }
+        }
+        Some(room)
     }
 
     /// Jobs wait this long for a lost connection (default: 10 minutes).
@@ -447,14 +496,14 @@ impl Worker {
         let home = self.home.get().expect("known before we connect");
         let opened = (self.connect)()
             .pass()
-            .and_then(|link| Connection::open(link, home, &self.build));
+            .and_then(|link| Connection::open(link, home, &self.build, self.speed.is_none()));
         let out = match opened {
             Ok(c) => {
                 if lock(&self.lost).take().is_some() {
                     (self.say)("connected again");
                 }
                 *lock(&self.latest) = Arc::downgrade(&c);
-                *lock(&self.room) = c.hello.room;
+                *lock(&self.room) = self.room_of(&c.hello);
                 *lock(&self.failed) = None;
                 *conn = Conn::Up(c.clone());
                 Ok(c)
@@ -491,7 +540,7 @@ impl Worker {
         waits: &dyn Fn() -> bool,
         mut f: impl FnMut(&Connection) -> Result<T>,
     ) -> Result<T> {
-        self.home.get_or_init(|| store.header().store_id.clone());
+        self.ready(store);
         let mut tries = 0;
         loop {
             let conn = match self.connection() {
@@ -1025,7 +1074,7 @@ impl Site for Worker {
     }
 
     fn learn(&self, store: &Store, cancelled: &dyn Fn() -> bool) {
-        self.home.get_or_init(|| store.header().store_id.clone());
+        self.ready(store);
         while !self.learned() && !cancelled() {
             if self.asking.swap(true, Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));

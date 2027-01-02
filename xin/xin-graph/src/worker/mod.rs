@@ -96,7 +96,7 @@ pub enum WorkerError {
 }
 
 /// The version of what is said on the channels.
-const PROTOCOL: i64 = 3;
+const PROTOCOL: i64 = 4;
 
 /// The workers of an evaluation, and which jobs go to which.
 #[derive(Default)]

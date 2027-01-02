@@ -550,12 +550,11 @@ pub trait Watch: Send {
 /// How long each build of `ids` took the last time it (or a job of its group, D-53) ran, in
 /// milliseconds, where known: what a dry run (D-147) says a job that would run takes.
 pub fn expected_walls(store: &Store, graph: &Graph, ids: &[String]) -> BTreeMap<String, u64> {
-    let learned = estimates::learn(store, graph, ids);
+    let cpus = Budget::detect().cpus.len();
+    let learned = estimates::learn(store, graph, ids, cpus);
     ids.iter()
         .filter_map(|id| match graph.nodes.get(id) {
-            Some(crate::format::Node::Build(b)) => {
-                Some((id.clone(), learned.get(id, &b.group(id))?.wall_ms?))
-            }
+            Some(crate::format::Node::Build(b)) => Some((id.clone(), learned.wall_here(id, b)?)),
             _ => None,
         })
         .collect()

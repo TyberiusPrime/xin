@@ -70,6 +70,8 @@ struct Config {
     cpus: Option<usize>,
     memory: Option<u64>,
     cache: u64,
+    /// Of a CPU, in thousandths of one here; measured if it isn't said.
+    speed: Option<u32>,
 }
 
 fn config_path() -> PathBuf {
@@ -94,10 +96,10 @@ fn parse_config(path: &Path, text: &str) -> Res<BTreeMap<String, Config>> {
             .ok_or_else(|| at(format!("{name} is not a table ([{name}])")))?;
         if let Some((k, _)) = t
             .iter()
-            .find(|(k, _)| !["ssh", "dir", "cpus", "memory", "cache"].contains(k))
+            .find(|(k, _)| !["ssh", "dir", "cpus", "memory", "cache", "speed"].contains(k))
         {
             return Err(at(format!(
-                "[{name}]: unknown key {k} (known: ssh, dir, cpus, memory, cache)"
+                "[{name}]: unknown key {k} (known: ssh, dir, cpus, memory, cache, speed)"
             )));
         }
         let text = |k: &str| match t.get(k).map(|v| v.as_str()) {
@@ -125,12 +127,23 @@ fn parse_config(path: &Path, text: &str) -> Res<BTreeMap<String, Config>> {
             Some(Some(n)) if n > 0 => Some(n as usize),
             Some(_) => return Err(at(format!("[{name}]: cpus is not a number above 0"))),
         };
+        let speed = match t.get("speed") {
+            None => None,
+            Some(v) => {
+                let n = v.as_float().or(v.as_integer().map(|n| n as f64));
+                let n = n.filter(|n| (0.01..=100.0).contains(n)).ok_or_else(|| {
+                    at(format!("[{name}]: speed is not a number from 0.01 to 100"))
+                })?;
+                Some((n * f64::from(xin_graph::speed::SAME)).round() as u32)
+            }
+        };
         let config = Config {
             ssh,
             dir: need("dir")?,
             cpus,
             memory: size("memory")?,
             cache: size("cache")?.unwrap_or(CACHE),
+            speed,
         };
         out.insert(name.to_owned(), config);
     }
@@ -178,7 +191,11 @@ impl Placed {
                         let name = name.clone();
                         move |l: &str| eprintln!("xin: {name}: {l}")
                     };
+                    let speed = config.speed;
                     let mut w = Worker::new(worker, move || connect(&name, &config)).telling(say);
+                    if let Some(s) = speed {
+                        w = w.cpu_speed(s);
+                    }
                     if a.on.iter().any(|o| o.worker == *worker && o.glob.is_none()) {
                         w = w.optional();
                     }
@@ -447,8 +464,14 @@ mod tests {
         let base = "[a]\nssh = \"h\"\ndir = \"d\"\n";
         assert_eq!(
             wrong(&format!("{base}cpu = 3")),
-            "w.toml: [a]: unknown key cpu (known: ssh, dir, cpus, memory, cache)"
+            "w.toml: [a]: unknown key cpu (known: ssh, dir, cpus, memory, cache, speed)"
         );
+        assert_eq!(
+            wrong(&format!("{base}speed = 0")),
+            "w.toml: [a]: speed is not a number from 0.01 to 100"
+        );
+        let speed = |s: &str| parse(&format!("{base}speed = {s}")).unwrap()["a"].speed;
+        assert_eq!((speed("1.6"), speed("2")), (Some(1600), Some(2000)));
         assert_eq!(
             wrong(&format!("{base}cpus = 0")),
             "w.toml: [a]: cpus is not a number above 0"

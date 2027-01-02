@@ -12,6 +12,7 @@ pub mod results;
 pub mod sched;
 pub mod sim;
 pub mod snapshot;
+pub mod speed;
 pub mod worker;
 pub mod world;
 

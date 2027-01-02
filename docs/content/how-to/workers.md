@@ -43,6 +43,7 @@ dir = "/scratch/you/xin" # xin makes it, and empties it: a directory of its own
 # cpus = 64              # use at most this many
 # memory = "400G"        # reserve at most this much
 # cache = "100G"         # keep at most this much between builds; "0": nothing
+# speed = 1.6            # a CPU there is 1.6 times as fast as one here; else xin measures it
 ```
 
 The project knows nothing about it: a graph is the same wherever its jobs run, and so are
@@ -75,17 +76,37 @@ $ xin build --on bigbox
 
 Without a glob, xin decides for each job, when it is ready to run:
 
-- It runs **on your machine** if there is room for it.
-- If it has to wait, it runs **on the worker** once it is expected to end sooner there, counting the
-  time to send its inputs and to bring its result back.
+- It runs **on the worker** if it is expected to end sooner there, counting the time to send its
+  inputs, to wait for room and to bring its result back.
+- Otherwise it runs **on your machine**. That is so for short jobs, and for all that find room there
+  if the worker isn't faster: it has to save at least a tenth of the job's time then.
 - If it needs more CPUs or memory than your machine has, it runs on the worker.
 - If what it needs was made on the worker and isn't here yet, it runs there too, unless bringing it
   here is quicker.
 
-xin goes by how long a job, or others like it, took before, how big the result was, and how fast
-the connection is. It takes a job it knows nothing about for a minute, and doesn't know that one
-with `cpus="all"` may be quicker on a bigger machine. What it gets wrong costs time; the results
-are the same.
+xin goes by how long a job, or others like it, took before and on which machine, how big the result
+was, and how fast the connection and the machines are. It takes a job it knows nothing about for a
+minute on your machine. What it gets wrong costs time; the results are the same.
+
+### How fast the machines are
+
+The first time you use a worker, both machines measure their CPUs, which takes about a second, and xin
+says what it found:
+
+```
+xin: bigbox: measured: a CPU there is 1.62 times as fast as one here
+```
+
+They measure again during the next four builds, and the best counts: whatever else runs only makes a
+machine look slower. After that, they do so only if the CPUs or xin change.
+
+One number can't be right for every job: what waits for the disk gains nothing from a faster CPU,
+and what uses AVX-512 may gain more. If you know better for your jobs, set `speed` in the worker's
+table, and nothing is measured.
+
+With `cpus="all"`, a job has more CPUs on a bigger machine. xin expects a little less than you'd
+hope for: 1.9 times as fast with twice as many CPUs, 12 times with 16 times as many. If a job
+gains nothing from them, name it with a glob for the machine you want, or declare the CPUs it uses.
 
 If the worker can't be reached, or is lost for more than 10 minutes, the jobs run here. Only those
 that are too big for your machine fail.

@@ -249,6 +249,8 @@ fn worker_at(
             child: None,
         })
     })
+    // As fast as this one is: what is chosen doesn't depend on a measurement.
+    .cpu_speed(1000)
 }
 
 fn setup(cpus: usize) -> Setup {
@@ -1223,6 +1225,8 @@ fn random_graphs_are_built() {
         s.auto = seed % 4 >= 2;
         if s.auto {
             s.speed = 1 << roll(12);
+            let worker = std::mem::replace(&mut s.worker, Worker::new("none", || unreachable!()));
+            s.worker = worker.cpu_speed(250 << roll(5));
         }
         for (id, d) in &nodes {
             let refs = Job {
@@ -1516,4 +1520,119 @@ fn an_answer_may_come_at_any_time() {
         assert!(e.ok(), "{n}: {:?}", e.nodes);
         assert_eq!(ran(&s.there.sim), ["a"]);
     }
+}
+
+/// What is known of jobs comes from a run here: `id` took `wall_ms`, with one CPU.
+fn took(s: &Setup, id: &str, wall_ms: u64) {
+    let digest = xin_store::Digest::of(id.as_bytes()).to_hex();
+    let run = format!(r#"{{"job": "{id}", "wall_ms": {wall_ms}, "cpus": 1, "speed": 1000}}"#);
+    let path = s.tmp.path().join("store/cache/job-estimates");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join(format!("{digest}.json")), run).unwrap();
+}
+
+/// The worker's CPUs are `speed` as fast: who runs `a`, for which there is room here?
+fn who_runs(speed: u32, wall_ms: u64, resources: &str) -> &'static str {
+    let mut s = choosing();
+    let worker = std::mem::replace(&mut s.worker, Worker::new("none", || unreachable!()));
+    s.worker = worker.cpu_speed(speed);
+    s.worker.learn(&s.store, &|| false);
+    took(&s, "a", wall_ms);
+    let e = s.build(&graph(10, &[("a", &[], resources)]), "");
+    assert!(e.ok(), "{:?}", e.nodes);
+    match s.here.runs().len() {
+        1 => "here",
+        _ => "there",
+    }
+}
+
+#[test]
+fn a_faster_machine_gets_what_takes_long() {
+    // 60 s here, 30 there.
+    assert_eq!(who_runs(2000, 60_000, ""), "there");
+    // 1 s less is what the way costs.
+    assert_eq!(who_runs(2000, 2_000, ""), "here");
+    // 5% is less than is known.
+    assert_eq!(who_runs(1050, 600_000, ""), "here");
+    assert_eq!(who_runs(1000, 600_000, ""), "here");
+    assert_eq!(who_runs(500, 600_000, ""), "here");
+    // All CPUs: 4 there are 3.5 times as fast as the one here, unless they are slow.
+    let all = r#""cpus": "all""#;
+    assert_eq!(who_runs(1000, 60_000, all), "there");
+    assert_eq!(who_runs(250, 60_000, all), "here");
+}
+
+/// There it would take so much longer that it waits here.
+#[test]
+fn a_slow_machine_gets_only_what_waits_for_long() {
+    for (speed, there) in [(500, 1), (100, 0)] {
+        let mut s = choosing();
+        let worker = std::mem::replace(&mut s.worker, Worker::new("none", || unreachable!()));
+        s.worker = worker.cpu_speed(speed);
+        s.worker.learn(&s.store, &|| false);
+        let ids = ["a", "b", "c"].map(String::from);
+        for id in &ids {
+            took(&s, id, 60_000);
+        }
+        // The third waits for 2 minutes here; it takes 2 minutes there, or 10.
+        let e = s.build(&graph(10, &named(&ids)), "");
+        assert!(e.ok(), "{:?}", e.nodes);
+        assert_eq!(s.there.sim.runs().len(), there, "{speed}");
+    }
+}
+
+#[test]
+fn what_ran_there_is_noted_as_such() {
+    let mut s = setup(4);
+    let worker = std::mem::replace(&mut s.worker, Worker::new("none", || unreachable!()));
+    s.worker = worker.cpu_speed(1500);
+    let nodes: &[(&str, &[&str], &str)] = &[("w/a", &[], r#""cpus": "all""#), ("b", &[], "")];
+    assert!(s.build(&graph(10, nodes), "w/*").ok());
+    for (id, cpus, speed) in [("w/a", 4, 1500), ("b", 1, 1000)] {
+        let digest = xin_store::Digest::of(id.as_bytes()).to_hex();
+        let path = format!("store/cache/job-estimates/{digest}.json");
+        let run = fs::read_to_string(s.tmp.path().join(path)).unwrap();
+        assert!(run.contains(&format!("\"cpus\": {cpus}")), "{run}");
+        assert!(run.contains(&format!("\"speed\": {speed}")), "{run}");
+    }
+}
+
+/// Nobody said how fast it is: both measure themselves, and it is said once.
+#[test]
+fn a_worker_is_measured_once() {
+    use std::io::{Error, pipe};
+    let s = setup(1);
+    let said = Arc::new(Mutex::new(vec![]));
+    let worker = || {
+        let (dir, said) = (s.tmp.path().join("worker"), said.clone());
+        Worker::new("big", move || {
+            let (r, to_there) = pipe()?;
+            let (from_there, w) = pipe()?;
+            let store = open(&dir).map_err(|e| Error::other(e.to_string()))?;
+            std::thread::spawn(move || {
+                let budget = Budget {
+                    cpus: vec![0],
+                    memory_bytes: 1 << 30,
+                };
+                serve(&store, &There::default(), budget, Host::default(), r, w);
+            });
+            Ok(Link {
+                r: Box::new(from_there),
+                w: Box::new(to_there),
+                child: None,
+            })
+        })
+        .telling(move |l| said.lock().unwrap().push(l.to_owned()))
+    };
+    let first = worker();
+    first.learn(&s.store, &|| false);
+    let speed = first.room().unwrap().speed;
+    // The same machine, next to itself; others' tests run meanwhile.
+    assert!((300..3000).contains(&speed), "{speed}");
+    let again = worker();
+    again.learn(&s.store, &|| false);
+    assert_eq!(again.room().unwrap().speed, speed);
+    let said = said.lock().unwrap();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("measured: a CPU there is "), "{said:?}");
 }

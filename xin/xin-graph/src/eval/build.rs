@@ -13,6 +13,7 @@ use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed, pa
 use super::estimates::Learned;
 use super::{Context, ImpureEvent, NodeResult, Settled, Status, check, failed_ih};
 use crate::format::{BuildNode, InputExpr, RefExpr};
+use crate::speed::{SAME, count};
 use crate::worker::WorkerError;
 use crate::world::{Need, Site};
 
@@ -434,7 +435,17 @@ fn run_build_inner(
                     Place::There { site, .. } => site.size(oh),
                     Place::Here(_) => super::size(target, oh).ok(),
                 };
+                let (cpus, speed) = match place {
+                    Place::There { site, need, .. } => {
+                        let room = site.room();
+                        let cpus = room.map(|r| count(need.cpus, r.cpus));
+                        (cpus, room.map(|r| r.speed))
+                    }
+                    Place::Here(cpus) => (Some(cpus.len()), Some(SAME)),
+                };
                 used.set(Some(Learned {
+                    cpus,
+                    speed,
                     output_bytes: outputs.values().map(size).sum(),
                     memory_peak: Some(o.usage.memory_peak_bytes),
                     wall_ms: Some(o.wall.as_millis() as u64),

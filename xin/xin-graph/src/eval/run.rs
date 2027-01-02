@@ -50,7 +50,7 @@ impl Run {
         let targets = version.targets.as_deref();
         let order = topo_order(&graph, targets).pass()?;
         let needs = graph.needs(order.iter().map(String::as_str));
-        let mut learned = learn(cx.store, &graph, &order);
+        let mut learned = learn(cx.store, &graph, &order, estimates.cpus());
         learned.keep_jobs(estimates);
         *estimates = learned;
         let (mut priority, own_wall) = critical_paths(&graph, &needs, &order, estimates);

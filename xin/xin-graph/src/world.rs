@@ -98,6 +98,8 @@ pub struct Need {
 pub struct Room {
     pub cpus: usize,
     pub memory_bytes: u64,
+    /// Of each CPU, in thousandths of one of this machine's ([`crate::speed::SAME`]).
+    pub speed: u32,
 }
 
 /// Another machine that runs jobs (D-211): a [`crate::worker::Worker`], or a simulated one.

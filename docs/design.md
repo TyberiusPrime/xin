@@ -6455,14 +6455,27 @@ store it runs for, so projects don't see each other's.
 
 **xin chooses the worker** (implemented; `eval/place.rs`, `Engine::{offload, follow, bigger}`): `--on bigbox`, without a
 glob. Globs go first (`Workers::of`); xin chooses for the other builds (`Workers::free`).
-- **As late as possible.** A job that can start here does. One that waits goes to a worker when
-  `max(transfer, wait there) + bring back + 1 s < wait here`, looked at again whenever something ends: until then it may go
-  either way, so a bad estimate does little harm. The 1 s keeps a job from travelling for next to nothing.
+- **Where it ends sooner.** A job goes to a worker when
+  `max(transfer, wait there) + run there + bring back + 1 s < wait here + run here`. The 1 s keeps a job from
+  travelling for next to nothing. One that could start here now has to gain a tenth of its run time as well, since
+  speeds are known roughly: between equal machines, what finds room here stays.
+- **As late as possible.** One that has to wait is looked at again whenever something ends: until then it may go either
+  way, so a bad estimate does little harm.
 - **The waits are simulated** (`Machine`): what runs ends when its estimate (D-53) says, or goes on for as long as
   it already has; what is ahead in the queue starts in turn, without overtaking. A job without an estimate is taken for
   a minute. Only the first 200 queued jobs are looked at.
-- **The run itself is taken to be as long there as here.** Estimates don't say where they were made, and how a job's
-  time depends on the CPUs isn't known.
+- **Machines differ** (`speed.rs`): a run takes `1 / (speed * cpus^0.9)`. `speed` is that of one CPU, next to one here;
+  `cpus` what the job has there, so it matters for `cpus="all"` (16 times as many: 12 times as fast) and cancels out for a
+  fixed number. Slightly less than linear is a guess for all jobs. Estimates note the speed and CPUs of the machine they
+  were made on, and are converted for the one in question, here too (priorities, `xin build -n`); older ones count
+  as made on one like it. A job nobody knows takes a minute *here*.
+- **The speed is measured**, unless `workers.toml` says it (`speed = 1.6`): a fixed load (integers with branches, doubles,
+  a walk through 4 MiB; the geometric mean) on all CPUs at once, a thread pinned to each. All, as in a build: one alone
+  runs at a higher clock, and has its core for itself. CPU time, not wall time, and each CPU's best of 16 rounds: a
+  disturbance only makes it slower. On a shared VM such a thing (the other half of a core is busy) halved single
+  readings and outlasted the second a measurement takes, so it is repeated in the background in the next 4 builds,
+  and the best is kept (`cache/speed.json`, on either side).
+- Left for later: a factor per group, from jobs that ran on both machines. What it needs is noted.
 - **The transfer:** sizes of objects and Nix paths the worker lacks (its hello says what it has, now with sizes), over the
   measured speed; the outputs' size is an estimate too (`output_bytes`). What waiting jobs send goes first.
 - **Too big for here** (CPUs, or the memory it declares or used before): to a worker that has them, at any cost.
