@@ -9,7 +9,7 @@ use std::time::Duration;
 use fs_err as fs;
 use xin_graph::eval::{Impure, ImpureEvent};
 use xin_graph::sim::{Behaviour, Job, SimBuilder};
-use xin_graph::worker::{Link, Totals, Worker, Workers, clean, open, serve};
+use xin_graph::worker::{Host, Link, Totals, Worker, Workers, clean, open, serve};
 use xin_graph::world::{Need, Site};
 use xin_graph::{Budget, Builder, Context, Evaluation, Graph, Node, Status, evaluate_with, parse};
 use xin_remote::{FetchError, Fetched};
@@ -80,6 +80,10 @@ struct Setup {
     worker: Worker,
     connections: Arc<AtomicUsize>,
     wire: Wire,
+    /// New connections fail.
+    unreachable: Arc<AtomicBool>,
+    /// They take until this is over.
+    slow: Arc<AtomicBool>,
     drain: AtomicBool,
     /// The most jobs that ran, as the evaluator said (before an interrupt).
     load: Mutex<usize>,
@@ -139,6 +143,14 @@ impl Site for Via<'_> {
         self.worker.run(store, target, job, hints, need, started)
     }
 
+    fn learn(&self, store: &Store, cancelled: &dyn Fn() -> bool) {
+        self.worker.learn(store, cancelled)
+    }
+
+    fn learned(&self) -> bool {
+        self.worker.learned()
+    }
+
     fn has(&self, oh: &Oh) -> bool {
         self.worker.has(oh)
     }
@@ -171,9 +183,16 @@ fn worker_at(
     cpus: usize,
     n: Arc<AtomicUsize>,
     wire: Wire,
+    unreachable: Arc<AtomicBool>,
+    slow: Arc<AtomicBool>,
 ) -> Worker {
     Worker::new("big", move || {
-        n.fetch_add(1, Ordering::SeqCst);
+        while slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if unreachable.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("no route to host"));
+        }
         let (r, to_there) = std::io::pipe()?;
         let (from_there, w) = std::io::pipe()?;
         let (dir, there) = (dir.clone(), there.clone());
@@ -183,10 +202,11 @@ fn worker_at(
                 cpus: (0..cpus).collect(),
                 memory_bytes: 64 << 30,
             };
-            serve(&store, &*there, budget, r, w);
+            serve(&store, &*there, budget, Host::default(), r, w);
         });
         let pipe = Arc::new(Mutex::new(Some(to_there)));
         *wire.0.lock().unwrap() = pipe.clone();
+        n.fetch_add(1, Ordering::SeqCst);
         Ok(Link {
             r: Box::new(from_there),
             w: Box::new(WireEnd(pipe)),
@@ -200,6 +220,8 @@ fn setup(cpus: usize) -> Setup {
     let there = Arc::new(There::default());
     let connections = Arc::new(AtomicUsize::new(0));
     let wire = Wire::default();
+    let unreachable = Arc::new(AtomicBool::new(false));
+    let slow = Arc::new(AtomicBool::new(false));
     Setup {
         store: Store::init(&tmp.path().join("store"), Default::default()).unwrap(),
         here: SimBuilder::default(),
@@ -209,8 +231,12 @@ fn setup(cpus: usize) -> Setup {
             cpus,
             connections.clone(),
             wire.clone(),
+            unreachable.clone(),
+            slow.clone(),
         ),
         wire,
+        unreachable,
+        slow,
         drain: AtomicBool::new(false),
         there,
         connections,
@@ -511,75 +537,284 @@ fn a_worker_that_cannot_be_reached_fails_its_jobs_only() {
     assert_eq!(tries.load(Ordering::SeqCst), 1, "it is not tried per job");
 }
 
-#[test]
-fn a_lost_connection_kills_the_jobs_there() {
-    let s = setup(1);
+/// Build `g` as `w/a` runs endlessly there; `then` is called once it does.
+fn while_it_runs(
+    s: &Setup,
+    g: &Graph,
+    stop: &AtomicBool,
+    then: impl FnOnce() + Send,
+) -> Evaluation {
     s.there.endless.lock().unwrap().push("w/a".into());
-    let g = graph(1, &[("w/a", &[], "")]);
-    // The worker's end of it: it stops when what it reads ends.
-    let dir = s.tmp.path().join("other");
-    let (r, to_there) = std::io::pipe().unwrap();
-    let (from_there, w) = std::io::pipe().unwrap();
-    let there = s.there.clone();
-    let serving = std::thread::spawn(move || {
-        let store = open(&dir).unwrap();
-        let budget = Budget {
-            cpus: vec![0],
-            memory_bytes: 1 << 30,
-        };
-        serve(&store, &*there, budget, r, w);
-    });
-    let link = Mutex::new(Some(Link {
-        r: Box::new(from_there),
-        w: Box::new(Cut {
-            w: Some(to_there),
-            there: s.there.clone(),
-        }),
-        child: None,
-    }));
-    let mut s = s;
-    s.worker = Worker::new("cut", move || {
-        link.lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| std::io::Error::other("once"))
-    });
-    // Nothing more is written once the job runs, but a cancel.
-    let stop = AtomicBool::new(false);
-    let there = s.there.clone();
-    let e = std::thread::scope(|t| {
+    std::thread::scope(|t| {
         t.spawn(|| {
-            while there.running.load(Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_for("w/a", || s.there.running.load(Ordering::SeqCst) > 0);
+            then();
+        });
+        s.run(g, "w/*", stop)
+    })
+}
+
+fn let_it_end(s: &Setup) {
+    s.there.endless.lock().unwrap().clear();
+}
+
+fn connected(s: &Setup, n: usize) {
+    wait_for("connection", || s.connections.load(Ordering::SeqCst) >= n);
+}
+
+/// What the worker keeps for the next build.
+fn left(s: &Setup) -> usize {
+    let dir = s.tmp.path().join("worker/cache/left");
+    let dirs = fs::read_dir(dir).unwrap();
+    dirs.filter(|e| e.as_ref().unwrap().path().is_dir()).count()
+}
+
+/// xin is started again: another build, the same worker.
+fn again(s: &mut Setup) {
+    let dir = s.tmp.path().join("worker");
+    let (there, n, wire) = (s.there.clone(), s.connections.clone(), s.wire.clone());
+    s.worker = worker_at(
+        dir,
+        there,
+        4,
+        n,
+        wire,
+        s.unreachable.clone(),
+        s.slow.clone(),
+    );
+}
+
+fn why<'a>(e: &'a Evaluation, id: &str) -> &'a str {
+    match status(e, id) {
+        Status::Failed { why, .. } => why,
+        s => panic!("{id}: {s:?}"),
+    }
+}
+
+/// D-211: a job goes on without the connection, and the build gets it back.
+#[test]
+fn a_job_outlives_its_connection() {
+    let s = setup(4);
+    let never = AtomicBool::new(false);
+    let e = while_it_runs(&s, &graph(10, &ABC), &never, || {
+        s.wire.cut();
+        connected(&s, 2);
+        std::thread::sleep(Duration::from_millis(100));
+        // Once more, now that it is followed.
+        s.wire.cut();
+        connected(&s, 3);
+        let_it_end(&s);
+    });
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(ran(&s.there.sim), ["w/a", "w/b"]);
+    assert_eq!(s.worker.totals().jobs, 2);
+    let Status::Built { ih, .. } = status(&e, "w/a") else {
+        panic!()
+    };
+    assert_eq!(s.store.exec_records(ih).unwrap().len(), 1);
+    let log = xin_store::Log::new(xin_store::Digest::of(b"w/a says hello"));
+    assert_eq!(s.store.read_log(&log).as_deref(), Some("w/a says hello"));
+
+    // The build is over: nothing waits for another one.
+    assert_eq!(left(&s), 2);
+    s.worker.bye(&s.store);
+    assert_eq!(left(&s), 0);
+}
+
+/// A build that ended, or was killed, as its job ran: the next one gets the result, whether the
+/// job still runs or not. It is never removed to make room.
+#[test]
+fn the_next_build_gets_the_result() {
+    for ended in [false, true] {
+        let mut s = setup(4);
+        s.worker = s.worker.patience(Duration::ZERO);
+        let g = graph(10, &ABC);
+        let never = AtomicBool::new(false);
+        let s2 = &s;
+        let e = while_it_runs(s2, &g, &never, || {
+            s2.unreachable.store(true, Ordering::SeqCst);
+            s2.wire.cut();
+        });
+        let w = why(&e, "w/a");
+        assert!(
+            w.contains("the job goes on: the next build gets its result"),
+            "{w}"
+        );
+        assert_eq!(s.there.running.load(Ordering::SeqCst), 1);
+        s.unreachable.store(false, Ordering::SeqCst);
+        if ended {
+            let_it_end(&s);
+            let store = Store::open(&s.tmp.path().join("worker"), None).unwrap();
+            wait_for("end", || s.there.running.load(Ordering::SeqCst) == 0);
+            wait_for("only its output", || {
+                clean(&store, &Default::default(), 0).unwrap();
+                store.object_count() == 1
+            });
+        }
+        again(&mut s);
+        let e = std::thread::scope(|t| {
+            t.spawn(|| {
+                connected(&s, 2);
+                let_it_end(&s);
+            });
+            s.build(&g, "w/*")
+        });
+        assert!(e.ok(), "{:?}", e.nodes);
+        assert_eq!(ran(&s.there.sim), ["w/a", "w/b"], "{ended}");
+        s.worker.bye(&s.store);
+        assert_eq!(left(&s), 0);
+    }
+}
+
+/// A cancel over the new connection reaches the job the old one started.
+#[test]
+fn a_job_is_cancelled_over_another_connection() {
+    let s = setup(1);
+    let stop = AtomicBool::new(false);
+    let e = while_it_runs(&s, &graph(1, &[("w/a", &[], "")]), &stop, || {
+        s.wire.cut();
+        connected(&s, 2);
+        std::thread::sleep(Duration::from_millis(100));
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert!(e.interrupted);
+    wait_for("end", || s.there.running.load(Ordering::SeqCst) == 0);
+    wait_for("nothing left", || left(&s) == 0);
+}
+
+/// Two builds of a project want the same job: it runs once, and ends only if neither wants it.
+#[test]
+fn two_builds_share_a_job() {
+    let s = setup(4);
+    let g = graph(1, &[("w/a", &[], "")]);
+    let stop = AtomicBool::new(false);
+    let mut other = setup(4);
+    other.worker = worker_at(
+        s.tmp.path().join("worker"),
+        s.there.clone(),
+        4,
+        other.connections.clone(),
+        other.wire.clone(),
+        other.unreachable.clone(),
+        other.slow.clone(),
+    );
+    other.store = Store::open(&s.tmp.path().join("store"), None).unwrap();
+    let (first, second) = std::thread::scope(|t| {
+        let second = t.spawn(|| {
+            wait_for("w/a", || s.there.running.load(Ordering::SeqCst) > 0);
+            other.build(&g, "w/*")
+        });
+        let first = while_it_runs(&s, &g, &stop, || {
+            wait_for("the other one", || other.worker.totals().jobs == 1);
+            stop.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(s.there.running.load(Ordering::SeqCst), 1);
+            let_it_end(&s);
+        });
+        (first, second.join().unwrap())
+    });
+    assert!(first.interrupted && second.ok(), "{:?}", second.nodes);
+    assert_eq!(ran(&s.there.sim), ["w/a"]);
+}
+
+/// The worker was restarted: its jobs are gone, and nobody waits for them.
+#[test]
+fn a_job_that_is_gone_fails() {
+    let s = setup(1);
+    let never = AtomicBool::new(false);
+    let g = graph(1, &[("w/a", &[], "")]);
+    let e = while_it_runs(&s, &g, &never, || {
+        fs::remove_dir_all(s.tmp.path().join("worker/cache/left")).unwrap();
+        s.wire.cut();
+    });
+    assert_eq!(
+        why(&e, "w/a"),
+        "on worker big: the connection was lost, and its job with it: was the worker restarted?"
+    );
+    let_it_end(&s);
+    assert!(s.build(&g, "w/*").ok());
+}
+
+/// An object is there once it is whole, not as it is being stored.
+#[test]
+fn half_an_object_is_not_there() {
+    let s = setup(1);
+    let g = graph(10, &[("h", &[], ""), ("w/a", &["h"], "")]);
+    let e = s.build(&g, "nothing");
+    let h = output(&e, "h").digest.to_hex();
+    drop(open(&s.tmp.path().join("worker")).unwrap());
+    fs::create_dir_all(s.tmp.path().join("worker/o").join(&h[..2]).join(&h)).unwrap();
+    s.worker.learn(&s.store, &|| false);
+    assert!(!s.worker.has(&output(&e, "h")));
+}
+
+/// As the workers are asked what they have, all goes on that doesn't need it, and Ctrl-C works.
+#[test]
+fn nothing_waits_for_the_workers_answer() {
+    let mut s = setup(4);
+    let g = ephemeral(graph(10, &ABC), &["w/a"]);
+    assert!(s.build(&g, "w/*").ok());
+    again(&mut s);
+    let mut nodes = ABC.to_vec();
+    nodes.extend([("d", &["w/a"][..], ""), ("h", &[], ""), ("h2", &["h"], "")]);
+    let g = ephemeral(graph(10, &nodes), &["w/a"]);
+    let ran_here = |id: &str| s.here.runs().iter().any(|r| r.id == id);
+
+    s.slow.store(true, Ordering::SeqCst);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|t| {
+        // As `xin build` does.
+        t.spawn(|| s.worker.learn(&s.store, &|| false));
+        std::thread::sleep(Duration::from_millis(50));
+        t.spawn(|| {
+            wait_for("h2", || ran_here("h2"));
             stop.store(true, Ordering::SeqCst);
         });
-        s.run(&g, "w/*", &stop)
+        let e = s.run(&g, "w/*", &stop);
+        assert!(e.interrupted && !ran_here("d"));
+        assert!(!s.worker.learned());
+
+        t.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            s.slow.store(false, Ordering::SeqCst);
+        });
+        let e = s.build(&g, "w/*");
+        assert!(e.ok(), "{:?}", e.nodes);
     });
-    assert!(!e.ok());
-    serving.join().unwrap();
-    assert_eq!(s.there.running.load(Ordering::SeqCst), 0);
+    assert!(ran_here("d"));
+    assert_eq!(ran(&s.there.sim), ["w/a", "w/b"]);
 }
 
-/// A connection that breaks at the first write after a job started.
-struct Cut {
-    w: Option<std::io::PipeWriter>,
-    there: Arc<There>,
-}
-
-impl std::io::Write for Cut {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.there.running.load(Ordering::SeqCst) > 0 {
-            self.w = None;
+/// A failure is told once: the next build tries again.
+#[test]
+fn a_failure_is_told_once() {
+    let mut s = setup(1);
+    let fails = Job {
+        behaviour: Behaviour::Fails,
+        refs: vec![],
+    };
+    s.there.sim.script("w/a", fails);
+    s.worker = s.worker.patience(Duration::ZERO);
+    let g = graph(1, &[("w/a", &[], "")]);
+    let never = AtomicBool::new(false);
+    let s2 = &s;
+    while_it_runs(s2, &g, &never, || {
+        s2.unreachable.store(true, Ordering::SeqCst);
+        s2.wire.cut();
+    });
+    let_it_end(&s);
+    s.unreachable.store(false, Ordering::SeqCst);
+    for runs in [1, 2, 3] {
+        // The third in a build that had it already.
+        if runs < 3 {
+            again(&mut s);
         }
-        match &mut self.w {
-            Some(w) => w.write(buf),
-            None => Err(std::io::ErrorKind::BrokenPipe.into()),
+        let e = s.build(&g, "w/*");
+        assert_eq!(why(&e, "w/a"), "exit code 1");
+        assert_eq!(ran(&s.there.sim).len(), runs);
+        if runs == 1 {
+            s.worker.bye(&s.store);
         }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
     }
 }
 
@@ -747,14 +982,16 @@ fn an_ephemeral_output_stays_there() {
     assert!(matches!(status(&e, "c"), Status::Cached { .. }));
     assert_eq!(ran(&s.there.sim), ["w/a", "w/b"]);
 
-    // A new job here needs it: it is made again.
+    // A new job here needs it: the worker has it, also for another xin.
+    let mut s = s;
+    again(&mut s);
     let mut nodes = ABC.to_vec();
     nodes.push(("d", &["w/a"], ""));
     let g = ephemeral(graph(10, &nodes), &["w/a"]);
     let e = s.build(&g, "w/*");
     assert!(e.ok(), "{:?}", e.nodes);
-    assert_eq!(ran(&s.there.sim), ["w/a", "w/a", "w/b"]);
-    assert_eq!(output(&e, "w/a"), a);
+    assert_eq!(ran(&s.there.sim), ["w/a", "w/b"]);
+    assert_eq!(s.worker.totals().received, size(&s.store, &a));
 }
 
 #[test]
@@ -783,7 +1020,9 @@ fn outputs_survive_a_lost_connection() {
             }
             s.wire.cut();
             if emptied {
-                let store = Store::open(&s.tmp.path().join("worker"), None).unwrap();
+                let dir = s.tmp.path().join("worker");
+                fs::remove_dir_all(dir.join("cache/left")).unwrap();
+                let store = Store::open(&dir, None).unwrap();
                 wait_for("end of the worker", || {
                     clean(&store, &Default::default(), 0).unwrap() > 0
                 });
@@ -933,17 +1172,27 @@ fn random_graphs_are_built() {
             };
             s.there.sim.script(id, refs);
         }
-        // Cut as an output is to be brought: what runs there then fails, as nothing else may.
+        // Cut now and then, as an output is to be brought or any time.
         let cut_at = (seed % 2 == 1).then(|| roll(4) as usize);
         let fetches = AtomicUsize::new(0);
-        let mut e = s.via(&g, &|_, _, _| {}, &|_, _| {
-            if Some(fetches.fetch_add(1, Ordering::SeqCst)) == cut_at {
-                s.wire.cut();
-            }
+        let waits: Vec<u64> = (0..seed % 3).map(|_| roll(60)).collect();
+        let e = std::thread::scope(|t| {
+            t.spawn(|| {
+                for ms in waits {
+                    std::thread::sleep(Duration::from_millis(ms));
+                    // A worker that was never there isn't waited for.
+                    if s.there.running.load(Ordering::SeqCst) > 0 || !s.there.sim.runs().is_empty()
+                    {
+                        s.wire.cut();
+                    }
+                }
+            });
+            s.via(&g, &|_, _, _| {}, &|_, _| {
+                if Some(fetches.fetch_add(1, Ordering::SeqCst)) == cut_at {
+                    s.wire.cut();
+                }
+            })
         });
-        if cut_at.is_some() {
-            e = s.build(&g, "w/*");
-        }
         assert!(e.ok(), "seed {seed}: {:?}", e.nodes);
         for r in s.here.runs().iter().chain(&s.there.sim.runs()) {
             assert!(r.absent.is_empty(), "seed {seed}: {r:?}");
@@ -952,5 +1201,9 @@ fn random_graphs_are_built() {
             let here = s.store.has_object(&output(&e, id));
             assert!(here || eph.contains(&id.as_str()), "seed {seed}: {id}");
         }
+        let there = s.there.sim.runs().len();
+        let distinct: std::collections::BTreeSet<String> =
+            s.there.sim.runs().into_iter().map(|r| r.id).collect();
+        assert_eq!(there, distinct.len(), "seed {seed}: one ran twice");
     }
 }

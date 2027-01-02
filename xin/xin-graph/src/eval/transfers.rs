@@ -523,8 +523,13 @@ impl Transfers {
     /// Worker number `worker` made `outputs`, and has them.
     pub(super) fn made_at(&mut self, worker: usize, outputs: &BTreeMap<String, Oh>) {
         for oh in outputs.values() {
-            self.announced(*oh, self.remotes + worker);
+            self.at_worker(worker, *oh);
         }
+    }
+
+    /// Worker number `worker` has `oh`.
+    pub(super) fn at_worker(&mut self, worker: usize, oh: Oh) {
+        self.announced(oh, self.remotes + worker);
     }
 
     /// The jobs that ran, and whose outputs are not here yet.
@@ -577,6 +582,11 @@ impl Transfers {
     /// Whether a download is running.
     pub(super) fn downloading(&self) -> bool {
         self.running.iter().any(|n| *n > 0)
+    }
+
+    /// Whether [`Self::next_remake`] has one.
+    pub(super) fn to_remake(&self) -> bool {
+        !self.to_make.is_empty()
     }
 
     /// An ephemeral job to queue: a job that has to run needs its collected outputs.
@@ -740,9 +750,7 @@ impl Transfers {
                         "needs {oh}, which is on remotes only; downloading it from {name} failed: {e}"
                     ),
                     Source::Worker(_) => {
-                        format!(
-                            "needs {oh}, which worker {name} made; bringing it here failed: {e}"
-                        )
+                        format!("needs {oh}, which worker {name} has; bringing it here failed: {e}")
                     }
                 };
                 Ok(self

@@ -1764,20 +1764,23 @@ impl Store {
         self.put_replace(path, bytes, Opts::mode(0o640))
     }
 
-    /// Number of objects (including glue stubs) in `o/`.
-    pub fn object_count(&self) -> usize {
+    /// The objects (including glue stubs) in `o/`, as their names have it.
+    pub fn objects(&self) -> Vec<Oh> {
         let Ok(shards) = fs::read_dir(self.root.join("o")) else {
-            return 0;
+            return vec![];
         };
         shards
             .flatten()
             .filter_map(|sh| fs::read_dir(sh.path()).ok())
-            .map(|it| {
-                it.flatten()
-                    .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
-                    .count()
-            })
-            .sum()
+            .flat_map(|it| it.flatten())
+            .filter_map(|e| Digest::from_hex(e.file_name().to_str()?).ok())
+            .map(Oh::new)
+            .collect()
+    }
+
+    /// Number of objects (including glue stubs) in `o/`.
+    pub fn object_count(&self) -> usize {
+        self.objects().len()
     }
 
     /// Leases of other processes that may still be alive: all leases of other hosts
@@ -2167,7 +2170,8 @@ pub(crate) fn random_hex(n: usize) -> String {
     Digest(b).to_hex()[..2 * n.min(32)].to_owned()
 }
 
-fn new_uuid() -> String {
+/// A random UUID (version 4).
+pub fn new_uuid() -> String {
     let mut b = random_bytes::<16>();
     b[6] = (b[6] & 0x0f) | 0x40; // version 4
     b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant

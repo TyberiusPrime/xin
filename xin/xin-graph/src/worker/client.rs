@@ -1,14 +1,15 @@
 //! This side of a worker (D-211).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufWriter, Read, Write};
 use std::process::Child;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use xin_remote::mux::{Channel, Mux};
-use xin_remote::wire::{PushError, Wanted, answer, msg, offer, offered, read_msg, write_msg};
+use xin_remote::wire::{PushError, Wanted, answer, dec, msg, offer, offered, read_msg, write_msg};
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::exec::{ExecError, Status};
 use xin_sandbox::{BuildJob, Hints, Outcome, Ref};
@@ -26,6 +27,13 @@ type Result<T, E = Report<WorkerError>> = std::result::Result<T, E>;
 const TRANSFERS: usize = 2;
 /// A worker that couldn't be reached is tried again after this long.
 const AGAIN: Duration = Duration::from_secs(30);
+/// … and if it was there before, after this long,
+const AGAIN_LOST: Duration = Duration::from_secs(5);
+/// for this long, while its jobs wait for it.
+const PATIENCE: Duration = Duration::from_secs(600);
+/// A job goes over to a new connection this often, if each lasts for less than [`LASTED`].
+const TRIES: usize = 5;
+const LASTED: Duration = Duration::from_secs(60);
 
 /// A connection to `xin worker serve`: its output and input, and the `ssh` that carries them.
 pub struct Link {
@@ -35,12 +43,28 @@ pub struct Link {
 }
 
 type Connect = Box<dyn Fn() -> io::Result<Link> + Send + Sync>;
+type Say = Box<dyn Fn(&str) + Send + Sync>;
 
 /// A worker, connected once a job goes there.
 pub struct Worker {
     name: String,
     connect: Connect,
+    /// Hears what happens to the connection.
+    say: Say,
+    patience: Duration,
+    /// This one among the builds that use the worker.
+    build: String,
+    /// The id of the store we build for: the worker keeps results for it.
+    home: OnceLock<String>,
     conn: Mutex<Conn>,
+    /// Somebody asks what is there; and it was said, or it can't be reached.
+    asking: AtomicBool,
+    learned: AtomicBool,
+    /// Since when the connection is lost, if it is.
+    lost: Mutex<Option<Instant>>,
+    /// The last run of each job (by its recipe's hash) there whose result is here, and the outputs
+    /// that are to come.
+    had: Mutex<BTreeMap<Ih, (String, Vec<Oh>)>>,
     /// The latest connection: `conn` is locked as long as a new one is made.
     latest: Mutex<Weak<Connection>>,
     sent: AtomicU64,
@@ -70,9 +94,19 @@ struct Connection {
     there: Mutex<There>,
     moved: Condvar,
     up: Slots,
+    hello: Hello,
 }
 
-/// What the worker has, for this connection: what was offered and arrived there, or is on its way.
+/// What the worker said at first.
+#[derive(Default)]
+struct Hello {
+    ends_with_login: bool,
+    /// Jobs of earlier connections, with their outputs if they ended.
+    left: BTreeMap<Ih, Option<Vec<Oh>>>,
+}
+
+/// What the worker has, for this connection, which keeps it there: what it said it has, what was
+/// offered and arrived there, or is on its way.
 #[derive(Default)]
 struct There {
     objects: Objects,
@@ -164,22 +198,50 @@ impl Connection {
         self.mux.as_ref().expect("until it is dropped")
     }
 
-    fn open(link: Link) -> Result<Arc<Connection>> {
-        let conn = Arc::new(Connection {
+    fn open(link: Link, home: &str, build: &str) -> Result<Arc<Connection>> {
+        let mut conn = Connection {
             mux: Some(Mux::client(link.r, link.w)),
             child: Mutex::new(link.child),
             there: Mutex::default(),
             moved: Condvar::new(),
             up: Slots::new(TRANSFERS),
-        });
+            hello: Hello::default(),
+        };
         let ch = conn.mux().open().pass()?;
-        let hello = Value::object([("hello", Value::Int(PROTOCOL))]);
+        let hello = Value::object([
+            ("hello", Value::Int(PROTOCOL)),
+            ("home", Value::str(home)),
+            ("build", Value::str(build)),
+        ]);
         write_msg(&mut BufWriter::new(&ch), &hello).pass()?;
         let m = answer(&mut &ch).pass()?;
         match m.get("v") {
             Some(Value::Int(v)) if *v == PROTOCOL => {}
             _ => return Err(Report::new(WorkerError::OtherXin(version(&m)))),
         }
+        conn.hello = Hello {
+            ends_with_login: m.get("ends_with_login") == Some(&Value::Bool(true)),
+            left: m
+                .get("left")
+                .map(dec)
+                .transpose()
+                .pass()?
+                .unwrap_or_default(),
+        };
+        let mut objects = Objects::new();
+        loop {
+            let m = answer(&mut &ch).pass()?;
+            match m.get("objects") {
+                Some(o) => objects.extend(dec::<Vec<Oh>>(o).pass()?),
+                None if m.contains_key("all") => break,
+                None => return Err(unexpected(&m)).pass(),
+            }
+        }
+        conn.there = Mutex::new(There {
+            objects,
+            ..There::default()
+        });
+        let conn = Arc::new(conn);
         let weak = Arc::downgrade(&conn);
         std::thread::spawn(move || end_lost(&weak));
         Ok(conn)
@@ -270,12 +332,32 @@ impl Worker {
         Worker {
             name: name.into(),
             connect: Box::new(connect),
+            say: Box::new(|_| {}),
+            patience: PATIENCE,
+            build: xin_store::store::new_uuid(),
+            home: OnceLock::new(),
             conn: Mutex::new(Conn::No),
+            asking: AtomicBool::new(false),
+            learned: AtomicBool::new(false),
+            lost: Mutex::default(),
+            had: Mutex::default(),
             latest: Mutex::default(),
             sent: AtomicU64::new(0),
             received: AtomicU64::new(0),
             jobs: AtomicU64::new(0),
         }
+    }
+
+    /// `say` hears that the connection was lost, and what becomes of it.
+    pub fn telling(mut self, say: impl Fn(&str) + Send + Sync + 'static) -> Worker {
+        self.say = Box::new(say);
+        self
+    }
+
+    /// Jobs wait this long for a lost connection (default: 10 minutes).
+    pub fn patience(mut self, patience: Duration) -> Worker {
+        self.patience = patience;
+        self
     }
 
     pub fn totals(&self) -> Totals {
@@ -291,15 +373,33 @@ impl Worker {
     fn connection(&self) -> Result<Arc<Connection>> {
         let mut conn = lock(&self.conn);
         match &*conn {
-            Conn::Up(c) if c.mux().lost().is_none() => return Ok(c.clone()),
-            Conn::Failed(at, why) if at.elapsed() < AGAIN => {
-                return Err(Report::new(WorkerError::Unreachable(why.clone())));
+            Conn::Up(c) => match c.mux().lost() {
+                None => return Ok(c.clone()),
+                Some(why) => {
+                    *lock(&self.lost) = Some(Instant::now());
+                    (self.say)(&format!("the connection is lost: {why}; connecting again"));
+                }
+            },
+            Conn::Failed(at, why) => {
+                let again = match *lock(&self.lost) {
+                    Some(_) => AGAIN_LOST,
+                    None => AGAIN,
+                };
+                if at.elapsed() < again {
+                    return Err(Report::new(WorkerError::Unreachable(why.clone())));
+                }
             }
-            _ => {}
+            Conn::No => {}
         }
-        let opened = (self.connect)().pass().and_then(Connection::open);
-        match opened {
+        let home = self.home.get().expect("known before we connect");
+        let opened = (self.connect)()
+            .pass()
+            .and_then(|link| Connection::open(link, home, &self.build));
+        let out = match opened {
             Ok(c) => {
+                if lock(&self.lost).take().is_some() {
+                    (self.say)("connected again");
+                }
                 *lock(&self.latest) = Arc::downgrade(&c);
                 *conn = Conn::Up(c.clone());
                 Ok(c)
@@ -309,7 +409,82 @@ impl Worker {
                 *conn = Conn::Failed(Instant::now(), why.clone());
                 Err(e.change_context(WorkerError::Unreachable(why)))
             }
+        };
+        self.learned.store(true, Ordering::Release);
+        out
+    }
+
+    /// Whether a lost connection may come back.
+    fn may_come_back(&self) -> bool {
+        lock(&self.lost).is_some_and(|t| t.elapsed() < self.patience)
+    }
+
+    /// `f`, again on each new connection if the one it has is lost.
+    fn persist<T>(
+        &self,
+        store: &Store,
+        cancelled: &dyn Fn() -> bool,
+        mut f: impl FnMut(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        self.home.get_or_init(|| store.header().store_id.clone());
+        let mut tries = 0;
+        loop {
+            let conn = match self.connection() {
+                Ok(c) => c,
+                Err(_) if self.may_come_back() && !cancelled() => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let since = Instant::now();
+            match f(&conn) {
+                Err(e) if conn.mux().lost().is_some() && !cancelled() => {
+                    if since.elapsed() > LASTED {
+                        tries = 0;
+                    }
+                    tries += 1;
+                    if tries > TRIES {
+                        return Err(e);
+                    }
+                }
+                r => return r,
+            }
         }
+    }
+
+    /// At the end of a build: what was kept there for `store` and is here needn't be any more.
+    pub fn bye(&self, store: &Store) {
+        let conn = lock(&self.latest).upgrade();
+        let Some(conn) = conn.filter(|c| c.mux().lost().is_none()) else {
+            return;
+        };
+        let here = |outs: &[Oh]| outs.iter().all(|oh| store.available(oh));
+        let had = lock(&self.had);
+        let had = had.iter().filter(|(_, (_, outs))| here(outs));
+        // Of earlier builds; a failure is still to be told.
+        let left = conn.hello.left.iter().filter(|(_, outs)| {
+            outs.as_ref()
+                .is_some_and(|outs| !outs.is_empty() && here(outs))
+        });
+        let ihs: BTreeSet<Ih> = had.map(|h| *h.0).chain(left.map(|l| *l.0)).collect();
+        if ihs.is_empty() {
+            return;
+        }
+        let forget = || -> Result<()> {
+            let ch = conn.mux().open().pass()?;
+            write_msg(&mut BufWriter::new(&ch), &msg("forget", &ihs).pass()?).pass()?;
+            let end = Instant::now() + Duration::from_secs(5);
+            let late = || Instant::now() > end;
+            let mut r = CancellableRead {
+                ch: &ch,
+                cancelled: &late,
+            };
+            answer(&mut r).pass()?;
+            Ok(())
+        };
+        // Else it is kept for a while.
+        let _ = forget();
     }
 
     fn run_there(
@@ -322,7 +497,60 @@ impl Worker {
         started: &dyn Fn(Vec<String>),
     ) -> Result<Outcome> {
         let ih = store.put_recipe(&job.recipe()).pass()?;
-        let conn = self.connection()?;
+        let cancelled = || {
+            let c = hints.cancel.as_ref();
+            c.is_some_and(|c| c.load(Ordering::Relaxed))
+        };
+        let begun = Cell::new(false);
+        let once = |with| {
+            if !begun.replace(true) {
+                if self.jobs.fetch_add(1, Ordering::Relaxed) == 0
+                    && let Some(c) = lock(&self.latest).upgrade()
+                    && c.hello.ends_with_login
+                {
+                    (self.say)(
+                        "jobs there end if the connection is lost: run \"loginctl enable-linger\" \
+                         there once, and they go on",
+                    );
+                }
+                started(with);
+            }
+        };
+        let got = self.persist(store, &cancelled, |conn| {
+            self.run_on(conn, store, target, job, ih, hints, need, &begun, &once)
+        });
+        match got {
+            Err(_) if cancelled() => {
+                let conn = lock(&self.latest).upgrade();
+                if begun.get() && conn.is_none_or(|c| c.mux().lost().is_some()) {
+                    let id = hints.job_id.as_deref().unwrap_or("a job");
+                    (self.say)(&format!("not connected, so {id} isn't stopped there"));
+                }
+                Ok(never_ran(ih))
+            }
+            Err(e) if begun.get() && matches!(e.current_context(), WorkerError::Unreachable(_)) => {
+                let why = e.to_string();
+                Err(e.change_context(WorkerError::GoesOn(why)))
+            }
+            r => r,
+        }
+    }
+
+    /// … on one connection. `begun`: it started, perhaps on an earlier one; `started`: to call
+    /// when it does.
+    #[allow(clippy::too_many_arguments)]
+    fn run_on(
+        &self,
+        conn: &Connection,
+        store: &Store,
+        target: &Store,
+        job: &BuildJob,
+        ih: Ih,
+        hints: &Hints,
+        need: &Need,
+        begun: &Cell<bool>,
+        started: &dyn Fn(Vec<String>),
+    ) -> Result<Outcome> {
         let ch = conn.mux().open().pass()?;
         let (mut r, mut w) = (&ch, BufWriter::with_capacity(256 << 10, &ch));
         let cancelled = || {
@@ -330,54 +558,29 @@ impl Worker {
             c.is_some_and(|c| c.load(Ordering::Relaxed))
         };
 
-        if let Some(h) = &hints.holes {
-            write_msg(&mut w, &Value::object([("holes?", h.holes.value())])).pass()?;
-            w.flush().pass()?;
-            let m = answer(&mut r).pass()?;
-            if !m.contains_key("open") {
-                return Err(unexpected(&m)).pass();
-            }
-        }
-        // What was made there and isn't here: all it needs is there too.
-        let mut only_there = Objects::new();
-        for oh in job.all_refs().iter().filter_map(Ref::object) {
-            if !store.available(&oh) {
-                if !lock(&conn.there).objects.contains(&oh) {
-                    return Err(Report::new(WorkerError::Gone(oh)));
-                }
-                only_there.insert(oh);
-            }
-        }
-        let (objects, nix) = needs(store, job, &only_there).pass()?;
-        let mut going = Some(conn.going(&objects, &nix));
+        let had = lock(&self.had).get(&ih).map(|(run, _)| run.clone());
+        let run = Run::new(ih, job.recipe(), hints, need, had);
+        // It ran there, or does, and the connection was lost.
+        let mut going = None;
         let mut sent = 0;
-        if let Some(g) = &going
-            && !(g.objects.is_empty() && g.nix.is_empty())
-        {
-            let _slot = conn.up.take();
-            if cancelled() {
-                return Ok(never_ran(ih));
+        let mut there = None;
+        if begun.get() || conn.hello.left.contains_key(&ih) {
+            write_msg(&mut w, &msg("attach", &run).pass()?).pass()?;
+            w.flush().pass()?;
+            there = Some(answer(&mut r).pass()?).filter(|m| !m.contains_key("none"));
+            // A check's runs aren't kept: it starts again.
+            if there.is_none() && begun.get() && hints.check.is_none() {
+                return Err(Report::new(WorkerError::Ended {
+                    ends_with_login: conn.hello.ends_with_login,
+                }));
             }
-            let mut w = Cancellable {
-                inner: &mut w,
-                cancelled: &cancelled,
-            };
-            match offer(store, &g.objects, &g.nix, &mut r, &mut w) {
-                Ok(s) => sent = s.bytes,
-                Err(_) if cancelled() => return Ok(never_ran(ih)),
-                // It stopped taking, and said why.
-                Err(e) => {
-                    return match said(&mut r) {
-                        Some(why) => Err(e.change_context(PushError::Refused(why))).pass(),
-                        None => Err(e).pass(),
-                    };
-                }
-            }
-            self.sent.fetch_add(sent, Ordering::Relaxed);
         }
-        let run = Run::new(ih, job.recipe(), hints, need);
-        write_msg(&mut w, &msg("run", &run).pass()?).pass()?;
-        w.flush().pass()?;
+        if there.is_none() {
+            (going, sent) = match self.send_job(conn, store, job, hints, &run, &cancelled, &ch)? {
+                Some((g, sent)) => (Some(g), sent),
+                None => return Ok(never_ran(ih)),
+            };
+        }
 
         let mut asked = false;
         let mut next = |r: &mut &Channel, w: &mut BufWriter<&Channel>| {
@@ -398,16 +601,23 @@ impl Worker {
                 },
             }
         };
+        let mut this = String::new();
         let ended: Ended = loop {
-            let Some(m) = next(&mut r, &mut w)? else {
-                return Ok(never_ran(ih));
+            let m = match there.take() {
+                Some(m) => m,
+                None => match next(&mut r, &mut w)? {
+                    Some(m) => m,
+                    None => return Ok(never_ran(ih)),
+                },
             };
             if m.contains_key("arrived") {
                 if let Some(mut g) = going.take() {
                     g.arrived = true;
                 }
             } else if let Some(Value::Array(with)) = m.get("started") {
-                self.jobs.fetch_add(1, Ordering::Relaxed);
+                if let Some(Value::Str(run)) = m.get("run") {
+                    this.clone_from(run);
+                }
                 let words = with.iter().filter_map(|v| match v {
                     Value::Str(s) => Some(s.clone()),
                     _ => None,
@@ -435,6 +645,10 @@ impl Worker {
         }
 
         lock(&conn.there).objects.extend(ended.outputs.values());
+        let outputs: Vec<Oh> = match need.stays {
+            true => vec![],
+            false => ended.outputs.values().copied().collect(),
+        };
         if need.bring {
             for oh in ended.outputs.values() {
                 match self.bring(target, *oh, &cancelled) {
@@ -443,19 +657,78 @@ impl Worker {
                 };
             }
         }
-        self.settle(store, target, job, ih, ended, sent, need.bring)
+        let out = self.settle(store, target, job, ih, ended, sent, need.bring)?;
+        lock(&self.had).insert(ih, (this, outputs));
+        Ok(out)
     }
 
-    /// Bring `oh` here with its closure. If the connection is lost, it may still be in the
-    /// worker's cache: once more, on a new one.
-    fn bring(&self, store: &Store, oh: Oh, cancelled: &dyn Fn() -> bool) -> Result<Fetched> {
-        let conn = self.connection()?;
-        match self.bring_on(&conn, store, oh, cancelled) {
-            Err(_) if conn.mux().lost().is_some() && !cancelled() => {
-                self.bring_on(&*self.connection()?, store, oh, cancelled)
+    /// Send a job with what it needs: what is on its way until it arrived, and its bytes. `None`:
+    /// it was cancelled.
+    #[allow(clippy::too_many_arguments)]
+    fn send_job<'a>(
+        &self,
+        conn: &'a Connection,
+        store: &Store,
+        job: &BuildJob,
+        hints: &Hints,
+        run: &Run,
+        cancelled: &dyn Fn() -> bool,
+        ch: &Channel,
+    ) -> Result<Option<(Going<'a>, u64)>> {
+        let (mut r, mut w) = (ch, BufWriter::with_capacity(256 << 10, ch));
+        if let Some(h) = &hints.holes {
+            write_msg(&mut w, &Value::object([("holes?", h.holes.value())])).pass()?;
+            w.flush().pass()?;
+            let m = answer(&mut r).pass()?;
+            if !m.contains_key("open") {
+                return Err(unexpected(&m)).pass();
             }
-            r => r,
         }
+        // What was made there and isn't here: all it needs is there too.
+        let mut only_there = Objects::new();
+        for oh in job.all_refs().iter().filter_map(Ref::object) {
+            if !store.available(&oh) {
+                if !lock(&conn.there).objects.contains(&oh) {
+                    return Err(Report::new(WorkerError::Gone(oh)));
+                }
+                only_there.insert(oh);
+            }
+        }
+        let (objects, nix) = needs(store, job, &only_there).pass()?;
+        let going = conn.going(&objects, &nix);
+        let mut sent = 0;
+        if !(going.objects.is_empty() && going.nix.is_empty()) {
+            let _slot = conn.up.take();
+            if cancelled() {
+                return Ok(None);
+            }
+            let mut w = Cancellable {
+                inner: &mut w,
+                cancelled,
+            };
+            match offer(store, &going.objects, &going.nix, &mut r, &mut w) {
+                Ok(s) => sent = s.bytes,
+                Err(_) if cancelled() => return Ok(None),
+                // It stopped taking, and said why.
+                Err(e) => {
+                    return match said(&mut r) {
+                        Some(why) => Err(e.change_context(PushError::Refused(why))).pass(),
+                        None => Err(e).pass(),
+                    };
+                }
+            }
+            self.sent.fetch_add(sent, Ordering::Relaxed);
+        }
+        write_msg(&mut w, &msg("run", run).pass()?).pass()?;
+        w.flush().pass()?;
+        Ok(Some((going, sent)))
+    }
+
+    /// Bring `oh` here with its closure. If the connection is lost, the worker keeps it.
+    fn bring(&self, store: &Store, oh: Oh, cancelled: &dyn Fn() -> bool) -> Result<Fetched> {
+        self.persist(store, cancelled, |conn| {
+            self.bring_on(conn, store, oh, cancelled)
+        })
     }
 
     fn bring_on(
@@ -672,6 +945,21 @@ impl Site for Worker {
                     self.name
                 )))
             })
+    }
+
+    fn learn(&self, store: &Store, cancelled: &dyn Fn() -> bool) {
+        self.home.get_or_init(|| store.header().store_id.clone());
+        if !self.learned() && !self.asking.swap(true, Ordering::Relaxed) {
+            // If it can't be reached, it has nothing.
+            let _ = self.connection();
+        }
+        while !self.learned() && !cancelled() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn learned(&self) -> bool {
+        self.learned.load(Ordering::Acquire)
     }
 
     fn has(&self, oh: &Oh) -> bool {

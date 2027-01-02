@@ -3,17 +3,19 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
 
 use fs_err as fs;
 use xin_graph::worker::{Link, Totals, Worker, Workers};
-use xin_store::{Pass, io_kind};
+use xin_store::{Pass, Store, io_kind};
 
 use crate::error::{Context, Wrap};
 use crate::format::human;
+use crate::interrupt::interrupted;
 use crate::util::{parse_memory, supervisor};
 use crate::{Res, err};
 
@@ -131,7 +133,7 @@ fn parse_config(path: &Path, text: &str) -> Res<BTreeMap<String, Config>> {
 
 /// The workers of a build, and the jobs that go there.
 pub(crate) struct Placed {
-    workers: Vec<Worker>,
+    workers: Vec<Arc<Worker>>,
     on: Vec<(String, usize)>,
 }
 
@@ -163,8 +165,12 @@ impl Placed {
                         )
                     })?;
                     let (name, config) = (worker.clone(), config.clone());
-                    out.workers
-                        .push(Worker::new(worker, move || connect(&name, &config)));
+                    let say = {
+                        let name = name.clone();
+                        move |l: &str| eprintln!("xin: {name}: {l}")
+                    };
+                    let w = Worker::new(worker, move || connect(&name, &config)).telling(say);
+                    out.workers.push(Arc::new(w));
                     names.push(worker);
                     names.len() - 1
                 }
@@ -177,7 +183,7 @@ impl Placed {
     /// For the evaluation; `None` without workers.
     pub(crate) fn workers(&self) -> Option<Workers<'_>> {
         (!self.workers.is_empty()).then(|| Workers {
-            sites: self.workers.iter().map(|w| w as _).collect(),
+            sites: self.workers.iter().map(|w| &**w as _).collect(),
             on: self
                 .on
                 .iter()
@@ -186,10 +192,27 @@ impl Placed {
         })
     }
 
+    /// Ask each worker what it has, on a thread of its own: as the build starts, so that it is
+    /// known once it is needed, and nothing waits for it before.
+    pub(crate) fn ask(&self, store: &Arc<Store>) {
+        use xin_graph::world::Site;
+        for w in &self.workers {
+            let (w, store) = (w.clone(), store.clone());
+            std::thread::spawn(move || w.learn(&store, &interrupted));
+        }
+    }
+
+    /// The build is over: workers needn't keep what is in `store`.
+    pub(crate) fn bye(&self, store: &Store) {
+        for w in &self.workers {
+            w.bye(store);
+        }
+    }
+
     /// What ran where, and what moved: a line per worker that had a job.
     pub(crate) fn summary(&self) -> Vec<String> {
         use xin_graph::world::Site;
-        let line = |w: &Worker| {
+        let line = |w: &Arc<Worker>| {
             let Totals {
                 jobs,
                 sent,
@@ -309,6 +332,33 @@ fn parse_cache(s: &str) -> Result<u64, String> {
     if s == "0" { Ok(0) } else { parse_memory(s) }
 }
 
+/// Whether systemd ends this user's processes with the last login: our scope is one of the
+/// user's manager, which stays only for users that linger.
+fn ends_with_login() -> bool {
+    let uid = unsafe { libc::getuid() };
+    let own = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    if !own.contains(&format!("/user@{uid}.service/")) {
+        return false;
+    }
+    let name = unsafe {
+        let p = libc::getpwuid(uid);
+        if p.is_null() {
+            return false;
+        }
+        std::ffi::CStr::from_ptr((*p).pw_name).to_owned()
+    };
+    !Path::new("/var/lib/systemd/linger")
+        .join(name.to_string_lossy().as_ref())
+        .exists()
+}
+
+/// Nobody reads what we print any more: `eprintln!` would panic.
+fn quiet() {
+    if let Ok(null) = fs::OpenOptions::new().write(true).open("/dev/null") {
+        unsafe { libc::dup2(null.as_raw_fd(), libc::STDERR_FILENO) };
+    }
+}
+
 /// `xin worker …`.
 pub(crate) fn run(c: WorkerCmd) -> Res<ExitCode> {
     let WorkerCmd::Serve(a) = c;
@@ -324,10 +374,22 @@ pub(crate) fn run(c: WorkerCmd) -> Res<ExitCode> {
     };
     // What a run that was killed left.
     xin_graph::worker::clean(&store, &Default::default(), a.cache).pass()?;
+    // A job goes on without the connection (D-211). Its own processes get the default again.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    let host = xin_graph::worker::Host {
+        ends_with_login: ends_with_login(),
+        lost: Some(Box::new(quiet)),
+    };
     // Not `io::stdout()`, which looks for lines.
     let out = io::stdout().as_fd().try_clone_to_owned().pass()?;
-    let used =
-        xin_graph::worker::serve(&store, &sup, budget, io::stdin(), std::fs::File::from(out));
+    let used = xin_graph::worker::serve(
+        &store,
+        &sup,
+        budget,
+        host,
+        io::stdin(),
+        std::fs::File::from(out),
+    );
     xin_graph::worker::clean(&store, &used, a.cache).pass()?;
     Ok(ExitCode::SUCCESS)
 }

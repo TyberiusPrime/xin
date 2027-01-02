@@ -768,6 +768,7 @@ fn run(
     };
     let root = fs::canonicalize(dir).pass()?;
     let store = Arc::new(cx.project_store(&root)?);
+    placed.ask(&store);
     externs.open(&store, &sup, &root, budget.cpus.len(), &status);
     // A clone records where it is, so GC finds its result links (D-68).
     store.refresh_worktree_root(&root).pass()?;
@@ -969,6 +970,9 @@ fn run(
     };
     drop(keys);
     drop(bar);
+    if let Ok(store) = cx.open_to_read() {
+        placed.bye(&store);
+    }
     if !how.quiet {
         for l in placed.summary() {
             println!("{l}");

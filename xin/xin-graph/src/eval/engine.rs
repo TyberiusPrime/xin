@@ -49,6 +49,14 @@ pub(super) enum Work {
     Leaf(String),
 }
 
+/// What needs an object that isn't here, before the workers said whether they have it (D-211).
+enum Unasked {
+    /// To be [`Engine::decided`].
+    Hit(Box<(Ready, Hit)>),
+    /// To be queued.
+    Build(Box<Ready>),
+}
+
 struct Placed {
     /// Which worker.
     site: usize,
@@ -85,6 +93,8 @@ pub(super) enum Done {
     },
     /// The task, a build on a worker, started to run there.
     Started(u64),
+    /// A worker said what it has, or can't.
+    Learned,
     /// An object and its closure from remote number `remote`.
     Download {
         oh: Oh,
@@ -226,6 +236,9 @@ pub(super) struct Engine<'a, 'f> {
     hosts: Hosts,
     /// The builds that are at a worker (D-211), by task. They take nothing of our budget.
     placed: HashMap<u64, Placed>,
+    /// What waits for the workers' answers, and threads that do.
+    unasked: Vec<Unasked>,
+    learning: usize,
     tx: mpsc::Sender<Done>,
     /// Simulated: tasks are held and run one at a time ([`Sim`]).
     sim: Option<Sim<'a>>,
@@ -380,6 +393,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             ended_interrupted: Vec::new(),
             hosts: Hosts::default(),
             placed: HashMap::new(),
+            unasked: Vec::new(),
+            learning: 0,
             tx,
             sim,
         })
@@ -422,6 +437,14 @@ impl<'a, 'f> Engine<'a, 'f> {
                     self.queue_remakes();
                     // Their inputs may need the remotes asked.
                     if self.transfers.probing() {
+                        continue;
+                    }
+                    self.learn(scope);
+                    // What they have may be of use, or has to be made again after all.
+                    if self.transfers.probing()
+                        || self.transfers.to_remake()
+                        || !self.run.sched.lookups.is_empty()
+                    {
                         continue;
                     }
                     // Fetches and downloads last: lookups, probes and remakes queue them.
@@ -563,6 +586,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         cancelled.sort();
         self.interrupted = Some(cancelled);
         self.queue.clear();
+        self.unasked.clear();
         self.fetches.clear();
         self.run.sched.leaves.clear();
         self.run.sched.lookups.clear();
@@ -1071,6 +1095,11 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             _ => BTreeSet::new(),
         };
+        if !self.ask_workers(&absent) {
+            self.unasked
+                .push(Unasked::Hit(Box::new((ready, Some((s, v))))));
+            return;
+        }
         let id = ready.id;
         if let Some(after) = self.transfers.need(id.clone(), After::Finish(s, v), absent) {
             self.proceed(id, after);
@@ -1087,15 +1116,18 @@ impl<'a, 'f> Engine<'a, 'f> {
         // What its worker has needn't come here for it (D-211).
         let site = self.site_of(&ready.id);
         let site = site.and_then(|s| Some(cx.workers?.sites[s]));
-        let needs = job_objects(&ready.job);
-        let needs = needs.iter().filter(|oh| !site.is_some_and(|s| s.has(oh)));
-        let missing = match absent(cx, needs) {
+        let mut missing = match absent(cx, job_objects(&ready.job).iter()) {
             Ok(m) => m,
             Err(e) => {
                 self.fatal.get_or_insert(e);
                 return;
             }
         };
+        if !self.ask_workers(&missing) {
+            self.unasked.push(Unasked::Build(Box::new(ready)));
+            return;
+        }
+        missing.retain(|oh| !site.is_some_and(|s| s.has(oh)));
         let id = ready.id.clone();
         // Its own last run, read only now that it runs (D-171).
         self.estimates.load_job(cx.store, &id);
@@ -1282,6 +1314,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                     alone: q.alone,
                     priority: q.priority,
                     bring,
+                    stays: !bring && self.stays(&r.id),
                 },
                 started: Box::new(move || {
                     let _ = tx.send(Done::Started(task));
@@ -1507,6 +1540,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.fetches_running == 0
             && self.admission.idle()
             && self.placed.is_empty()
+            && self.learning == 0
             && !self.transfers.downloading()
     }
 
@@ -1560,6 +1594,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             && self.run.sched.lookups.is_empty()
             && self.queue.is_empty()
             && self.fetches.is_empty()
+            && self.unasked.is_empty()
             && self.transfers.idle()
     }
 
@@ -1613,6 +1648,10 @@ impl<'a, 'f> Engine<'a, 'f> {
                     p.started = true;
                     self.task_started.insert(task, std::time::Instant::now());
                 }
+                return;
+            }
+            Done::Learned => {
+                self.learning -= 1;
                 return;
             }
             Done::Version(v) => return self.next_version(*v),
@@ -1703,8 +1742,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         };
         // If the worker is lost before they are needed.
         self.transfers.can_make(ready, outputs);
-        let ephemeral = matches!(&self.run.graph().nodes[&id], Node::Build(b) if b.ephemeral);
-        if ephemeral && self.run.lazy.contains(&id) {
+        if self.stays(&id) {
             return self.settle(id, Ok((s, Some(v))));
         }
         let coming = match absent(self.cx, outputs.values()) {
@@ -1722,6 +1760,65 @@ impl<'a, 'f> Engine<'a, 'f> {
             let graph = self.run.version.graph.clone();
             let same = |d: &str| workers.of(&graph, d) == Some(site);
             self.run.sched.known(&id, v, same);
+        }
+    }
+
+    /// The outputs of `id`, which ran at a worker, needn't come here: only builds need them.
+    fn stays(&self, id: &str) -> bool {
+        matches!(&self.run.graph().nodes[id], Node::Build(b) if b.ephemeral)
+            && self.run.lazy.contains(id)
+    }
+
+    /// Which of `missing` the workers have: those can be brought from there. Each is asked once, as
+    /// the first object is missing (D-211): then it isn't made again there for nothing.
+    /// `false`: not all of them answered yet.
+    fn ask_workers(&mut self, missing: &BTreeSet<Oh>) -> bool {
+        let Some(workers) = self.cx.workers.filter(|_| self.cx.plan.is_none()) else {
+            return true;
+        };
+        if missing.is_empty() {
+            return true;
+        }
+        if !workers.sites.iter().all(|s| s.learned()) {
+            return false;
+        }
+        for (i, site) in workers.sites.iter().enumerate() {
+            for oh in missing.iter().filter(|oh| site.has(oh)) {
+                self.transfers.at_worker(i, *oh);
+            }
+        }
+        true
+    }
+
+    /// Wait, on threads, for the workers' answers that builds wait for; once all are there, those
+    /// builds go on.
+    fn learn<'s>(&mut self, scope: &'s Scope<'s, '_>)
+    where
+        'a: 's,
+    {
+        let cx = self.cx;
+        let Some(workers) = cx.workers.filter(|_| !self.unasked.is_empty()) else {
+            return;
+        };
+        if self.learning > 0 {
+            return;
+        }
+        for site in workers.sites.iter().copied().filter(|s| !s.learned()) {
+            self.learning += 1;
+            let tx = self.tx.clone();
+            self.spawn(scope, move || {
+                let stop = || cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed));
+                site.learn(cx.store, &stop);
+                let _ = tx.send(Done::Learned);
+            });
+        }
+        if self.learning == 0 {
+            for u in std::mem::take(&mut self.unasked) {
+                match u {
+                    Unasked::Hit(h) => self.decided(h.0, h.1),
+                    Unasked::Build(r) => self.queue_build(*r),
+                }
+            }
         }
     }
 
@@ -1958,6 +2055,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let old = std::mem::replace(&mut self.run, new);
         // What waited for the old version's nodes is evaluated anew.
         self.queue.clear();
+        self.unasked.clear();
         self.fetches.clear();
         self.after_twin.clear();
         let run = &self.run;

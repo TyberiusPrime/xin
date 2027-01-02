@@ -86,6 +86,8 @@ pub struct Need {
     /// The result counts only with its outputs here. Otherwise it is known, and they stay there
     /// until [`Site::fetch`] brings them.
     pub bring: bool,
+    /// Its outputs aren't to come here, as far as is known.
+    pub stays: bool,
 }
 
 /// Another machine that runs jobs (D-211): a [`crate::worker::Worker`], or a simulated one.
@@ -106,10 +108,17 @@ pub trait Site: Sync {
         started: &dyn Fn(Vec<String>),
     ) -> Result<Outcome, Report<ExecError>>;
 
+    /// Ask what is there, if nobody did, and wait until it is known, or that it can't be. `store`:
+    /// the project's.
+    fn learn(&self, store: &Store, cancelled: &dyn Fn() -> bool);
+
+    /// Whether [`Site::learn`] wouldn't wait.
+    fn learned(&self) -> bool;
+
     /// Is `oh` there, as far as is known here? A job that runs there needs no copy of it here.
     fn has(&self, oh: &Oh) -> bool;
 
-    /// Bring `oh`, which a job there made, into `store`, with its closure.
+    /// Bring `oh`, which is there, into `store`, with its closure.
     fn fetch(
         &self,
         store: &Store,

@@ -149,6 +149,8 @@ impl Mux {
                 Err(e) => e.to_string(),
             };
             s.lose(&why);
+            // So that it hears of it too, while we stay.
+            s.close();
         });
         let s = Arc::downgrade(&shared);
         std::thread::spawn(move || ping(&s));
@@ -177,14 +179,19 @@ impl Mux {
 impl Drop for Mux {
     fn drop(&mut self) {
         self.shared.lose("it was closed");
-        // Not if a write is stuck in a dead pipe: whoever owns the pipe's other end ends that.
-        if let Ok(mut out) = self.shared.out.try_lock() {
-            *out = None;
-        }
+        self.shared.close();
     }
 }
 
 impl Shared {
+    /// The other side reads the end. Not if a write is stuck in a dead pipe: whoever owns the
+    /// pipe's other end ends that.
+    fn close(&self) {
+        if let Ok(mut out) = self.out.try_lock() {
+            *out = None;
+        }
+    }
+
     /// Every channel's reads (after what came) and writes fail from now on.
     fn lose(&self, why: &str) {
         let mut c = lock(&self.channels);
@@ -357,6 +364,11 @@ impl Channel {
             .wait_timeout_while(s, timeout, |s| !there(s))
             .unwrap_or_else(|e| e.into_inner());
         there(&s)
+    }
+
+    /// Whether the connection is lost.
+    pub fn lost(&self) -> bool {
+        lock(&self.line.state).lost.is_some()
     }
 
     /// Whether the other side is gone, or is done with this channel.

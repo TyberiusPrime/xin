@@ -5751,8 +5751,8 @@ which inputs a result was filed under, not that it can be made again.
 **"The host" is the machine the job runs on,** which may be a worker (D-211): often only that one has the
 GPU. `host_paths`, `devices`, `host_env` and `info` are resolved there, and the record says what they came
 to there. Later, a worker says which devices it has, so that `xin run` can choose one without the program naming
-it. The result is brought home at once. If the connection is lost first, it is lost too, though it can't be made
-again on demand: step 3 of D-211 is about that.
+it. The result is brought home at once. If the connection is lost first, the job goes on and the worker keeps
+its result, which can't be made again on demand, for the next `xin run` (D-211).
 
 **The holes.** The sandbox is a build's (D-31), with its limits (D-32), layout, capture scan and `xin
 job enter`, plus what the job declares. All of it is in `meta`, unhashed (which GPU was used doesn't
@@ -6362,7 +6362,7 @@ results come home and are claimed there. A worker that vanishes costs time, no r
 - **Trust is ssh's:** whoever may log in there may run things there. No signatures.
 
 **How a job runs there.** xin runs `ssh <host> xin worker serve <dir>` once per build: a process in a
-delegated scope of its own (D-32) that ends with the connection, and its jobs with it. All jobs
+delegated scope of its own (D-32) that ends with the connection, once the jobs that run have. All jobs
 share the connection, each on a channel, with flow control per channel so that none blocks the others.
 - **Per job:** the inputs' closure goes up, Nix paths included (D-52's copy: only what is missing there,
   checked on arrival; the worker needs no Nix). It waits for CPUs and memory *there*, and runs as it
@@ -6375,7 +6375,7 @@ share the connection, each on a channel, with flow control per channel so that n
 - **Two xins on one worker** don't know of each other's jobs (as two on one machine don't).
 - **A failed job** brings its logs home, not its half-made outputs: `xin job enter` needs a run here.
 - **A cancelled job** (Ctrl-C, a new version) is killed there.
-- **A lost connection** fails the jobs that were there; the next build runs them again.
+- **A lost connection** ends no job that runs (below).
 
 **The cache.** Anything there that is also at home is cache: inputs, and outputs that were brought home.
 Within a run everything stays, so a chain of jobs uploads its first input only. Between runs the worker
@@ -6409,7 +6409,7 @@ in `Transfers`.
 - **Jobs on the same worker start at once** (`Sched::known`). The job itself is done, and is printed, when its
   outputs are home; jobs here and on other workers wait for that. A result that conflicts starts nothing (D-22).
 - **`ephemeral` outputs only jobs use stay there** until a job that runs elsewhere needs them, and go with the worker. A
-  later build that needs them makes them again. Others always come, also those D-146 would leave at a remote:
+  later build that needs them asks the workers first, and makes them again if they are gone there. Others always come, also those D-146 would leave at a remote:
   a worker keeps nothing for us.
 - **If an output can't be fetched,** its job is made again (D-115, D-146). If only the connection was lost, it
   is fetched once more over a new one: the worker's cache most likely has it.
@@ -6419,7 +6419,39 @@ in `Transfers`.
 - Two outputs on their way may share what they refer to: the second waits for it, as uploads do.
 - Tests: `xin-graph/tests/worker.rs`, with random graphs and lost connections in `random_graphs_are_built`.
 
-**Order of work.** (1) The above (done). (2) *Dependents before the download* (done). (3) *Results survive a
-lost connection:* a job goes on, and its result, never evicted, waits for the next build. (4) Impure jobs on
-workers (D-197): a GPU only the worker has (done). (5) xin chooses the worker: a job too big for this machine,
-or one where `transfer + run there < wait + run here`.
+**What a worker has is asked once** (implemented): its hello lists all objects in its store, and nothing is
+evicted while a connection lasts. So nothing that is there is sent, and outputs of earlier builds are a source like
+those just made. The workers are asked as `xin build` or `xin watch` starts, each on a thread of its own, beside the graph program
+(`Site::learn`). Nothing waits for the answers but jobs that go there, and builds that need an object missing here
+(`Engine::unasked`); a build that ends first doesn't wait either. `xin build -n` asks nobody.
+
+**Results survive a lost connection** (implemented; `worker/left.rs`). What runs has a directory on the worker,
+`cache/left/<home>.<recipe hash>`, with its state and, once it ended, its record and logs. `home` is the id of the
+store it runs for, so projects don't see each other's.
+- **A lost connection isn't a cancel.** The process there stays until its running jobs ended; those that still
+  waited for room don't start. A new connection is another process: it follows a job through that
+  directory, whose locks the kernel drops if a process dies.
+- **At home** the build connects again for 10 minutes, and each job goes on where it was: one that started is asked for
+  (`attach`), one that hadn't is sent again. Then the jobs fail, saying that they go on there. The next
+  build's hello lists what was left, and its jobs ask for it before anything is sent.
+- **Never evicted:** a result stays, with its outputs, until a build said at its end that it has them here, or that they
+  needn't come (`forget`). One nobody asks for goes after 30 days: a changed job never asks for its old result.
+- **Told once:** a build that had a result and runs the job again (D-51, D-115) names the run it had, and gets a new one. A
+  failure isn't told to a build that gives the job another limit.
+- **A cancel** kills the job if no other connection waits for it: two builds of a project share a run.
+  While the connection is lost nothing can be cancelled; the user is told. Its directory is renamed first, so
+  who asks for the job meanwhile starts it anew.
+- **From the moment the directory is there** the job can be another connection's: that its own can't be told
+  that it started doesn't end it. The worker's own errors are kept too (`error`), and told once.
+- **A job gone with its worker** (a reboot) fails, and isn't started again by the same build: it may be what brought
+  the worker down.
+- **Checks** (D-93) share no runs, and theirs end with the connection.
+- systemd ends a user's processes with the last login unless the user lingers: the hello says so, and it is printed.
+- Followed jobs take their room in the new process too, but jobs nobody asks for are not counted.
+- Rejected: a daemon there (something to install, and to keep at the right version), and a local one at
+  home that holds the connection (it dies with a suspended laptop too).
+- Tests: `a_job_outlives_its_connection` and those after it; `random_graphs_are_built` cuts at any time.
+
+**Order of work.** (1) The above, (2) *dependents before the download*, (3) *results survive a lost connection*,
+(4) impure jobs on workers (D-197): done. (5) xin chooses the worker: a job too big for this machine, or one where
+`transfer + run there < wait + run here`. What the worker has is known for it.

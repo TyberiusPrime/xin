@@ -1,12 +1,12 @@
 //! The worker's side (D-211): `xin worker serve`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use fs_err as fs;
 use xin_remote::mux::{Channel, Mux};
@@ -20,37 +20,64 @@ use xin_store::{
 };
 
 use super::gate::Gate;
+use super::left::{self, Finished, Left, Starter, Theirs};
 use super::{Ended, FailureMsg, Objects, PROTOCOL, Run, WorkerError, closure, safe};
 use crate::sched::Budget;
 use crate::world::Builder;
 
 type Result<T, E = Report<WorkerError>> = std::result::Result<T, E>;
 
-/// How long the jobs of a lost connection may take to end before the process is ended.
+/// How long the jobs of a lost connection that don't go on may take to end before the process is
+/// ended.
 const STUCK: Duration = Duration::from_secs(120);
+/// How often a job looks whether it is still wanted.
+const LOOK: Duration = Duration::from_millis(50);
+/// Objects named in one message.
+const NAMED: usize = 10_000;
+
+/// What the worker's process knows of its machine.
+#[derive(Default)]
+pub struct Host {
+    /// This user's processes end with the last login, so a job can't outlive the connection.
+    pub ends_with_login: bool,
+    /// Called once the connection is lost: nobody reads what we print any more.
+    pub lost: Option<Box<dyn FnOnce() + Send>>,
+}
 
 /// Serve one connection, until it ends: run the jobs that come, in `store`, with `builder`, within
-/// `budget`. Returns the objects that were used.
+/// `budget`. Jobs that run as it is lost go on, and are waited for. Returns the objects that were
+/// used.
 pub fn serve(
     store: &Store,
     builder: &dyn Builder,
     budget: Budget,
+    host: Host,
     r: impl Read + Send + 'static,
     w: impl Write + Send + 'static,
 ) -> BTreeSet<Oh> {
     let (mux, opened) = Mux::server(r, w);
     let mux = Arc::new(mux);
     let served = Arc::new(AtomicBool::new(false));
+    let running = Arc::new(AtomicUsize::new(0));
     {
         // A dead network leaves the pipes open, and a thread may be stuck writing to one.
-        let (mux, served) = (Arc::downgrade(&mux), served.clone());
+        let (mux, served, running) = (Arc::downgrade(&mux), served.clone(), running.clone());
+        let lost = host.lost;
         std::thread::spawn(move || {
             while mux.upgrade().is_some_and(|m| m.lost().is_none()) {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(200));
             }
-            std::thread::sleep(STUCK);
+            if let Some(f) = lost {
+                f();
+            }
+            let mut idle = Instant::now();
+            while idle.elapsed() < STUCK && !served.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(1));
+                if running.load(Ordering::Relaxed) > 0 {
+                    idle = Instant::now();
+                }
+            }
             if !served.load(Ordering::Relaxed) {
-                eprintln!("xin worker: the connection is lost, and its jobs don't end");
                 std::process::exit(1);
             }
         });
@@ -60,6 +87,9 @@ pub fn serve(
         builder,
         gate: Gate::new(budget),
         used: Mutex::default(),
+        ends_with_login: host.ends_with_login,
+        session: OnceLock::new(),
+        running,
     };
     std::thread::scope(|s| {
         for ch in opened {
@@ -82,10 +112,60 @@ struct Here<'a> {
     builder: &'a dyn Builder,
     gate: Gate,
     used: Mutex<Objects>,
+    ends_with_login: bool,
+    session: OnceLock<Session<'a>>,
+    /// Jobs that run.
+    running: Arc<AtomicUsize>,
 }
 
-impl Here<'_> {
-    /// One channel: a hello, a job, or outputs to bring home.
+/// Who is at the other end.
+struct Session<'a> {
+    left: Left<'a>,
+    /// The build: its other connections have the same.
+    build: String,
+}
+
+/// What the other side said while its job runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Nothing,
+    Cancel,
+    Lost,
+}
+
+/// All that may come while a job runs is a cancel, or the end.
+fn heard(ch: &Channel, timeout: Duration) -> Heard {
+    if !ch.ready(timeout) {
+        return Heard::Nothing;
+    }
+    match read_msg(&mut &*ch) {
+        Err(_) if ch.lost() => Heard::Lost,
+        _ => Heard::Cancel,
+    }
+}
+
+/// Counted until it is dropped.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl<'a> Counted<'a> {
+    fn new(n: &'a AtomicUsize) -> Counted<'a> {
+        n.fetch_add(1, Ordering::Relaxed);
+        Counted(n)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn yes(key: &str) -> Value {
+    Value::object([(key, Value::Bool(true))])
+}
+
+impl<'a> Here<'a> {
+    /// One channel: a hello, a job, outputs to bring home, or a goodbye.
     fn answer(&self, ch: &Channel) -> Result<()> {
         let (mut r, mut w) = (ch, BufWriter::with_capacity(256 << 10, ch));
         let gone = || PushError::Protocol("the other side hung up".into());
@@ -94,30 +174,35 @@ impl Here<'_> {
         };
         let mut m = next(&mut r)?;
         if m.contains_key("hello") {
-            let b = self.gate.budget();
-            let hello = Value::object([
-                ("v", Value::Int(PROTOCOL)),
-                ("cpus", Value::Int(b.cpus.len() as i64)),
-                ("memory", Value::Int(safe(b.memory_bytes) as i64)),
-                ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
-            ]);
-            write_msg(&mut w, &hello).pass()?;
-            return w.flush().pass();
+            return self.hello(&m, &mut w);
         }
         if let Some(get) = m.get("get") {
             let roots: Vec<Oh> = dec(get).pass()?;
             let (objects, nix) = closure(self.store, roots, BTreeSet::new()).pass()?;
             offer(self.store, &objects, &nix, &mut r, &mut w).pass()?;
-            write_msg(&mut w, &Value::object([("sent", Value::Bool(true))])).pass()?;
+            write_msg(&mut w, &yes("sent")).pass()?;
             return w.flush().pass();
+        }
+        if let Some(ihs) = m.get("forget") {
+            let ihs: Vec<Ih> = dec(ihs).pass()?;
+            self.session()?.left.forget(&ihs)?;
+            write_msg(&mut w, &yes("forgot")).pass()?;
+            return w.flush().pass();
+        }
+        if let Some(run) = m.get("attach") {
+            let run: Run = dec(run).pass()?;
+            if let Some(t) = self.session()?.left.find(&run.ask())? {
+                return self.follow(ch, t, &run, &mut w);
+            }
+            write_msg(&mut w, &yes("none")).pass()?;
+            w.flush().pass()?;
+            m = next(&mut r)?;
         }
         if let Some(holes) = m.get("holes?") {
             // Before its inputs travel: they may be big, and the GPU isn't here.
-            let holes: Holes = from_value(holes)
-                .map_err(|e| PushError::Protocol(e.to_string()))
-                .pass()?;
+            let holes: Holes = dec(holes).pass()?;
             holes.open().map_err(WorkerError::Holes)?;
-            write_msg(&mut w, &Value::object([("open", Value::Bool(true))])).pass()?;
+            write_msg(&mut w, &yes("open")).pass()?;
             w.flush().pass()?;
             m = next(&mut r)?;
         }
@@ -133,9 +218,7 @@ impl Here<'_> {
         let Some(run) = m.get("run") else {
             return Err(PushError::Protocol("expected a job to run".into())).pass();
         };
-        let run: Run = from_value(run)
-            .map_err(|e| PushError::Protocol(e.to_string()))
-            .pass()?;
+        let run: Run = dec(run).pass()?;
         let job = BuildJob::from_recipe(&run.recipe).pass()?;
         if job.recipe().encode_with_id::<Ih>().1 != run.ih {
             return Err(Report::new(WorkerError::OtherXin(
@@ -143,34 +226,79 @@ impl Here<'_> {
             )));
         }
         let (objects, nix) = super::needs(self.store, &job, &Objects::new()).pass()?;
-        {
-            // A copied Nix path is an object too.
-            let copies =
-                nix.iter()
-                    .filter_map(|p| match self.store.nix_import(p).ok().flatten()?.mode {
-                        ImportMode::Copied(oh) => Some(oh),
-                        ImportMode::Rooted => None,
-                    });
-            let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
-            used.extend(copies.chain(objects));
-        }
-        write_msg(&mut w, &Value::object([("arrived", Value::Bool(true))])).pass()?;
+        // A copied Nix path is an object too.
+        let copies =
+            nix.iter()
+                .filter_map(|p| match self.store.nix_import(p).ok().flatten()?.mode {
+                    ImportMode::Copied(oh) => Some(oh),
+                    ImportMode::Rooted => None,
+                });
+        self.uses(copies.chain(objects));
+        write_msg(&mut w, &yes("arrived")).pass()?;
         w.flush().pass()?;
-        let Some(out) = self.run(ch, &run, &job, &mut w)? else {
-            return Ok(());
-        };
-        self.send_back(&out, &mut w)
+        self.run(ch, &run, &job, &mut w)
     }
 
-    /// Run `job` once there is room. `None`: it was cancelled before.
+    fn uses(&self, objects: impl IntoIterator<Item = Oh>) {
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        used.extend(objects);
+    }
+
+    fn session(&self) -> Result<&Session<'a>> {
+        let none = || PushError::Protocol("it didn't say hello".into());
+        self.session.get().ok_or_else(none).pass()
+    }
+
+    /// Who we are, and what is here: nothing is removed while the connection lasts.
+    fn hello(&self, m: &BTreeMap<String, Value>, w: &mut impl Write) -> Result<()> {
+        let b = self.gate.budget();
+        let mut hello = BTreeMap::from([
+            ("v".to_owned(), Value::Int(PROTOCOL)),
+            ("cpus".into(), Value::Int(b.cpus.len() as i64)),
+            ("memory".into(), Value::Int(safe(b.memory_bytes) as i64)),
+            ("xin".into(), Value::str(env!("CARGO_PKG_VERSION"))),
+            ("ends_with_login".into(), Value::Bool(self.ends_with_login)),
+        ]);
+        // Another version's hello may have neither.
+        if let (Some(Value::Str(home)), Some(Value::Str(build))) = (m.get("home"), m.get("build")) {
+            let left = Left::new(self.store, home)?;
+            let list = to_value(&left.list()?).pass::<StoreError>().pass()?;
+            hello.insert("left".into(), list);
+            let build = build.clone();
+            let _ = self.session.set(Session { left, build });
+        }
+        write_msg(w, &Value::Object(hello)).pass()?;
+        // Another connection may just be storing one: without its manifest, it isn't whole.
+        let mut objects = self.store.objects();
+        objects.retain(|oh| self.store.has_object(oh));
+        for some in objects.chunks(NAMED) {
+            write_msg(w, &msg("objects", &some).pass()?).pass()?;
+        }
+        write_msg(w, &yes("all")).pass()?;
+        w.flush().pass()
+    }
+
+    fn started(&self, run: &str, with: &[String], w: &mut impl Write) -> Result<()> {
+        let started = Value::object([
+            (
+                "started",
+                Value::Array(with.iter().map(Value::str).collect()),
+            ),
+            ("run", Value::str(run)),
+        ]);
+        write_msg(w, &started).pass()?;
+        w.flush().pass()
+    }
+
+    /// Run `job` once there is room, and say how it ended.
     fn run(
         &self,
         ch: &Channel,
         run: &Run,
         job: &BuildJob,
-        w: &mut impl Write,
-    ) -> Result<Option<Outcome>> {
-        // All that may come now is a cancel, or the end.
+        w: &mut BufWriter<&Channel>,
+    ) -> Result<()> {
+        // It didn't start yet: also if the connection is lost, it just doesn't.
         let cancelled = || ch.ready(Duration::ZERO);
         let reserve = (!run.alone).then_some(run.reserve);
         let Some(grant) = self
@@ -178,16 +306,29 @@ impl Here<'_> {
             .enter(run.cpus(), reserve, run.priority, &cancelled)
             .map_err(WorkerError::NoRoom)?
         else {
-            return Ok(None);
+            return Ok(());
         };
         let holes = match &run.holes {
             Some(h) => Some(Arc::new(h.open().map_err(WorkerError::Holes)?)),
             None => None,
         };
-        let with = holes.iter().flat_map(|h| h.words()).map(Value::str);
-        let started = Value::object([("started", Value::Array(with.collect()))]);
-        write_msg(w, &started).pass()?;
-        w.flush().pass()?;
+        let with: Vec<String> = holes.iter().flat_map(|h| h.words()).collect();
+        let session = self.session()?;
+        // A check compares runs: each is one of its own, and ends with the connection.
+        let ours = match run.check {
+            Some(_) => None,
+            None => match session.left.start(&run.ask(), with.clone())? {
+                left::Start::Ours(o) => Some(o),
+                left::Start::Theirs(t) => {
+                    drop(grant);
+                    return self.follow(ch, t, run, w);
+                }
+            },
+        };
+        let _running = Counted::new(&self.running);
+        let id = ours.as_ref().map_or("", |o| &o.about.run);
+        // If the connection was lost just now, another one may wait for it already: it goes on.
+        let _ = self.started(id, &with, w);
         let cancel = Arc::new(AtomicBool::new(false));
         let mut forbidden = run.forbidden();
         if let Some(home) = std::env::var_os("HOME").filter(|h| h.len() > 1) {
@@ -213,8 +354,22 @@ impl Here<'_> {
         let over = AtomicBool::new(false);
         let out = std::thread::scope(|s| {
             s.spawn(|| {
+                let mut starter = Starter::Waits;
                 while !over.load(Ordering::Relaxed) {
-                    if ch.ready(Duration::from_millis(20)) {
+                    match starter {
+                        Starter::Waits => match heard(ch, LOOK) {
+                            Heard::Nothing => {}
+                            Heard::Cancel => starter = Starter::Cancelled,
+                            Heard::Lost => starter = Starter::Lost,
+                        },
+                        _ => std::thread::sleep(LOOK),
+                    }
+                    let kill = match &ours {
+                        // What can't be read is no reason to kill it.
+                        Some(o) => o.unwanted(starter, &session.build).unwrap_or(false),
+                        None => starter != Starter::Waits,
+                    };
+                    if kill {
                         cancel.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -227,11 +382,73 @@ impl Here<'_> {
             out
         });
         drop(grant);
-        Ok(Some(out.pass()?))
+        let f = match out.pass().and_then(|out| self.finished(&out)) {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(o) = ours {
+                    o.failed(&e.to_string());
+                }
+                return Err(e);
+            }
+        };
+        if let Some(mut o) = ours
+            && !matches!(f.ended.failure, Some(FailureMsg::Cancelled))
+            // Before it is sent: it may not arrive. A full disk is no reason not to send it.
+            && let Err(e) = o.done(&f)
+        {
+            o.failed(&e.to_string());
+        }
+        self.send_back(&f, w)
     }
 
-    /// How it ended, with its logs. Its outputs are fetched from here if they are needed.
-    fn send_back(&self, out: &Outcome, w: &mut BufWriter<&Channel>) -> Result<()> {
+    /// Wait for a job another connection started, and say how it ended.
+    fn follow(
+        &self,
+        ch: &Channel,
+        mut t: Theirs,
+        run: &Run,
+        w: &mut BufWriter<&Channel>,
+    ) -> Result<()> {
+        self.started(&t.about.run, &t.about.with, w)?;
+        let end = Cell::new(None);
+        let ended = || {
+            if end.get().is_none() {
+                end.set(match heard(ch, Duration::ZERO) {
+                    Heard::Nothing if t.over().unwrap_or(false) => Some(Heard::Nothing),
+                    Heard::Nothing => None,
+                    h => Some(h),
+                });
+            }
+            end.get().is_some()
+        };
+        // It takes its room here too: the other process's jobs are none of this one's.
+        let reserve = (!run.alone).then_some(run.reserve);
+        let _room = self.gate.enter(run.cpus(), reserve, u64::MAX, &ended);
+        while !ended() {
+            std::thread::sleep(LOOK);
+        }
+        match end.get() {
+            Some(Heard::Lost) => return Ok(()),
+            Some(Heard::Cancel) => {
+                t.cancel(&self.session()?.build)?;
+                // It is killed in a moment, unless another build waits for it.
+                let start = Instant::now();
+                while !t.over()? && start.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(LOOK);
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let Some(f) = t.finished()? else {
+            return Err(Report::new(WorkerError::Ended {
+                ends_with_login: self.ends_with_login,
+            }));
+        };
+        self.send_back(&f, w)
+    }
+
+    fn finished(&self, out: &Outcome) -> Result<Finished> {
         let (outputs, failure) = match &out.status {
             Status::Built { outputs, .. } => (outputs.clone(), None),
             Status::Failed(f) => (BTreeMap::new(), Some(FailureMsg::from(f))),
@@ -244,34 +461,40 @@ impl Here<'_> {
                 Value::decode_lenient(&bytes).pass::<StoreError>().pass()?
             }
         };
-        let ended = Ended {
-            outputs: outputs.clone(),
-            failure,
-            wall_ms: safe(out.wall.as_millis() as u64),
-            usage: (&out.usage).into(),
-            stdout: out.stdout,
-            stderr: out.stderr,
-            record,
-            captures: out.captures.iter().map(Into::into).collect(),
-            captures_total: safe(out.captures_total),
-            info: out.info.clone(),
-        };
-        write_msg(w, &msg("ended", &ended).pass()?).pass()?;
-        for (name, log) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
-            let text = self.store.read_log_bytes(log).unwrap_or_default();
+        let text = |log| self.store.read_log_bytes(log).unwrap_or_default();
+        Ok(Finished {
+            ended: Ended {
+                outputs,
+                failure,
+                wall_ms: safe(out.wall.as_millis() as u64),
+                usage: (&out.usage).into(),
+                stdout: out.stdout,
+                stderr: out.stderr,
+                record,
+                captures: out.captures.iter().map(Into::into).collect(),
+                captures_total: safe(out.captures_total),
+                info: out.info.clone(),
+            },
+            stdout: text(&out.stdout),
+            stderr: text(&out.stderr),
+        })
+    }
+
+    /// How it ended, with its logs. Its outputs are fetched from here if they are needed.
+    fn send_back(&self, f: &Finished, w: &mut BufWriter<&Channel>) -> Result<()> {
+        let outputs = f.ended.outputs.values().copied();
+        let (objects, _) = closure(self.store, outputs, BTreeSet::new()).pass()?;
+        // Before they are known to be here.
+        self.uses(objects);
+        write_msg(w, &msg("ended", &f.ended).pass()?).pass()?;
+        for (name, text) in [("stdout", &f.stdout), ("stderr", &f.stderr)] {
             let head = [
                 ("log", Value::str(name)),
                 ("bytes", Value::Int(text.len() as i64)),
             ];
             write_msg(w, &Value::object(head)).pass()?;
-            w.write_all(&text).pass()?;
+            w.write_all(text).pass()?;
         }
-        // Before they are known to be here.
-        let (objects, _) =
-            closure(self.store, outputs.values().copied(), BTreeSet::new()).pass()?;
-        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
-        used.extend(objects);
-        drop(used);
         w.flush().pass()
     }
 }
@@ -281,8 +504,8 @@ const USED: &str = "cache/worker-used.json";
 
 /// After a run (D-211): note that `used` were, then remove what was used longest ago until the
 /// objects take at most `cache` bytes, and all that isn't an object: runs, logs, claims and failed
-/// attempts are at home. Nothing while another connection uses the store: it will do it. Returns
-/// how many objects went.
+/// attempts are at home. Results that wait for the next build stay. Nothing while another connection
+/// uses the store: it will do it. Returns how many objects went.
 pub fn clean(store: &Store, used: &BTreeSet<Oh>, cache: u64) -> Result<usize> {
     let _lock = match store.lock_exclusive() {
         Ok(l) => l,
@@ -293,6 +516,7 @@ pub fn clean(store: &Store, used: &BTreeSet<Oh>, cache: u64) -> Result<usize> {
         Err(e) => return Err(passed(e)),
     };
     let times = note(store, used)?;
+    let waited_for = left::clean(store)?;
     for d in ["d", "r", "p", "x", "l", "failed"] {
         for e in fs::read_dir(store.root().join(d)).pass()? {
             xin_store::store::force_remove(&e.pass()?.path()).pass()?;
@@ -304,13 +528,16 @@ pub fn clean(store: &Store, used: &BTreeSet<Oh>, cache: u64) -> Result<usize> {
         ..GcOptions::default()
     };
     let mut objects = store.gc(&all).pass()?.deleted;
-    objects.sort_by_key(|(oh, _)| std::cmp::Reverse(times.get(oh).copied().unwrap_or(0)));
+    objects.sort_by_key(|(oh, _)| {
+        let last = times.get(oh).copied().unwrap_or(0);
+        std::cmp::Reverse((waited_for.contains(oh), last))
+    });
     let mut total = 0;
     let old: BTreeSet<Oh> = objects
         .iter()
-        .filter(|(_, bytes)| {
+        .filter(|(oh, bytes)| {
             total += bytes;
-            total > cache
+            total > cache && !waited_for.contains(oh)
         })
         .map(|(oh, _)| *oh)
         .collect();

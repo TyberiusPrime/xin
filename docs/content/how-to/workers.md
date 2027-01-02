@@ -21,8 +21,13 @@ xin needs anywhere ([Set up a machine](../install/)). On NixOS:
   services.openssh.enable = true;
   # Log in with a key: xin never asks for a password.
   users.users.you.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAA… you@laptop" ];
+  # Your jobs go on when your connection is lost.
+  users.users.you.linger = true;
 }
 ```
+
+On another system, `loginctl enable-linger` does the same as `linger = true`. Without it, systemd
+ends all your processes shortly after your last login there does; xin says so as a job starts there.
 
 It doesn't need Nix: the Nix paths your jobs use are sent like other inputs. Check that
 `ssh bigbox xin --version` works without a question.
@@ -76,8 +81,8 @@ built     gpu/hits  oh_3c1e…  2211.0s  (on bigbox)
   leads nowhere, the job fails before its inputs are sent.
 - `host_env` passes variables of the worker's: those a command run over ssh has, not yours.
 - On each machine one impure job runs at a time.
-- The result comes here and is pinned in `xin.lock` here. If the connection is lost before it
-  arrived, it is gone, and the job has to run again.
+- The result comes here and is pinned in `xin.lock` here. If the connection is lost before that, the
+  worker keeps it: the same `xin run` gets it.
 
 `xin job impure` looks only at your machine: it may say that nothing matches, though the worker has it.
 
@@ -93,7 +98,8 @@ doesn't ask the worker, which may have some of it.
 - An [ephemeral](../free-space/) result stays there, unless a job on your machine or another worker
   needs it, you asked for it, or a result that comes here contains its path. So mark big
   intermediate files `ephemeral=True`, and give their jobs and those that use them to one worker. If
-  a later build needs such a result, its job runs again.
+  a later build needs such a result, it asks the workers you name with `--on` first. Only if none
+  has it any more does its job run again.
 - Data is compressed while that is faster than sending it as it is. There is nothing to set.
 
 `xin job show` has what each run was sent.
@@ -102,10 +108,18 @@ doesn't ask the worker, which may have some of it.
 
 - **A job fails:** its logs are here, as always. What it wrote is not, so to look around in its
   sandbox (`xin job enter`), run it here: build it without `--on`.
-- **The worker can't be reached,** or the connection is lost: the jobs that were running there fail, and
-  the rest goes on. The next build runs them again. Results of jobs that had finished are fetched
-  over a new connection, if there is one again.
-- **You press Ctrl-C:** the jobs there are killed.
+- **The worker can't be reached:** its jobs fail, and the rest goes on.
+- **The connection is lost:** the jobs that run there go on. xin connects again, for up to 10
+  minutes, and the build continues as if nothing had happened. After that the jobs fail here, but
+  not there: the next build with the same `--on` waits for them, or gets what they made.
+- **xin is killed, or your machine goes down:** the same. Build again.
+- **The worker goes down:** its running jobs are gone, and fail. The next build runs them again.
+- **You press Ctrl-C:** the jobs there are killed, unless the connection is lost just then. xin says
+  which ones it couldn't stop.
 
-Two builds can use one worker at a time, also from different machines, each with the same `dir`.
-They don't know of each other's jobs, so together they may ask for more CPUs than there are.
+A result that waits for your next build is never removed to make room. If nobody asks for it, it
+goes after 30 days.
+
+Two builds can use one worker at a time, also from different machines, each with the same `dir`. Two
+builds of one project share a job they both want. Otherwise they don't know of each other's jobs, so
+together they may ask for more CPUs than there are.

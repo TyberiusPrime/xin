@@ -8,16 +8,21 @@
 //! - → the inputs: `{"have?": …}` ← `{"missing": …}`, → the objects and Nix paths;
 //! - → `{"run": …}` ([`Run`]) ← `{"arrived": true}`: all it needs is there ← `{"started": [word]}`
 //!   once it has its CPUs (the words: what an impure job has of the host) ← `{"ended": …}` ([`Ended`]); meanwhile → `{"cancel": true}` kills it;
-//! - ← `{"log": name, "bytes": n}` and the log, for both;
+//! - ← `{"log": name, "bytes": n}` and the log, for both.
+//!
+//! A job that started goes on if the connection is lost ([`left`]). → `{"attach": …}` ([`Run`]), before all else,
+//! asks for it, or for how it ended: ← `{"started": …}`, and on as above; or ← `{"none": true}`.
 //!
 //! The outputs stay there. On a channel of their own: → `{"get": [oh]}` ← them with their closure,
 //! as the inputs went, ← `{"sent": true}`.
 //!
-//! The first channel says hello: → `{"hello": 1}` ← `{"v": 1, "cpus", "memory", "xin"}`. An
-//! `{"error": why}` ends a channel.
+//! The first channel says hello: → `{"hello": 2, "home", "build"}` ← `{"v": 2, "cpus", "memory", "xin",
+//! "ends_with_login", "left"}`, ← `{"objects": [oh]}`: all it has. At the end of a build → `{"forget": [ih]}` ← `{"forgot": true}`:
+//! those results are at home. An `{"error": why}` ends a channel.
 
 mod client;
 mod gate;
+mod left;
 mod server;
 
 use std::collections::BTreeMap;
@@ -36,7 +41,7 @@ use xin_store::{
 use xin_store::{Log, StoreError};
 
 pub use client::{Link, Totals, Worker};
-pub use server::{clean, open, serve};
+pub use server::{Host, clean, open, serve};
 
 use crate::format::Cpus;
 use crate::world::{Need, Site};
@@ -63,6 +68,22 @@ pub enum WorkerError {
     Gone(Oh),
     #[error("could not connect: {0}")]
     Unreachable(String),
+    /// Since it started.
+    #[error(
+        "the connection was lost ({0}), and isn't there again; the job goes on: the next build gets its result"
+    )]
+    GoesOn(String),
+    #[error("the connection was lost, and its job with it{}", if *.ends_with_login {
+        ": processes there end with the last login (\"loginctl enable-linger\" there changes that)"
+    } else {
+        ": was the worker restarted?"
+    })]
+    Ended { ends_with_login: bool },
+    /// What it said, when the connection was lost.
+    #[error("{0}")]
+    There(String),
+    #[error("not the id of a store: {0:?}")]
+    Home(String),
     #[error("it runs another xin ({0}): both sides need the same version")]
     OtherXin(String),
     #[error(
@@ -73,7 +94,7 @@ pub enum WorkerError {
 }
 
 /// The version of what is said on the channels.
-const PROTOCOL: i64 = 1;
+const PROTOCOL: i64 = 2;
 
 /// The workers of an evaluation, and which jobs go to which.
 #[derive(Default)]
@@ -124,6 +145,8 @@ struct Run {
     forbidden: Vec<ForbiddenMsg>,
     /// An impure job's, as declared (D-197).
     holes: Option<Holes>,
+    /// The last run there whose result is here: another one is wanted.
+    had: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,7 +171,7 @@ fn safe(n: u64) -> u64 {
 }
 
 impl Run {
-    fn new(ih: Ih, recipe: Value, hints: &Hints, need: &Need) -> Run {
+    fn new(ih: Ih, recipe: Value, hints: &Hints, need: &Need, had: Option<String>) -> Run {
         Run {
             ih,
             recipe,
@@ -179,6 +202,21 @@ impl Run {
                 })
                 .collect(),
             holes: hints.holes.as_ref().map(|h| h.holes.clone()),
+            had,
+        }
+    }
+
+    fn ask(&self) -> left::Ask {
+        left::Ask {
+            ih: self.ih,
+            trace: self.trace,
+            limits: left::Limits {
+                memory_bytes: self.memory_bytes,
+                timeout_ms: self.timeout_ms,
+                pids: self.pids,
+                alone: self.alone,
+            },
+            had: self.had.clone(),
         }
     }
 
