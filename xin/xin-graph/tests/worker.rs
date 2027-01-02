@@ -10,12 +10,12 @@ use fs_err as fs;
 use xin_graph::eval::{Impure, ImpureEvent};
 use xin_graph::sim::{Behaviour, Job, SimBuilder};
 use xin_graph::worker::{Host, Link, Totals, Worker, Workers, clean, open, serve};
-use xin_graph::world::{Need, Site};
+use xin_graph::world::{Need, Room, Site};
 use xin_graph::{Budget, Builder, Context, Evaluation, Graph, Node, Status, evaluate_with, parse};
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::exec::ExecError;
 use xin_sandbox::{BuildJob, Hints, Info, Outcome, Supervisor};
-use xin_store::{Oh, Report, Store, Value};
+use xin_store::{NixPath, Oh, Report, Store, Value};
 
 /// A worker's builds: [`SimBuilder`]'s, with a record and logs, and some that wait.
 #[derive(Default)]
@@ -23,6 +23,8 @@ struct There {
     sim: SimBuilder,
     /// Jobs that run until they are cancelled.
     endless: Mutex<Vec<String>>,
+    /// Jobs that run out of memory, once.
+    oom: Mutex<Vec<String>>,
     running: AtomicUsize,
     /// The most that ran at once.
     most: AtomicUsize,
@@ -47,6 +49,12 @@ impl Builder for There {
             std::thread::sleep(Duration::from_millis(5));
         }
         let mut out = self.sim.run_build_into(store, target, job, hints)?;
+        let mut oom = self.oom.lock().unwrap();
+        if oom.contains(&id) {
+            oom.retain(|o| *o != id);
+            out.status = xin_sandbox::Status::Failed(xin_sandbox::Failure::OutOfMemory);
+        }
+        drop(oom);
         out.stdout = store
             .put_log(format!("{id} says hello").as_bytes())
             .unwrap();
@@ -85,6 +93,10 @@ struct Setup {
     /// They take until this is over.
     slow: Arc<AtomicBool>,
     drain: AtomicBool,
+    /// xin chooses what runs there, whatever globs say.
+    auto: bool,
+    /// What the connection is said to take, in bytes a second; 0: as it is.
+    speed: u64,
     /// The most jobs that ran, as the evaluator said (before an interrupt).
     load: Mutex<usize>,
     /// What was said of impure jobs.
@@ -121,6 +133,9 @@ impl Wire {
 /// The worker, with something done before it runs a job or an output is brought.
 struct Via<'a> {
     worker: &'a Worker,
+    speed: u64,
+    /// Runs when it was asked for its room, before that is answered with what was known.
+    asked: &'a (dyn Fn() + Sync),
     run: &'a (dyn Fn(&Store, &BuildJob, &Hints) + Sync),
     fetch: &'a (dyn Fn(Oh, &dyn Fn() -> bool) + Sync),
 }
@@ -153,6 +168,27 @@ impl Site for Via<'_> {
 
     fn has(&self, oh: &Oh) -> bool {
         self.worker.has(oh)
+    }
+
+    fn size(&self, oh: &Oh) -> Option<u64> {
+        self.worker.size(oh)
+    }
+
+    fn has_nix(&self, p: &NixPath) -> bool {
+        self.worker.has_nix(p)
+    }
+
+    fn room(&self) -> Option<Room> {
+        let room = self.worker.room();
+        (self.asked)();
+        room
+    }
+
+    fn speed(&self) -> Option<u64> {
+        match self.speed {
+            0 => self.worker.speed(),
+            s => Some(s),
+        }
     }
 
     fn fetch(
@@ -238,6 +274,8 @@ fn setup(cpus: usize) -> Setup {
         unreachable,
         slow,
         drain: AtomicBool::new(false),
+        auto: false,
+        speed: 0,
         there,
         connections,
         load: Mutex::default(),
@@ -249,7 +287,14 @@ fn setup(cpus: usize) -> Setup {
 impl Setup {
     /// Evaluate `g`, with the jobs `on` matches on the worker. All impure jobs may run.
     fn run(&self, g: &Graph, on: &str, interrupt: &AtomicBool) -> Evaluation {
-        self.run_at(&self.worker, g, on, interrupt)
+        let via = Via {
+            worker: &self.worker,
+            speed: self.speed,
+            asked: &|| {},
+            run: &|_, _, _| {},
+            fetch: &|_, _| {},
+        };
+        self.run_at(&via, g, on, interrupt)
     }
 
     /// …with something done on the way.
@@ -259,15 +304,25 @@ impl Setup {
         run: &(dyn Fn(&Store, &BuildJob, &Hints) + Sync),
         fetch: &(dyn Fn(Oh, &dyn Fn() -> bool) + Sync),
     ) -> Evaluation {
-        let worker = &self.worker;
-        let via = Via { worker, run, fetch };
+        let via = Via {
+            worker: &self.worker,
+            speed: self.speed,
+            asked: &|| {},
+            run,
+            fetch,
+        };
         self.run_at(&via, g, "w/*", &AtomicBool::new(false))
     }
 
     fn run_at(&self, site: &dyn Site, g: &Graph, on: &str, interrupt: &AtomicBool) -> Evaluation {
         let workers = Workers {
             sites: vec![site],
-            on: vec![(xin_graph::glob::glob_matcher(on).unwrap(), 0)],
+            on: match self.auto {
+                true => vec![],
+                false => vec![(xin_graph::glob::glob_matcher(on).unwrap(), 0)],
+            },
+            auto: if self.auto { vec![0] } else { vec![] },
+            ..Workers::default()
         };
         let on = |id: &str, e: ImpureEvent| {
             let text = match e {
@@ -302,10 +357,10 @@ impl Setup {
             workers: Some(&workers),
             impure: Some(&impure),
         };
-        // One CPU here: what runs there doesn't take it.
+        // One CPU here: what runs there doesn't take it. Less memory than a job is taken to use.
         let budget = Budget {
             cpus: vec![0],
-            memory_bytes: 1 << 30,
+            memory_bytes: 1 << 29,
         };
         evaluate_with(&cx, g, &[], budget, &mut |_, _| {}).unwrap()
     }
@@ -1094,6 +1149,8 @@ fn an_interrupt_stops_what_is_brought() {
     let stop = AtomicBool::new(false);
     let g = graph(10, &[("w/a", &[], "")]);
     let via = Via {
+        speed: 0,
+        asked: &|| {},
         worker: &s.worker,
         run: &|_, _, _| {},
         fetch: &|_, cancelled| {
@@ -1161,7 +1218,12 @@ fn random_graphs_are_built() {
             .collect();
         let eph: Vec<&str> = g.iter().map(|n| n.0).filter(|_| roll(3) == 0).collect();
         let g = ephemeral(graph(1000, &g), &eph);
-        let s = setup(3);
+        let mut s = setup(3);
+        // xin chooses, over a link where it matters what goes over it.
+        s.auto = seed % 4 >= 2;
+        if s.auto {
+            s.speed = 1 << roll(12);
+        }
         for (id, d) in &nodes {
             let refs = Job {
                 refs: (0..d.len())
@@ -1170,7 +1232,10 @@ fn random_graphs_are_built() {
                     .collect(),
                 behaviour: Behaviour::Ok,
             };
-            s.there.sim.script(id, refs);
+            s.there.sim.script(id, refs.clone());
+            if s.auto {
+                s.here.script(id, refs);
+            }
         }
         // Cut now and then, as an output is to be brought or any time.
         let cut_at = (seed % 2 == 1).then(|| roll(4) as usize);
@@ -1205,5 +1270,250 @@ fn random_graphs_are_built() {
         let distinct: std::collections::BTreeSet<String> =
             s.there.sim.runs().into_iter().map(|r| r.id).collect();
         assert_eq!(there, distinct.len(), "seed {seed}: one ran twice");
+    }
+}
+
+/// A project whose worker has 4 CPUs; here is one. xin chooses what runs there.
+fn choosing() -> Setup {
+    let mut s = setup(4);
+    s.auto = true;
+    s
+}
+
+/// … and knows what it has: jobs here take no time.
+fn known() -> Setup {
+    let s = choosing();
+    s.worker.learn(&s.store, &|| false);
+    s
+}
+
+fn named(ids: &[String]) -> Vec<(&str, &[&str], &str)> {
+    ids.iter().map(|id| (id.as_str(), &[][..], "")).collect()
+}
+
+#[test]
+fn what_finds_no_room_here_runs_there() {
+    let s = known();
+    let ids: Vec<String> = (0..6).map(|i| format!("j{i}")).collect();
+    let e = s.build(&graph(10, &named(&ids)), "");
+    assert!(e.ok(), "{:?}", e.nodes);
+    // All were ready at once: one starts here and four there. The last one has to wait on either.
+    assert_eq!(ran(&s.here).len(), 2);
+    assert_eq!(ran(&s.there.sim).len(), 4);
+    for id in &ids {
+        assert!(s.store.has_object(&output(&e, id)), "{id}");
+    }
+}
+
+/// The jobs are known to be short: sending them would take longer than waiting.
+#[test]
+fn short_jobs_wait_here() {
+    let s = choosing();
+    let ids: Vec<String> = (0..6).map(|i| format!("j{i}")).collect();
+    s.unreachable.store(true, Ordering::SeqCst);
+    assert!(s.build(&graph(10, &named(&ids)), "").ok());
+    assert_eq!(ran(&s.here).len(), 6, "it can't be reached");
+
+    let mut s = s;
+    again(&mut s);
+    s.unreachable.store(false, Ordering::SeqCst);
+    let worker = &s.worker;
+    worker.learn(&s.store, &|| false);
+    assert!(s.build(&graph(11, &named(&ids)), "").ok());
+    assert_eq!(ran(&s.here).len(), 12);
+    assert!(s.there.sim.runs().is_empty());
+}
+
+#[test]
+fn what_takes_long_to_send_waits_here() {
+    // 1000 bytes: 100 s or 10, and a job of which nothing is known is taken for a minute.
+    for (speed, there) in [(10, 0), (100, 1)] {
+        let mut s = known();
+        s.speed = speed;
+        let e = s.build(&graph(1000, &[("a", &[], ""), ("b", &[], "")]), "");
+        assert!(e.ok(), "{:?}", e.nodes);
+        assert_eq!(s.there.sim.runs().len(), there);
+    }
+}
+
+#[test]
+fn what_is_too_big_for_here_runs_there() {
+    let s = choosing();
+    let nodes: &[(&str, &[&str], &str)] = &[
+        ("cpus", &[], r#""cpus": 3"#),
+        ("memory", &[], r#""memory": "2G""#),
+        ("small", &[], ""),
+    ];
+    // Also if it is slow to say what it has.
+    s.slow.store(true, Ordering::SeqCst);
+    let e = std::thread::scope(|t| {
+        t.spawn(|| {
+            wait_for("small", || ran(&s.here) == ["small"]);
+            s.slow.store(false, Ordering::SeqCst);
+        });
+        s.build(&graph(10, nodes), "")
+    });
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(ran(&s.there.sim), ["cpus", "memory"]);
+    assert_eq!(ran(&s.here), ["small"]);
+
+    // Nobody has them.
+    let e = s.build(&graph(10, &[("huge", &[], r#""cpus": 9"#)]), "");
+    assert_eq!(
+        why(&e, "huge"),
+        "requests 9 cpus, but only 1 are available here, and no worker has them"
+    );
+}
+
+#[test]
+fn a_job_follows_its_data() {
+    // What `a` makes is there, and would take minutes to come; what `b` makes is as big.
+    let nodes: &[(&str, &[&str], &str)] = &[("a", &[], r#""cpus": 3"#), ("b", &["a"], "")];
+    let g = |n| ephemeral(graph(n, nodes), &["a", "b"]);
+    for (speed, there) in [(1, &["a", "b"][..]), (1_000_000, &["a"])] {
+        let mut s = choosing();
+        s.speed = speed;
+        let e = s.build(&g(10), "");
+        assert!(e.ok(), "{:?}", e.nodes);
+        assert_eq!(ran(&s.there.sim), there);
+        assert_eq!(s.store.has_object(&output(&e, "a")), there.len() == 1);
+        assert!(s.here.runs().iter().all(|r| r.absent.is_empty()));
+    }
+}
+
+#[test]
+fn a_lost_workers_jobs_run_here() {
+    let ids: Vec<String> = (0..4).map(|i| format!("j{i}")).collect();
+    // Before they start there, or after.
+    for late in [false, true] {
+        let mut s = choosing();
+        let worker = std::mem::replace(&mut s.worker, Worker::new("none", || unreachable!()));
+        s.worker = worker.patience(Duration::from_millis(300));
+        // Else more than one may run here before it has answered.
+        s.worker.learn(&s.store, &|| false);
+        if late {
+            s.there.endless.lock().unwrap().extend(ids.clone());
+        }
+        let lose = || {
+            s.unreachable.store(true, Ordering::SeqCst);
+            s.wire.cut();
+        };
+        let e = std::thread::scope(|t| {
+            if late {
+                t.spawn(|| {
+                    wait_for("job there", || s.there.running.load(Ordering::SeqCst) == 3);
+                    lose();
+                });
+            }
+            s.via(
+                &graph(10, &named(&ids)),
+                &|_, _, _| {
+                    if !late {
+                        lose();
+                    }
+                },
+                &|_, _| {},
+            )
+        });
+        assert!(e.ok(), "late {late}: {:?}", e.nodes);
+        assert_eq!(ran(&s.here), ids, "late {late}");
+        s.there.endless.lock().unwrap().clear();
+    }
+}
+
+#[test]
+fn what_ran_out_of_memory_runs_where_more_is() {
+    let s = choosing();
+    s.there.oom.lock().unwrap().push("a".into());
+    let g = graph(10, &[("a", &[], r#""cpus": 3"#)]);
+    let e = s.build(&g, "");
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(ran(&s.there.sim), ["a", "a"]);
+}
+
+/// All is done here before the worker answers: nobody waits for it.
+#[test]
+fn a_build_ends_without_the_workers_answer() {
+    let s = choosing();
+    s.slow.store(true, Ordering::SeqCst);
+    std::thread::scope(|t| {
+        // As `xin build` does.
+        t.spawn(|| s.worker.learn(&s.store, &|| false));
+        std::thread::sleep(Duration::from_millis(50));
+        let e = s.build(&graph(10, &ABC), "");
+        assert!(e.ok(), "{:?}", e.nodes);
+        assert!(!s.worker.learned());
+        s.slow.store(false, Ordering::SeqCst);
+    });
+    assert_eq!(ran(&s.here), ["c", "w/a", "w/b"]);
+}
+
+/// Impure jobs and fetches go only where they are named.
+#[test]
+fn an_impure_job_is_not_sent_unasked() {
+    let s = choosing();
+    let g = impure_graph(&["a", "b"], "");
+    let e = s.build(&g, "");
+    assert!(s.there.sim.runs().is_empty(), "{:?}", e.nodes);
+}
+
+/// xin died (or gave up) while a job ran there: it is not run here beside that, though here is
+/// room, and the worker didn't say yet what it has.
+#[test]
+fn a_job_that_was_left_there_is_looked_for() {
+    let mut s = setup(4);
+    s.worker = s.worker.patience(Duration::ZERO);
+    let g = graph(10, &[("w/a", &[], "")]);
+    let s2 = &s;
+    let e = while_it_runs(s2, &g, &AtomicBool::new(false), || {
+        s2.unreachable.store(true, Ordering::SeqCst);
+        s2.wire.cut();
+    });
+    assert!(why(&e, "w/a").contains("the job goes on"));
+
+    s.unreachable.store(false, Ordering::SeqCst);
+    again(&mut s);
+    s.auto = true;
+    let e = std::thread::scope(|t| {
+        t.spawn(|| {
+            connected(&s, 2);
+            let_it_end(&s);
+        });
+        s.build(&g, "")
+    });
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(ran(&s.there.sim), ["w/a"]);
+    assert!(s.here.runs().is_empty());
+
+    // Once it is known how it ended, no more.
+    let e = s.build(&graph(11, &[("w/a", &[], "")]), "");
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(ran(&s.here), ["w/a"]);
+    let notes = s.tmp.path().join("store/cache/away");
+    assert_eq!(fs::read_dir(notes).unwrap().count(), 0);
+}
+
+/// The worker's answer comes between any two looks at what it has: the job is neither given up
+/// nor forgotten.
+#[test]
+fn an_answer_may_come_at_any_time() {
+    for n in 0..6 {
+        let s = choosing();
+        let looks = AtomicUsize::new(0);
+        let via = Via {
+            worker: &s.worker,
+            speed: 0,
+            asked: &|| {
+                if looks.fetch_add(1, Ordering::SeqCst) == n {
+                    s.worker.learn(&s.store, &|| false);
+                }
+            },
+            run: &|_, _, _| {},
+            fetch: &|_, _| {},
+        };
+        let g = graph(10, &[("a", &[], r#""cpus": 3"#)]);
+        let e = s.run_at(&via, &g, "", &AtomicBool::new(false));
+        assert!(e.ok(), "{n}: {:?}", e.nodes);
+        assert_eq!(ran(&s.there.sim), ["a"]);
     }
 }

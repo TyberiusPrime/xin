@@ -16,9 +16,10 @@ use xin_store::{ClaimOutcome, Forbidden, Ih, Oh, Pass, Report, StoreError, passe
 
 use super::build::{Built, Place, Ready, before_run, build_task, job_objects, output_pin_value};
 use super::check::{self, CHECKED_COLD};
-use super::estimates::{Estimates, own_wall, reservation};
+use super::estimates::{Estimates, known_memory, own_wall, reservation};
 use super::lookup::{lookup_wave, pin_outputs, put_recipe};
 use super::pins::{NodePins, Pins};
+use super::place::{Machine, Moves, There, left, travel, wall};
 use super::run::{Run, supersede};
 use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
 use super::twins::{Twin, Twins};
@@ -29,7 +30,8 @@ use super::{
 use crate::format::{BuildNode, Cpus, Node};
 use crate::hosts::{Candidate, HostEvent, Hosts};
 use crate::sched::{Admission, Budget, pin_thread};
-use crate::world::Need;
+use crate::worker::{Workers, left_at, not_left};
+use crate::world::{Need, Room};
 
 /// Fetches running at once. They wait on the network, not on our CPUs, so they don't count
 /// against the budget (D-46).
@@ -63,7 +65,21 @@ struct Placed {
     /// It runs there; before, its inputs travel or it waits for the machine.
     started: bool,
     impure: bool,
+    /// What it was given: bytes that go there first, and what it is expected to take.
+    up: u64,
+    share: Share,
 }
+
+/// What a job takes of its machine.
+#[derive(Clone, Copy)]
+struct Share {
+    need: (Cpus, u64),
+    /// Its expected wall time in ms.
+    wall: Option<u64>,
+}
+
+/// So much of the queue is looked at for jobs to send to workers (D-211), each time.
+const LOOKED_AT: usize = 200;
 
 pub(super) struct Queued {
     pub(super) work: Work,
@@ -72,6 +88,8 @@ pub(super) struct Queued {
     pub(super) priority: u64,
     /// An OOM retry reserving the whole budget (D-51): its reservation is fixed.
     pub(super) alone: bool,
+    /// What it needs, once it is asked what it would cost to send it to a worker (D-211).
+    pub(super) moves: Option<Moves>,
 }
 
 /// What tasks and the watcher send to the evaluating thread.
@@ -239,6 +257,12 @@ pub(super) struct Engine<'a, 'f> {
     /// What waits for the workers' answers, and threads that do.
     unasked: Vec<Unasked>,
     learning: usize,
+    /// Tells those threads that nobody waits for them any more.
+    over: Arc<AtomicBool>,
+    /// What runs here, by task.
+    here: HashMap<u64, Share>,
+    /// Jobs that run here, though xin would rather have sent them to a worker: it was lost.
+    home: HashSet<String>,
     tx: mpsc::Sender<Done>,
     /// Simulated: tasks are held and run one at a time ([`Sim`]).
     sim: Option<Sim<'a>>,
@@ -387,6 +411,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             twins: Twins::default(),
             after_twin: HashSet::new(),
             retried: BTreeSet::new(),
+            over: Arc::default(),
+            here: HashMap::new(),
+            home: HashSet::new(),
             stalled_once: false,
             more,
             interrupted: None,
@@ -513,6 +540,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 }
             }
             stop.store(true, Ordering::Relaxed);
+            self.over.store(true, Ordering::Relaxed);
         });
         let cx = self.cx;
         if let Err(e) = self
@@ -665,6 +693,7 @@ impl<'a, 'f> Engine<'a, 'f> {
     fn task_ended(&mut self, task: u64) {
         self.in_flight -= 1;
         self.task_started.remove(&task);
+        self.here.remove(&task);
         for h in self.held_hosts.remove(&task).unwrap_or_default() {
             self.host_touched.insert(h.clone(), Instant::now());
             if let Some(n) = self.busy_hosts.get_mut(&h) {
@@ -806,6 +835,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 cpus: Cpus::Count(1),
                 reserve,
                 alone: false,
+                moves: None,
             });
         }
     }
@@ -1113,9 +1143,16 @@ impl<'a, 'f> Engine<'a, 'f> {
         let Node::Build(b) = &graph.nodes[&ready.id] else {
             unreachable!()
         };
-        // What its worker has needn't come here for it (D-211).
-        let site = self.site_of(&ready.id);
-        let site = site.and_then(|s| Some(cx.workers?.sites[s]));
+        // Chosen anew (D-211).
+        if let Some(w) = cx.workers.filter(|w| w.free(&graph, &ready.id)) {
+            // It may still run where an earlier build left it.
+            let left = match cx.plan {
+                None if !self.home.contains(&ready.id) => left_at(cx.store, &ready.ih),
+                _ => None,
+            };
+            let site = |name: String| w.auto.iter().find(|s| w.sites[**s].name() == name);
+            w.choose(&ready.id, left.and_then(site).copied());
+        }
         let mut missing = match absent(cx, job_objects(&ready.job).iter()) {
             Ok(m) => m,
             Err(e) => {
@@ -1127,7 +1164,6 @@ impl<'a, 'f> Engine<'a, 'f> {
             self.unasked.push(Unasked::Build(Box::new(ready)));
             return;
         }
-        missing.retain(|oh| !site.is_some_and(|s| s.has(oh)));
         let id = ready.id.clone();
         // Its own last run, read only now that it runs (D-171).
         self.estimates.load_job(cx.store, &id);
@@ -1137,13 +1173,21 @@ impl<'a, 'f> Engine<'a, 'f> {
         } else {
             id.clone()
         };
-        let q = Queued {
+        let mut q = Queued {
             cpus: check::cpus(cx, &id, b),
             reserve: reservation(b, self.estimates.get(&id, &b.group(&id))),
             priority: self.build_priority(&id, b),
             alone: false,
+            moves: None,
             work: Work::Build(Box::new(ready)),
         };
+        if !missing.is_empty() && self.site_of(&id).is_none() {
+            self.follow(&mut q, &missing);
+        }
+        // What its worker has needn't come here for it (D-211).
+        if let Some(s) = self.site_of(&id) {
+            missing.retain(|oh| !cx.workers.is_some_and(|w| w.sites[s].has(oh)));
+        }
         if let Some(after) = self.transfers.need(key.clone(), After::Run(q), missing) {
             self.proceed(key, after);
         }
@@ -1193,7 +1237,23 @@ impl<'a, 'f> Engine<'a, 'f> {
         'a: 's,
     {
         self.queue.sort_by_key(|q| std::cmp::Reverse(q.priority));
-        self.send_to_workers(scope);
+        loop {
+            let answered = self.answered();
+            self.send_to_workers(scope);
+            self.admit_here(scope);
+            // One that went may have been in the way of others. If a worker that was asked elsewhere
+            // answered meanwhile, no message says so, and jobs may wait for it.
+            let went = self.fatal.is_none() && self.offload(scope);
+            if self.fatal.is_some() || !went && self.answered() == answered {
+                return;
+            }
+        }
+    }
+
+    fn admit_here<'s>(&mut self, scope: &'s Scope<'s, '_>)
+    where
+        'a: 's,
+    {
         // A netbuild whose server is busy waits (D-121); the queue goes on past it.
         let mut i = 0;
         let mut head: Option<((Cpus, u64), BTreeSet<String>)> = None;
@@ -1203,8 +1263,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 Work::Leaf(_) => BTreeSet::new(),
             };
             // One that waits for its worker takes no room here either.
-            let away = matches!(&q.work, Work::Build(r) if self.site_of(&r.id).is_some());
-            if away || !self.hosts_free(&hosts) {
+            if self.goes_away(q) || !self.hosts_free(&hosts) {
                 i += 1;
                 continue;
             }
@@ -1213,14 +1272,20 @@ impl<'a, 'f> Engine<'a, 'f> {
                 let (Cpus::Count(n), Work::Build(r)) = (q.cpus, q.work) else {
                     unreachable!("leaves take one CPU")
                 };
+                let free = |w: &&Workers| w.free(self.run.graph(), &r.id);
                 let why = format!(
-                    "requests {n} cpus, but only {} are available",
-                    self.admission.budget().cpus.len()
+                    "requests {n} cpus, but only {} are available{}",
+                    self.admission.budget().cpus.len(),
+                    match self.cx.workers.filter(free) {
+                        Some(_) => " here, and no worker has them",
+                        None => "",
+                    }
                 );
                 self.finish(r.id, failed_status(Some(r.ih), why), None);
                 continue;
             }
             let need = (q.cpus, q.reserve);
+            let share = self.share(q);
             let admitted = match &head {
                 None => self.admission.try_admit(need.0, need.1),
                 // Nor may it take a server the head needs.
@@ -1242,6 +1307,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             };
             let task = self.new_task();
             self.hold_hosts(task, hosts);
+            self.here.insert(task, share);
             match self.queue.remove(i).work {
                 Work::Build(r) => {
                     self.start_build(scope, task, Some(token), Place::Here(cpus), r);
@@ -1274,54 +1340,374 @@ impl<'a, 'f> Engine<'a, 'f> {
         let mut i = 0;
         while let Some(q) = self.queue.get(i) {
             let site = match &q.work {
-                Work::Build(r) => self.site_of(&r.id),
+                Work::Build(r) => self.site_of(&r.id).or_else(|| self.bigger(q)),
                 Work::Leaf(_) => None,
-            };
-            let waiting = |s| {
-                let waits = |p: &&Placed| p.site == s && !p.started;
-                self.placed.values().filter(waits).count()
             };
             let impure = matches!(&q.work, Work::Build(r) if r.job.kind == JobKind::Impure);
             // One impure job at a time, per machine (D-197).
             let taken = |s| impure && self.placed.values().any(|p| p.site == s && p.impure);
-            let Some(s) = site.filter(|s| waiting(*s) < AHEAD && !taken(*s)) else {
+            let Some(s) = site.filter(|s| self.waiting(*s) < AHEAD && !taken(*s)) else {
                 i += 1;
                 continue;
             };
             let q = self.queue.remove(i);
-            let Work::Build(r) = q.work else {
-                unreachable!("leaves stay here")
-            };
-            // An impure job can't be made again, others are made again to have the outputs here,
-            // and placed ones go to a store the worker doesn't know.
-            let bring = impure || r.remake.is_some() || r.store.is_some();
-            let task = self.new_task();
-            let started = false;
-            self.placed.insert(
-                task,
-                Placed {
-                    site: s,
-                    started,
-                    impure,
-                },
-            );
-            let tx = self.tx.clone();
-            let place = Place::There {
-                site: workers.sites[s],
-                need: Need {
-                    cpus: q.cpus,
-                    reserve: q.reserve,
-                    alone: q.alone,
-                    priority: q.priority,
-                    bring,
-                    stays: !bring && self.stays(&r.id),
-                },
-                started: Box::new(move || {
-                    let _ = tx.send(Done::Started(task));
-                }),
-            };
-            self.start_build(scope, task, None, place, r);
+            self.send(scope, q, s, workers);
         }
+    }
+
+    /// Give `q` to worker `s`.
+    fn send<'s>(
+        &mut self,
+        scope: &'s Scope<'s, '_>,
+        mut q: Queued,
+        s: usize,
+        workers: &'a Workers<'a>,
+    ) where
+        'a: 's,
+    {
+        let share = self.share(&q);
+        let free = matches!(&q.work, Work::Build(r) if workers.free(self.run.graph(), &r.id));
+        let up = match free {
+            true => self.moves(&mut q).map_or(0, |m| m.to(workers.sites[s])),
+            false => 0,
+        };
+        let either = free && self.fits_here(&q);
+        let Work::Build(r) = q.work else {
+            unreachable!("leaves stay here")
+        };
+        if free {
+            workers.choose(&r.id, Some(s));
+        }
+        let impure = r.job.kind == JobKind::Impure;
+        // An impure job can't be made again, others are made again to have the outputs here,
+        // and placed ones go to a store the worker doesn't know.
+        let bring = impure || r.remake.is_some() || r.store.is_some();
+        let task = self.new_task();
+        let started = false;
+        self.placed.insert(
+            task,
+            Placed {
+                site: s,
+                started,
+                impure,
+                up,
+                share,
+            },
+        );
+        let tx = self.tx.clone();
+        let place = Place::There {
+            site: workers.sites[s],
+            need: Need {
+                cpus: q.cpus,
+                reserve: q.reserve,
+                alone: q.alone,
+                priority: q.priority,
+                bring,
+                stays: !bring && self.stays(&r.id),
+                either,
+            },
+            started: Box::new(move || {
+                let _ = tx.send(Done::Started(task));
+            }),
+        };
+        self.start_build(scope, task, None, place, r);
+    }
+
+    /// The jobs worker `s` has that don't run yet.
+    fn waiting(&self, s: usize) -> usize {
+        let waits = |p: &&Placed| p.site == s && !p.started;
+        self.placed.values().filter(waits).count()
+    }
+
+    /// Whether xin chooses where `q` runs (D-211), and can: it may run at one of these workers.
+    fn sites_for(&self, q: &Queued) -> Option<(&'a Workers<'a>, Vec<(usize, Room)>)> {
+        let Work::Build(r) = &q.work else { return None };
+        let workers = self.cx.workers?;
+        if !workers.free(self.run.graph(), &r.id) || self.home.contains(&r.id) {
+            return None;
+        }
+        let here = self.admission.budget().memory_bytes;
+        let memory = self.memory_of(q);
+        let fits = |room: &Room| {
+            let cpus = match q.cpus {
+                Cpus::Count(n) => n <= room.cpus,
+                Cpus::All | Cpus::Exclusive => true,
+            };
+            // One that ran out of memory needs more than it had.
+            cpus && memory <= room.memory_bytes && !(q.alone && room.memory_bytes <= here)
+        };
+        let sites = workers.auto.iter();
+        let sites = sites.filter_map(|s| Some((*s, workers.sites[*s].room().filter(fits)?)));
+        Some((workers, sites.collect()))
+    }
+
+    /// The memory `q` declares or used before; 0: nobody knows, which makes it too big for nothing.
+    fn memory_of(&self, q: &Queued) -> u64 {
+        let Work::Build(r) = &q.work else {
+            return q.reserve;
+        };
+        match &self.run.graph().nodes[&r.id] {
+            Node::Build(b) => {
+                known_memory(b, self.estimates.get(&r.id, &b.group(&r.id))).unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether `q` can run here, as far as is known.
+    fn fits_here(&self, q: &Queued) -> bool {
+        self.admission.possible(q.cpus) && self.memory_of(q) <= self.admission.budget().memory_bytes
+    }
+
+    /// The worker with the fewest jobs waiting that `q`, which is too big for this machine, can
+    /// run at, if xin may choose (D-211).
+    fn bigger(&self, q: &Queued) -> Option<usize> {
+        if self.fits_here(q) && !q.alone {
+            return None;
+        }
+        // A dry run asks nobody.
+        if self.cx.plan.is_some() {
+            let Work::Build(r) = &q.work else { return None };
+            let workers = self.cx.workers?;
+            let free = workers.free(self.run.graph(), &r.id) && !self.admission.possible(q.cpus);
+            return workers.auto.first().copied().filter(|_| free);
+        }
+        let sites = self.sites_for(q)?.1;
+        let fewest = sites.iter().min_by_key(|(s, _)| self.waiting(*s));
+        fewest.map(|(s, _)| *s)
+    }
+
+    /// The workers that said what they have.
+    fn answered(&self) -> usize {
+        let sites = self.cx.workers.iter().flat_map(|w| &w.sites);
+        sites.filter(|s| s.learned()).count()
+    }
+
+    /// Whether `q` waits for a worker, and not for room here.
+    fn goes_away(&self, q: &Queued) -> bool {
+        let Work::Build(r) = &q.work else {
+            return false;
+        };
+        if self.site_of(&r.id).is_some() {
+            return true;
+        }
+        if self.fits_here(q) && !q.alone {
+            return false;
+        }
+        // One that didn't say yet what it has may be big enough. Asked first: it may answer before
+        // the next line.
+        let unknown = self.cx.plan.is_none()
+            && self.sites_for(q).is_some_and(|(w, _)| {
+                let mut sites = w.auto.iter().map(|s| w.sites[*s]);
+                sites.any(|s| !s.learned())
+            });
+        unknown || self.bigger(q).is_some()
+    }
+
+    fn share(&self, q: &Queued) -> Share {
+        let wall = match &q.work {
+            Work::Build(r) => match &self.run.graph().nodes[&r.id] {
+                Node::Build(b) => self.estimates.get(&r.id, &b.group(&r.id)),
+                _ => None,
+            }
+            .and_then(|l| l.wall_ms),
+            // Most are short.
+            Work::Leaf(_) => Some(1000),
+        };
+        Share {
+            need: (q.cpus, q.reserve),
+            wall,
+        }
+    }
+
+    /// What `q` needs, with the sizes; `None`: a store error, which its run will meet again.
+    fn moves<'q>(&self, q: &'q mut Queued) -> Option<&'q Moves> {
+        if q.moves.is_none()
+            && let Work::Build(r) = &q.work
+        {
+            let sites = &self.cx.workers?.sites;
+            q.moves = Moves::of(self.cx.store, &r.job, sites).ok();
+        }
+        q.moves.as_ref()
+    }
+
+    /// The bytes of `q`'s outputs that would come here from a worker, as far as is known.
+    fn back(&self, q: &Queued) -> u64 {
+        let Work::Build(r) = &q.work else { return 0 };
+        let Node::Build(b) = &self.run.graph().nodes[&r.id] else {
+            return 0;
+        };
+        if r.remake.is_none() && self.stays(&r.id) {
+            return 0;
+        }
+        let known = self.estimates.get(&r.id, &b.group(&r.id));
+        known.and_then(|l| l.output_bytes).unwrap_or(0)
+    }
+
+    /// This machine, with what runs on it.
+    fn machine_here(&self) -> Machine {
+        let budget = self.admission.budget();
+        let mut m = Machine::new(Room {
+            cpus: budget.cpus.len(),
+            memory_bytes: budget.memory_bytes,
+        });
+        for (task, s) in &self.here {
+            let elapsed = self.task_started.get(task).map(Instant::elapsed);
+            m.runs(s.need, left(s.wall, elapsed.unwrap_or_default()));
+        }
+        m
+    }
+
+    /// Worker `s`, with what it was given and is about to be.
+    fn there(&self, workers: &Workers<'a>, s: usize, room: Room) -> There<'a> {
+        let mut out = There {
+            site: workers.sites[s],
+            machine: Machine::new(room),
+            going: 0,
+        };
+        let (run, wait): (Vec<_>, Vec<_>) = self
+            .placed
+            .iter()
+            .filter(|(_, p)| p.site == s)
+            .partition(|(_, p)| p.started);
+        for (task, p) in run {
+            let elapsed = self.task_started.get(task).map(Instant::elapsed);
+            let left = left(p.share.wall, elapsed.unwrap_or_default());
+            out.machine.runs(p.share.need, left);
+        }
+        for (_, p) in wait {
+            out.going += p.up;
+            out.machine.queue(p.share.need, wall(p.share.wall));
+        }
+        for q in self.queue.iter().take(LOOKED_AT) {
+            if matches!(&q.work, Work::Build(r) if self.site_of(&r.id) == Some(s)) {
+                let share = self.share(q);
+                out.machine.queue(share.need, wall(share.wall));
+            }
+        }
+        out
+    }
+
+    /// `q` needs `missing`, which is made, but not here: it runs at the worker that has all of it,
+    /// if it ends sooner so than once that is here (D-211).
+    fn follow(&mut self, q: &mut Queued, missing: &BTreeSet<Oh>) {
+        if self.cx.plan.is_some() {
+            return;
+        }
+        let Some((workers, mut sites)) = self.sites_for(q) else {
+            return;
+        };
+        sites.retain(|(s, _)| missing.iter().all(|oh| workers.sites[*s].has(oh)));
+        if sites.is_empty() || self.moves(q).is_none() {
+            return;
+        }
+        let (need, back) = (self.share(q).need, self.back(q));
+        let mut here = self.machine_here();
+        for q in self.queue.iter().take(LOOKED_AT) {
+            if !self.goes_away(q) {
+                let share = self.share(q);
+                here.queue(share.need, wall(share.wall));
+            }
+        }
+        let fits = self.fits_here(q);
+        let Some(moves) = &q.moves else { return };
+        let best = sites
+            .into_iter()
+            .map(|(s, room)| {
+                let site = workers.sites[s];
+                let bytes = missing.iter().filter_map(|oh| site.size(oh)).sum();
+                let here = here.start(need).max(travel(site, bytes));
+                let there = self.there(workers, s, room);
+                (there.delay(need, moves.to(site), back), here, s)
+            })
+            .min();
+        if let (Some((there, here, s)), Work::Build(r)) = (best, &q.work)
+            && (there < here || !fits)
+        {
+            workers.choose(&r.id, Some(s));
+        }
+    }
+
+    /// Of the jobs that don't fit here now, give workers those that are expected to end sooner
+    /// there (D-211): whether any went. The others wait on, and may still go either way.
+    fn offload<'s>(&mut self, scope: &'s Scope<'s, '_>) -> bool
+    where
+        'a: 's,
+    {
+        let cx = self.cx;
+        let Some(workers) = cx
+            .workers
+            .filter(|w| !w.auto.is_empty() && cx.plan.is_none())
+        else {
+            return false;
+        };
+        let free =
+            |q: &Queued| matches!(&q.work, Work::Build(r) if workers.free(self.run.graph(), &r.id));
+        if !self.queue.iter().any(free) {
+            return false;
+        }
+        self.ask(scope, workers);
+        let mut sites: BTreeMap<usize, (There<'a>, usize)> = BTreeMap::new();
+        for &s in &workers.auto {
+            let waiting = self.waiting(s);
+            if let Some(room) = workers.sites[s].room().filter(|_| waiting < AHEAD) {
+                sites.insert(s, (self.there(workers, s, room), waiting));
+            }
+        }
+        let mut here = self.machine_here();
+        let (mut i, mut went) = (0, false);
+        while i < self.queue.len().min(LOOKED_AT) && !sites.is_empty() {
+            let q = &self.queue[i];
+            if self.goes_away(q) {
+                i += 1;
+                continue;
+            }
+            let share = self.share(q);
+            let (starts, back) = (here.start(share.need), self.back(q));
+            let may: Vec<usize> = match self.sites_for(q) {
+                // Nothing could be quicker than without a transfer.
+                Some((_, may)) if starts > 0 => may
+                    .into_iter()
+                    .map(|(s, _)| s)
+                    .filter(|s| {
+                        let there = sites.get(s);
+                        there.is_some_and(|(t, _)| t.delay(share.need, 0, back) < starts)
+                    })
+                    .collect(),
+                _ => vec![],
+            };
+            let best = match may.is_empty() {
+                true => None,
+                false => {
+                    let mut q = self.queue.remove(i);
+                    let best = self.moves(&mut q).and_then(|moves| {
+                        let delay = |s: usize| {
+                            let t = &sites[&s].0;
+                            t.delay(share.need, moves.to(t.site), back)
+                        };
+                        may.iter().map(|s| (delay(*s), *s)).min()
+                    });
+                    self.queue.insert(i, q);
+                    best.filter(|(there, _)| *there < starts).map(|(_, s)| s)
+                }
+            };
+            let Some(s) = best else {
+                here.queue(share.need, wall(share.wall));
+                i += 1;
+                continue;
+            };
+            let q = self.queue.remove(i);
+            let (there, waiting) = sites.get_mut(&s).expect("one of them");
+            there.going += q.moves.as_ref().map_or(0, |m| m.to(there.site));
+            there.machine.queue(share.need, wall(share.wall));
+            *waiting += 1;
+            if *waiting >= AHEAD {
+                sites.remove(&s);
+            }
+            self.send(scope, q, s, workers);
+            went = true;
+        }
+        went
     }
 
     /// Idle fork hosts no queued job needs give their memory back: whether one did.
@@ -1540,7 +1926,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.fetches_running == 0
             && self.admission.idle()
             && self.placed.is_empty()
-            && self.learning == 0
+            && (self.learning == 0 || self.unasked.is_empty() && self.queue.is_empty())
             && !self.transfers.downloading()
     }
 
@@ -1758,7 +2144,11 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
         if let Some(workers) = self.cx.workers {
             let graph = self.run.version.graph.clone();
-            let same = |d: &str| workers.of(&graph, d) == Some(site);
+            // One that may go there too is looked at once more.
+            let same = |d: &str| match workers.free(&graph, d) {
+                true => workers.auto.contains(&site) && !self.home.contains(d),
+                false => workers.of(&graph, d) == Some(site),
+            };
             self.run.sched.known(&id, v, same);
         }
     }
@@ -1800,18 +2190,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let Some(workers) = cx.workers.filter(|_| !self.unasked.is_empty()) else {
             return;
         };
-        if self.learning > 0 {
-            return;
-        }
-        for site in workers.sites.iter().copied().filter(|s| !s.learned()) {
-            self.learning += 1;
-            let tx = self.tx.clone();
-            self.spawn(scope, move || {
-                let stop = || cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed));
-                site.learn(cx.store, &stop);
-                let _ = tx.send(Done::Learned);
-            });
-        }
+        self.ask(scope, workers);
         if self.learning == 0 {
             for u in std::mem::take(&mut self.unasked) {
                 match u {
@@ -1819,6 +2198,29 @@ impl<'a, 'f> Engine<'a, 'f> {
                     Unasked::Build(r) => self.queue_build(*r),
                 }
             }
+        }
+    }
+
+    /// Wait, on threads, for what workers say that didn't yet.
+    fn ask<'s>(&mut self, scope: &'s Scope<'s, '_>, workers: &Workers<'a>)
+    where
+        'a: 's,
+    {
+        let cx = self.cx;
+        if self.learning > 0 {
+            return;
+        }
+        for site in workers.sites.iter().copied().filter(|s| !s.learned()) {
+            self.learning += 1;
+            let (tx, over) = (self.tx.clone(), self.over.clone());
+            self.spawn(scope, move || {
+                let stop = || {
+                    over.load(Ordering::Relaxed)
+                        || cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed))
+                };
+                site.learn(cx.store, &stop);
+                let _ = tx.send(Done::Learned);
+            });
         }
     }
 
@@ -1851,6 +2253,27 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.placed.remove(&task);
     }
 
+    /// Build `id` can't run at the worker xin chose for it, which was lost: whether it runs here
+    /// instead.
+    fn comes_home(&mut self, id: &str) -> bool {
+        let graph = self.run.version.graph.clone();
+        let Some(workers) = self.cx.workers.filter(|w| w.free(&graph, id)) else {
+            return false;
+        };
+        let Node::Build(b) = &graph.nodes[id] else {
+            return false;
+        };
+        let memory = known_memory(b, self.estimates.get(id, &b.group(id)));
+        let fits = self.admission.possible(check::cpus(self.cx, id, b))
+            && memory.unwrap_or(0) <= self.admission.budget().memory_bytes
+            && !self.retried.contains(id);
+        if fits {
+            self.home.insert(id.to_owned());
+            workers.choose(id, None);
+        }
+        fits
+    }
+
     /// A build task ended: its result to settle, if any.
     fn build_ended(
         &mut self,
@@ -1872,6 +2295,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             remake,
             alone,
             there: _,
+            lost,
         } = built;
         // Pinned whether or not this version still wants it (as for leaves).
         if let Some((key, oh)) = pin {
@@ -1890,6 +2314,21 @@ impl<'a, 'f> Engine<'a, 'f> {
         {
             self.estimates.record(cx.store, &b.group(id), id, l);
         }
+        if let Some(r) = lost
+            && self.fatal.is_none()
+            && !self.asked()
+            && self.comes_home(id)
+        {
+            let wanted = match r.remake {
+                Some(_) => self.remakes.remove(&task).is_some(),
+                None => self.ours(task, result).is_some(),
+            };
+            if wanted {
+                not_left(self.cx.store, &r.ih);
+                self.queue_build(*r);
+            }
+            return None;
+        }
         if let Some((expected, by)) = remake {
             self.remade(task, id, result, expected, by);
             return None;
@@ -1904,12 +2343,17 @@ impl<'a, 'f> Engine<'a, 'f> {
             let Node::Build(b) = &self.run.graph().nodes[id] else {
                 unreachable!()
             };
+            // Where there is more, if xin chooses.
+            if let Some(w) = cx.workers.filter(|w| w.free(self.run.graph(), id)) {
+                w.choose(id, None);
+            }
             self.queue.push(Queued {
                 cpus: check::cpus(cx, id, b),
                 reserve: self.admission.budget().memory_bytes,
                 priority: self.build_priority(id, b),
                 work: Work::Build(r),
                 alone: true,
+                moves: None,
             });
             return None;
         }
@@ -2066,6 +2510,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let statuses = &self.run.sched.statuses;
         self.transfers.keep_makers(|id| statuses.contains_key(id));
         self.retried.clear();
+        self.home.clear();
         if !old.reported {
             let mut e = old.evaluation(self.cx, &mut self.transfers, true);
             e.cancelled = cancelled;

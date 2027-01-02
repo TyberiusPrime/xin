@@ -18,6 +18,7 @@ mod estimates;
 mod leaf;
 mod lookup;
 mod pins;
+mod place;
 mod plan;
 mod run;
 mod transfers;
@@ -41,6 +42,8 @@ pub use check::{CHECKED_COLD, Check, CheckJob};
 pub use plan::{Plan, Source};
 
 use crate::format::{FormatError, Graph};
+pub(crate) use place::size;
+
 use crate::hosts::HostEvent;
 use crate::sched::Budget;
 

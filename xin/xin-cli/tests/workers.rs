@@ -174,6 +174,50 @@ fn a_dry_run_says_what_would_be_sent() {
     assert!(!dir.join("connections").exists(), "nobody was asked");
 }
 
+#[test]
+fn a_dry_run_says_that_xin_chooses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("p")).unwrap();
+    setup_plain(dir);
+    let o = xin(dir, &["build", "-n", "--on", "big=w/*", "--on", "big"]);
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(2), "{t}");
+    assert!(t.contains("of these, run 1 on big, "), "{t}");
+    assert!(
+        t.contains("run some on big if they would end sooner there"),
+        "{t}"
+    );
+    // Too big for any machine here, and no failure: the worker may have as many.
+    let file = dir.join("p/xin.json");
+    let graph = fs::read_to_string(&file).unwrap().replace(
+        r#""script": "here"}"#,
+        r#""script": "here"}, "meta": {"resources": {"cpus": 99999}}"#,
+    );
+    fs::write(&file, graph).unwrap();
+    let t = text(&xin(dir, &["build", "-n", "--on", "big"]));
+    assert!(t.contains("run 1 on big, "), "{t}");
+    let t = text(&xin(dir, &["build", "-n"]));
+    assert!(t.contains("requests 99999 cpus"), "{t}");
+    assert!(!dir.join("connections").exists(), "nobody was asked");
+}
+
+/// The jobs run here, and it is said why.
+#[test]
+fn a_worker_that_is_down_is_no_failure_if_xin_chooses() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    setup(dir, &[("a", "r1", "sleep 1; cat $in_r > f")], "");
+    fs::write(dir.join("ssh"), "#!/bin/sh\necho no route >&2\nexit 255\n").unwrap();
+    let o = xin(dir, &["build", "--on", "big"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("what it might have run runs here"), "{t}");
+}
+
 /// A graph over literals: `w/b` needs `w/a`, which is made there; `w/c` needs `here`.
 fn setup_plain(dir: &Path) {
     fs::write(

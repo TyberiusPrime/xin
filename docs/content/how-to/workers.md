@@ -58,13 +58,42 @@ built     report    oh_77d3…  2.1s
 bigbox: 2 jobs, 31.4 GiB sent, 12.0 GiB received
 ```
 
-`--on` can be repeated; the first glob that matches a job counts. `xin watch` takes it too.
-The rest runs here, at the same time. A worker has CPUs and memory of its own: `-j` and
-`--memory` are about your machine, and `cpus="all"` on a worker means all of the worker's.
+`--on` can be repeated; the first glob that matches a job counts, before what [xin
+chooses](#let-xin-choose). `xin watch` takes it too. The rest runs here, at the same time. A worker
+has CPUs and memory of its own: `-j` and `--memory` are about your machine, and `cpus="all"` on a
+worker means all of the worker's.
 
 These always run on your machine: ingests, Nix nodes, downloads,
 [jobs with network access](../network-jobs/), and what the graph program builds for itself.
 A job with a [prelude](../fork-hosts/) runs on a worker without sharing it.
+
+## Let xin choose
+
+```console
+$ xin build --on bigbox
+```
+
+Without a glob, xin decides for each job, when it is ready to run:
+
+- It runs **on your machine** if there is room for it.
+- If it has to wait, it runs **on the worker** once it is expected to end sooner there, counting the
+  time to send its inputs and to bring its result back.
+- If it needs more CPUs or memory than your machine has, it runs on the worker.
+- If what it needs was made on the worker and isn't here yet, it runs there too, unless bringing it
+  here is quicker.
+
+xin goes by how long a job, or others like it, took before, how big the result was, and how fast
+the connection is. It takes a job it knows nothing about for a minute, and doesn't know that one
+with `cpus="all"` may be quicker on a bigger machine. What it gets wrong costs time; the results
+are the same.
+
+If the worker can't be reached, or is lost for more than 10 minutes, the jobs run here. Only those
+that are too big for your machine fail.
+
+xin never chooses the worker for impure jobs, nor for jobs with a [prelude](../fork-hosts/): name
+those with a glob. You can do both: `--on bigbox='align/*' --on bigbox` sends the alignments there
+whatever happens, and others if it is worth it. With several workers (`--on bigbox --on other`) xin
+takes the one where the job would end first.
 
 ## Use a GPU that only the worker has
 
@@ -108,7 +137,7 @@ doesn't ask the worker, which may have some of it.
 
 - **A job fails:** its logs are here, as always. What it wrote is not, so to look around in its
   sandbox (`xin job enter`), run it here: build it without `--on`.
-- **The worker can't be reached:** its jobs fail, and the rest goes on.
+- **The worker can't be reached:** the jobs you named for it fail, and the rest goes on.
 - **The connection is lost:** the jobs that run there go on. xin connects again, for up to 10
   minutes, and the build continues as if nothing had happened. After that the jobs fail here, but
   not there: the next build with the same `--on` waits for them, or gets what they made.

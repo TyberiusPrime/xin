@@ -1,5 +1,6 @@
 //! Build nodes: a ready build's job and IH, running it, and the netbuild pins (D-83).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed, pa
 use super::estimates::Learned;
 use super::{Context, ImpureEvent, NodeResult, Settled, Status, check, failed_ih};
 use crate::format::{BuildNode, InputExpr, RefExpr};
+use crate::worker::WorkerError;
 use crate::world::{Need, Site};
 
 /// A build node whose inputs are known: its job and IH.
@@ -91,6 +93,8 @@ pub(super) struct Built {
     pub(super) alone: Option<xin_store::Alone>,
     /// It ran at a worker, where its outputs still are (D-211).
     pub(super) there: Option<Box<Ready>>,
+    /// The worker it was given to can't be reached (any more): it may run here.
+    pub(super) lost: Option<Box<Ready>>,
 }
 
 impl Built {
@@ -107,6 +111,7 @@ impl Built {
             remake,
             alone: None,
             there: None,
+            lost: None,
         }
     }
 }
@@ -169,7 +174,8 @@ pub(super) fn build_task(
     cancel: Arc<AtomicBool>,
 ) -> Built {
     let stays = matches!(&place, Place::There { need, .. } if !need.bring);
-    let (result, oom, used) = run_build_node(cx, forbidden, &r, b, place, snapshot, cancel);
+    let lost = Cell::new(false);
+    let (result, oom, used) = run_build_node(cx, forbidden, &r, b, place, snapshot, cancel, &lost);
     let pin = match &result {
         Ok((Status::Built { outputs, .. }, _))
             if r.job.kind.by_output() && r.expected.is_none() =>
@@ -182,6 +188,7 @@ pub(super) fn build_task(
     let remake = r.remake.clone();
     Built {
         there: (stays && matches!(&result, Ok((Status::Built { .. }, _)))).then(|| r.clone()),
+        lost: lost.get().then(|| r.clone()),
         oom: oom.then_some(r),
         used,
         pin,
@@ -273,7 +280,9 @@ pub(super) fn build_job(
 }
 
 /// Run a build that missed. The flag: it was killed by the OOM killer
-/// although it declares no memory limit. Then what a successful run used.
+/// although it declares no memory limit. Then what a successful run used. `lost`: see
+/// [`Built::lost`].
+#[allow(clippy::too_many_arguments)]
 fn run_build_node(
     cx: &Context,
     forbidden: &[Forbidden],
@@ -282,9 +291,10 @@ fn run_build_node(
     place: Place,
     snapshot: Option<Snap>,
     cancel: Arc<AtomicBool>,
+    lost: &Cell<bool>,
 ) -> (NodeResult, bool, Option<Learned>) {
-    let oom = std::cell::Cell::new(false);
-    let used = std::cell::Cell::new(None);
+    let oom = Cell::new(false);
+    let used = Cell::new(None);
     let hints = Hints {
         job_id: Some(r.id.clone()),
         group: Some(b.group(&r.id)),
@@ -317,7 +327,7 @@ fn run_build_node(
                 .is_some_and(|c| c.load(Ordering::Relaxed))
         {}
     }
-    let result = run_build_inner(cx, r, b, &place, hints, &oom, &used);
+    let result = run_build_inner(cx, r, b, &place, hints, &oom, &used, lost);
     (result, oom.get(), used.get())
 }
 
@@ -343,14 +353,16 @@ fn not_inside(b: &BuildNode, gone: &[xin_sandbox::exec::NotInside]) -> String {
     xin_sandbox::exec::lines(&named)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_build_inner(
     cx: &Context,
     r: &Ready,
     b: &BuildNode,
     place: &Place,
     hints: Hints,
-    oom: &std::cell::Cell<bool>,
-    used: &std::cell::Cell<Option<Learned>>,
+    oom: &Cell<bool>,
+    used: &Cell<Option<Learned>>,
+    lost: &Cell<bool>,
 ) -> NodeResult {
     let ih = r.ih;
     let mut hints = hints;
@@ -399,6 +411,10 @@ fn run_build_inner(
             return Err(passed_as::<StoreError, _, _>(e));
         }
         Err(e) => {
+            lost.set(matches!(
+                e.downcast_ref::<WorkerError>(),
+                Some(WorkerError::Unreachable(_) | WorkerError::GoesOn(_) | WorkerError::Gone(_))
+            ));
             let why = match e.current_context() {
                 xin_sandbox::exec::ExecError::NotInside(gone) => not_inside(b, gone),
                 _ => e.to_string(),
@@ -414,7 +430,12 @@ fn run_build_inner(
             // A forked run used less than a cold one (the prelude is the host's): estimates
             // learn from cold runs only (D-91).
             if o.fork.as_deref() != Some("forked") {
+                let size = |oh: &Oh| match place {
+                    Place::There { site, .. } => site.size(oh),
+                    Place::Here(_) => super::size(target, oh).ok(),
+                };
                 used.set(Some(Learned {
+                    output_bytes: outputs.values().map(size).sum(),
                     memory_peak: Some(o.usage.memory_peak_bytes),
                     wall_ms: Some(o.wall.as_millis() as u64),
                 }));

@@ -314,6 +314,24 @@ impl Store {
             .join(format!("{b}{suffix}"))
     }
 
+    /// The Nix paths with an import record, as the names of those have it.
+    pub fn nix_paths(&self) -> Vec<NixPath> {
+        let Ok(shards) = fs::read_dir(self.root().join("n")) else {
+            return vec![];
+        };
+        shards
+            .flatten()
+            .filter_map(|sh| fs::read_dir(sh.path()).ok())
+            .flat_map(|it| it.flatten())
+            .filter_map(|e| {
+                let name = e.file_name();
+                let b = name.to_str()?.strip_suffix(".json")?;
+                let b = Some(b).filter(|b| !b.ends_with(".archive"))?;
+                NixPath::from_basename(b).ok()
+            })
+            .collect()
+    }
+
     /// `n/<sh>/<basename>.json`: the import record of `p`.
     pub fn nix_record_path(&self, p: &NixPath) -> PathBuf {
         self.nix_rec_path(p, ".json")

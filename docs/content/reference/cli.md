@@ -227,11 +227,12 @@ Options:
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
-      --on <WORKER=GLOB>
-          Run the jobs a glob matches on another machine, e.g. `--on bigbox='align/*'`; their
-          results come back here. Repeatable: the first match counts. The machine is a table in
-          `~/.config/xin/workers.toml`. Fetches, Nix nodes and jobs with network access run here all
-          the same
+      --on <WORKER[=GLOB]>
+          Run jobs on another machine too; their results come back here. `--on bigbox`: those that
+          are too big for this machine, or would end sooner there. `--on bigbox='align/*'`: the jobs
+          the glob matches. Repeatable: the first glob that matches counts, and xin chooses for the
+          other jobs. The machine is a table in `~/.config/xin/workers.toml`. Fetches, Nix nodes and
+          jobs with network access run here all the same
 
   -q, --quiet
           Show only the jobs that did something or went wrong: no cache hits, no leaves that were
@@ -301,11 +302,12 @@ Options:
           result waits. `<job>@<grant>`: only if the job is still what `xin job impure` showed with
           that grant
 
-      --on <WORKER=GLOB>
-          Run the jobs a glob matches on another machine, e.g. `--on bigbox='align/*'`; their
-          results come back here. Repeatable: the first match counts. The machine is a table in
-          `~/.config/xin/workers.toml`. Fetches, Nix nodes and jobs with network access run here all
-          the same
+      --on <WORKER[=GLOB]>
+          Run jobs on another machine too; their results come back here. `--on bigbox`: those that
+          are too big for this machine, or would end sooner there. `--on bigbox='align/*'`: the jobs
+          the glob matches. Repeatable: the first glob that matches counts, and xin chooses for the
+          other jobs. The machine is a table in `~/.config/xin/workers.toml`. Fetches, Nix nodes and
+          jobs with network access run here all the same
 
   -h, --help
           Print help (see a summary with '-h')
@@ -357,11 +359,12 @@ Options:
   -n, --dry-run
           Only say what would be done, as for `build`
 
-      --on <WORKER=GLOB>
-          Run the jobs a glob matches on another machine, e.g. `--on bigbox='align/*'`; their
-          results come back here. Repeatable: the first match counts. The machine is a table in
-          `~/.config/xin/workers.toml`. Fetches, Nix nodes and jobs with network access run here all
-          the same
+      --on <WORKER[=GLOB]>
+          Run jobs on another machine too; their results come back here. `--on bigbox`: those that
+          are too big for this machine, or would end sooner there. `--on bigbox='align/*'`: the jobs
+          the glob matches. Repeatable: the first glob that matches counts, and xin chooses for the
+          other jobs. The machine is a table in `~/.config/xin/workers.toml`. Fetches, Nix nodes and
+          jobs with network access run here all the same
 
   -h, --help
           Print help (see a summary with '-h')

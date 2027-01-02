@@ -27,30 +27,36 @@ const WORKERS_FILE: &str = "XIN_WORKERS_FILE";
 /// `--on`, of `xin build` and `xin watch`.
 #[derive(clap::Args)]
 pub(crate) struct OnArgs {
-    /// Run the jobs a glob matches on another machine, e.g. `--on bigbox='align/*'`; their
-    /// results come back here. Repeatable: the first match counts. The machine is a table in
-    /// `~/.config/xin/workers.toml`. Fetches, Nix nodes and jobs with network access run here
-    /// all the same.
-    #[arg(long, value_name = "WORKER=GLOB", value_parser = parse_on)]
+    /// Run jobs on another machine too; their results come back here. `--on bigbox`: those that
+    /// are too big for this machine, or would end sooner there. `--on bigbox='align/*'`: the
+    /// jobs the glob matches. Repeatable: the first glob that matches counts, and xin chooses
+    /// for the other jobs. The machine is a table in `~/.config/xin/workers.toml`. Fetches, Nix
+    /// nodes and jobs with network access run here all the same.
+    #[arg(long, value_name = "WORKER[=GLOB]", value_parser = parse_on)]
     on: Vec<On>,
 }
 
 #[derive(Clone, Debug)]
 struct On {
     worker: String,
-    glob: String,
+    /// `None`: what is worth it.
+    glob: Option<String>,
 }
 
 fn parse_on(s: &str) -> Result<On, String> {
     match s.split_once('=') {
+        None if !s.is_empty() => Ok(On {
+            worker: s.into(),
+            glob: None,
+        }),
         Some((w, g)) if !w.is_empty() && !g.is_empty() => {
             xin_graph::glob::glob_matcher(g).map_err(|e| e.to_string())?;
             Ok(On {
                 worker: w.into(),
-                glob: g.into(),
+                glob: Some(g.into()),
             })
         }
-        _ => Err("not <worker>=<glob>, e.g. bigbox='align/*'".into()),
+        _ => Err("neither <worker> nor <worker>=<glob>, e.g. bigbox='align/*'".into()),
     }
 }
 
@@ -135,6 +141,8 @@ fn parse_config(path: &Path, text: &str) -> Res<BTreeMap<String, Config>> {
 pub(crate) struct Placed {
     workers: Vec<Arc<Worker>>,
     on: Vec<(String, usize)>,
+    /// Those that run what is worth it.
+    auto: Vec<usize>,
 }
 
 impl Placed {
@@ -143,6 +151,7 @@ impl Placed {
         let mut out = Placed {
             workers: vec![],
             on: vec![],
+            auto: vec![],
         };
         if a.on.is_empty() {
             return Ok(out);
@@ -169,13 +178,20 @@ impl Placed {
                         let name = name.clone();
                         move |l: &str| eprintln!("xin: {name}: {l}")
                     };
-                    let w = Worker::new(worker, move || connect(&name, &config)).telling(say);
+                    let mut w = Worker::new(worker, move || connect(&name, &config)).telling(say);
+                    if a.on.iter().any(|o| o.worker == *worker && o.glob.is_none()) {
+                        w = w.optional();
+                    }
                     out.workers.push(Arc::new(w));
                     names.push(worker);
                     names.len() - 1
                 }
             };
-            out.on.push((glob.clone(), i));
+            match glob {
+                Some(g) => out.on.push((g.clone(), i)),
+                None if !out.auto.contains(&i) => out.auto.push(i),
+                None => {}
+            }
         }
         Ok(out)
     }
@@ -189,6 +205,8 @@ impl Placed {
                 .iter()
                 .map(|(g, i)| (xin_graph::glob::glob_matcher(g).expect("parsed"), *i))
                 .collect(),
+            auto: self.auto.clone(),
+            ..Workers::default()
         })
     }
 
@@ -448,8 +466,12 @@ mod tests {
     #[test]
     fn on_names_a_worker_and_a_glob() {
         let on = parse_on("big=a/b=*").unwrap();
-        assert_eq!((on.worker.as_str(), on.glob.as_str()), ("big", "a/b=*"));
-        for bad in ["big", "=x", "big=", "big=[a"] {
+        assert_eq!(
+            (on.worker.as_str(), on.glob.as_deref()),
+            ("big", Some("a/b=*"))
+        );
+        assert_eq!(parse_on("big").unwrap().glob, None);
+        for bad in ["", "=x", "big=", "big=[a"] {
             assert!(parse_on(bad).is_err(), "{bad}");
         }
     }

@@ -6356,7 +6356,8 @@ results come home and are claimed there. A worker that vanishes costs time, no r
 - **Which machines** is the user's affair, not the project's: `~/.config/xin/workers.toml`
   (`$XIN_WORKERS_FILE` names another), a table each: `ssh` (the destination), `dir` (its directory
   there), and optionally `cpus`, `memory` (caps) and `cache`. Graphs and lock files never name one.
-- **Which jobs:** `xin build --on bigbox='align/*'` (also `watch`; repeatable, the first match counts).
+- **Which jobs:** `xin build --on bigbox='align/*'` (also `watch`; repeatable, the first match counts), or `--on bigbox`:
+  xin chooses (below).
   Where a job runs isn't in its IH (D-2). Ingests, Nix nodes, fetches and netbuilds (their
   secrets) stay here; so do the program's own builds. A placed job with a prelude runs cold.
 - **Trust is ssh's:** whoever may log in there may run things there. No signatures.
@@ -6452,6 +6453,33 @@ store it runs for, so projects don't see each other's.
   home that holds the connection (it dies with a suspended laptop too).
 - Tests: `a_job_outlives_its_connection` and those after it; `random_graphs_are_built` cuts at any time.
 
+**xin chooses the worker** (implemented; `eval/place.rs`, `Engine::{offload, follow, bigger}`): `--on bigbox`, without a
+glob. Globs go first (`Workers::of`); xin chooses for the other builds (`Workers::free`).
+- **As late as possible.** A job that can start here does. One that waits goes to a worker when
+  `max(transfer, wait there) + bring back + 1 s < wait here`, looked at again whenever something ends: until then it may go
+  either way, so a bad estimate does little harm. The 1 s keeps a job from travelling for next to nothing.
+- **The waits are simulated** (`Machine`): what runs ends when its estimate (D-53) says, or goes on for as long as
+  it already has; what is ahead in the queue starts in turn, without overtaking. A job without an estimate is taken for
+  a minute. Only the first 200 queued jobs are looked at.
+- **The run itself is taken to be as long there as here.** Estimates don't say where they were made, and how a job's
+  time depends on the CPUs isn't known.
+- **The transfer:** sizes of objects and Nix paths the worker lacks (its hello says what it has, now with sizes), over the
+  measured speed; the outputs' size is an estimate too (`output_bytes`). What waiting jobs send goes first.
+- **Too big for here** (CPUs, or the memory it declares or used before): to a worker that has them, at any cost.
+  So does one that ran out of memory, if a worker has more than this machine.
+- **Data that is there only** draws a job there (`follow`): decided as it is queued, before anything is brought,
+  if it ends sooner so than once the data is here.
+- **A job left there** by a build that died goes there again, to be followed (above), though here is room: it is noted
+  at home as it starts there (`cache/away/<recipe hash>`), since nothing waits for what the worker says.
+- **A worker is a chance, not a need:** a job xin sent there runs here if the connection can't be made, at once if it
+  hadn't started, else after the 10 minutes. Not if its process vanished there (above: it may be what brought the
+  worker down), nor if it is too big for here. The build asks a worker it couldn't reach again after 5 minutes.
+- **Nothing waits for its answer** but what is too big for here or needs an object from there.
+- **Never chosen:** impure jobs (a hole may mean another device there) and jobs with a prelude (they share it here
+  only): a glob names them.
+- `xin build -n` says only that some may run there.
+- Rejected: to divide the jobs as they become ready (wrong estimates stay wrong), and to take jobs back from a
+  worker's queue (at most 8 wait there).
+
 **Order of work.** (1) The above, (2) *dependents before the download*, (3) *results survive a lost connection*,
-(4) impure jobs on workers (D-197): done. (5) xin chooses the worker: a job too big for this machine, or one where
-`transfer + run there < wait + run here`. What the worker has is known for it.
+(4) impure jobs on workers (D-197), (5) *xin chooses the worker*: done.

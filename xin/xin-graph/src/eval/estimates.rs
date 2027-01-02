@@ -18,6 +18,8 @@ const DEFAULT_RESERVATION: u64 = 1 << 30;
 pub(super) struct Learned {
     pub(super) memory_peak: Option<u64>,
     pub(super) wall_ms: Option<u64>,
+    /// The size of its outputs (D-211).
+    pub(super) output_bytes: Option<u64>,
 }
 
 /// Runs kept per group in `cache/estimates/` (D-53).
@@ -42,15 +44,19 @@ impl Estimates {
         self.group(group)
     }
 
-    /// What the runs of `group` used: the biggest peak, the median time.
+    /// What the runs of `group` used: the biggest peak, the median time and size.
     fn group(&self, group: &str) -> Option<Learned> {
         let runs = self.groups.get(group).filter(|r| !r.is_empty())?;
-        let mut walls: Vec<u64> = runs.iter().filter_map(|l| l.wall_ms).collect();
-        walls.sort_unstable();
+        let median = |of: fn(&Learned) -> Option<u64>| {
+            let mut all: Vec<u64> = runs.iter().filter_map(of).collect();
+            all.sort_unstable();
+            all.get(all.len() / 2).copied()
+        };
         Some(Learned {
             // An OOM costs a run: the biggest; time: the median.
             memory_peak: runs.iter().filter_map(|l| l.memory_peak).max(),
-            wall_ms: walls.get(walls.len() / 2).copied(),
+            wall_ms: median(|l| l.wall_ms),
+            output_bytes: median(|l| l.output_bytes),
         })
     }
 
@@ -110,25 +116,26 @@ fn job_path(store: &Store, id: &str) -> PathBuf {
 }
 
 fn learned_value(job: &str, l: Learned) -> Value {
+    let n = |n: Option<u64>| n.map_or(Value::Null, |n| Value::Int(n as i64));
     Value::object([
         ("job", Value::str(job)),
-        (
-            "memory_peak_bytes",
-            l.memory_peak.map_or(Value::Null, |n| Value::Int(n as i64)),
-        ),
-        (
-            "wall_ms",
-            l.wall_ms.map_or(Value::Null, |n| Value::Int(n as i64)),
-        ),
+        ("memory_peak_bytes", n(l.memory_peak)),
+        ("wall_ms", n(l.wall_ms)),
+        ("output_bytes", n(l.output_bytes)),
     ])
+}
+
+fn learned(v: &Value) -> Learned {
+    Learned {
+        memory_peak: num(v, &["memory_peak_bytes"]),
+        wall_ms: num(v, &["wall_ms"]),
+        output_bytes: num(v, &["output_bytes"]),
+    }
 }
 
 fn read_job_run(path: &Path) -> Option<Learned> {
     let v = Value::decode_lenient(&fs::read(path).ok()?).ok()?;
-    Some(Learned {
-        memory_peak: num(&v, &["memory_peak_bytes"]),
-        wall_ms: num(&v, &["wall_ms"]),
-    })
+    Some(learned(&v))
 }
 
 fn read_group_runs(path: &Path) -> Vec<Value> {
@@ -169,13 +176,7 @@ pub(super) fn learn(store: &Store, graph: &Graph, order: &[String]) -> Estimates
         .collect();
     for group in groups {
         for run in read_group_runs(&estimates_path(store, &group)) {
-            out.add(
-                &group,
-                Learned {
-                    memory_peak: num(&run, &["memory_peak_bytes"]),
-                    wall_ms: num(&run, &["wall_ms"]),
-                },
-            );
+            out.add(&group, learned(&run));
         }
     }
     out
@@ -185,10 +186,13 @@ pub(super) fn learn(store: &Store, graph: &Graph, order: &[String]) -> Estimates
 /// D-53) last peak plus a quarter, else [`DEFAULT_RESERVATION`]. Only a declared amount is
 /// also a limit.
 pub(super) fn reservation(b: &BuildNode, learned: Option<Learned>) -> u64 {
-    b.resources
-        .memory_bytes
-        .or_else(|| learned?.memory_peak.map(|p| p + p / 4))
-        .unwrap_or(DEFAULT_RESERVATION)
+    known_memory(b, learned).unwrap_or(DEFAULT_RESERVATION)
+}
+
+/// The same, unless it is only a guess.
+pub(super) fn known_memory(b: &BuildNode, learned: Option<Learned>) -> Option<u64> {
+    let declared = b.resources.memory_bytes;
+    declared.or_else(|| learned?.memory_peak.map(|p| p + p / 4))
 }
 
 /// Per node: the expected time from its start to the end of the longest chain of
@@ -236,6 +240,7 @@ mod tests {
         let l = |m: u64, w: u64| Learned {
             memory_peak: Some(m),
             wall_ms: Some(w),
+            ..Learned::default()
         };
         assert!(e.get("a/1", "a/*").is_none());
         e.add("a/*", l(100, 10));
@@ -264,6 +269,7 @@ mod tests {
         let l = |m: u64, w: u64| Learned {
             memory_peak: Some(m),
             wall_ms: Some(w),
+            ..Learned::default()
         };
         let mut e = Estimates::default();
         e.record(&store, "a/*", "a/1", l(100, 10));
@@ -271,13 +277,7 @@ mod tests {
         // A later evaluation: the group's runs from the start, the job's own once loaded.
         let mut e = Estimates::default();
         for run in read_group_runs(&estimates_path(&store, "a/*")) {
-            e.add(
-                "a/*",
-                Learned {
-                    memory_peak: num(&run, &["memory_peak_bytes"]),
-                    wall_ms: num(&run, &["wall_ms"]),
-                },
-            );
+            e.add("a/*", learned(&run));
         }
         assert_eq!(e.get("a/1", "a/*").unwrap().memory_peak, Some(300));
         e.load_job(&store, "a/1");
@@ -307,12 +307,14 @@ mod tests {
             Some(Learned {
                 memory_peak: m,
                 wall_ms: Some(1),
+                ..Learned::default()
             })
         };
         assert_eq!(reservation(build("end"), used(Some(100))), 2 << 20);
         assert_eq!(reservation(build("long"), used(Some(100))), 125);
         assert_eq!(reservation(build("long"), used(None)), 1 << 30);
         assert_eq!(reservation(build("long"), None), 1 << 30);
+        assert_eq!(known_memory(build("long"), None), None);
     }
 
     /// D-53: what the longest chain of dependents takes decides who goes first.
@@ -337,6 +339,7 @@ mod tests {
             let l = Learned {
                 memory_peak: None,
                 wall_ms: Some(wall_ms),
+                ..Learned::default()
             };
             e.record(&store, &b.group(id), id, l);
         }
@@ -355,6 +358,7 @@ mod tests {
         let l = |m: u64| Learned {
             memory_peak: Some(m),
             wall_ms: None,
+            ..Learned::default()
         };
         e.add("g", l(1000));
         for _ in 1..GROUP_RUNS {

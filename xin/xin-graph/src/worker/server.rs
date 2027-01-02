@@ -22,6 +22,7 @@ use xin_store::{
 use super::gate::Gate;
 use super::left::{self, Finished, Left, Starter, Theirs};
 use super::{Ended, FailureMsg, Objects, PROTOCOL, Run, WorkerError, closure, safe};
+use crate::eval::size;
 use crate::sched::Budget;
 use crate::world::Builder;
 
@@ -272,7 +273,16 @@ impl<'a> Here<'a> {
         let mut objects = self.store.objects();
         objects.retain(|oh| self.store.has_object(oh));
         for some in objects.chunks(NAMED) {
-            write_msg(w, &msg("objects", &some).pass()?).pass()?;
+            let sizes = some
+                .iter()
+                .map(|oh| Ok((*oh, size(self.store, oh).pass()?)));
+            let sizes: BTreeMap<Oh, u64> = sizes.collect::<Result<_>>()?;
+            write_msg(w, &msg("objects", &sizes).pass()?).pass()?;
+        }
+        let mut nix = self.store.nix_paths();
+        nix.retain(|p| self.store.nix_available(p));
+        for some in nix.chunks(NAMED) {
+            write_msg(w, &msg("nix", &some).pass()?).pass()?;
         }
         write_msg(w, &yes("all")).pass()?;
         w.flush().pass()
@@ -462,8 +472,12 @@ impl<'a> Here<'a> {
             }
         };
         let text = |log| self.store.read_log_bytes(log).unwrap_or_default();
+        let sizes = outputs
+            .values()
+            .map(|oh| Ok((*oh, size(self.store, oh).pass()?)));
         Ok(Finished {
             ended: Ended {
+                sizes: sizes.collect::<Result<_>>()?,
                 outputs,
                 failure,
                 wall_ms: safe(out.wall.as_millis() as u64),

@@ -6,7 +6,7 @@
 use xin_remote::{FetchError, Fetched, Lookup, Remote};
 use xin_sandbox::exec::ExecError;
 use xin_sandbox::{BuildJob, Hints, Outcome, Supervisor};
-use xin_store::{Ih, Oh, Report, Store};
+use xin_store::{Ih, NixPath, Oh, Report, Store};
 
 use crate::format::Cpus;
 
@@ -88,6 +88,16 @@ pub struct Need {
     pub bring: bool,
     /// Its outputs aren't to come here, as far as is known.
     pub stays: bool,
+    /// It can run here as well: if the connection is lost before it starts, it doesn't wait for
+    /// another one.
+    pub either: bool,
+}
+
+/// What a machine gives its jobs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub cpus: usize,
+    pub memory_bytes: u64,
 }
 
 /// Another machine that runs jobs (D-211): a [`crate::worker::Worker`], or a simulated one.
@@ -117,6 +127,18 @@ pub trait Site: Sync {
 
     /// Is `oh` there, as far as is known here? A job that runs there needs no copy of it here.
     fn has(&self, oh: &Oh) -> bool;
+
+    /// The size of `oh` in bytes, if it is there.
+    fn size(&self, oh: &Oh) -> Option<u64>;
+
+    /// Is `p` there, as far as is known here?
+    fn has_nix(&self, p: &NixPath) -> bool;
+
+    /// What it has for all its jobs; `None`: it isn't known yet, or it can't be reached.
+    fn room(&self) -> Option<Room>;
+
+    /// Of the connection, in bytes a second, once it is measured.
+    fn speed(&self) -> Option<u64>;
 
     /// Bring `oh`, which is there, into `store`, with its closure.
     fn fetch(

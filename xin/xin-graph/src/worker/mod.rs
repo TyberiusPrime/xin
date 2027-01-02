@@ -16,8 +16,8 @@
 //! The outputs stay there. On a channel of their own: → `{"get": [oh]}` ← them with their closure,
 //! as the inputs went, ← `{"sent": true}`.
 //!
-//! The first channel says hello: → `{"hello": 2, "home", "build"}` ← `{"v": 2, "cpus", "memory", "xin",
-//! "ends_with_login", "left"}`, ← `{"objects": [oh]}`: all it has. At the end of a build → `{"forget": [ih]}` ← `{"forgot": true}`:
+//! The first channel says hello: → `{"hello": 3, "home", "build"}` ← `{"v": 3, "cpus", "memory", "xin",
+//! "ends_with_login", "left"}`, ← `{"objects": {oh: bytes}}`, `{"nix": [path]}`: all it has. At the end of a build → `{"forget": [ih]}` ← `{"forgot": true}`:
 //! those results are at home. An `{"error": why}` ends a channel.
 
 mod client;
@@ -25,7 +25,8 @@ mod gate;
 mod left;
 mod server;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
@@ -41,6 +42,7 @@ use xin_store::{
 use xin_store::{Log, StoreError};
 
 pub use client::{Link, Totals, Worker};
+pub(crate) use client::{left_at, not_left};
 pub use server::{Host, clean, open, serve};
 
 use crate::format::Cpus;
@@ -94,7 +96,7 @@ pub enum WorkerError {
 }
 
 /// The version of what is said on the channels.
-const PROTOCOL: i64 = 2;
+const PROTOCOL: i64 = 3;
 
 /// The workers of an evaluation, and which jobs go to which.
 #[derive(Default)]
@@ -103,6 +105,10 @@ pub struct Workers<'a> {
     /// Job globs, and the site (its place in `sites`) the jobs they match go to. The first match
     /// counts.
     pub on: Vec<(globset::GlobMatcher, usize)>,
+    /// The sites that run what else is worth it, as xin sees it.
+    pub auto: Vec<usize>,
+    /// Where xin chose to run jobs; the others of those run here.
+    pub chosen: Mutex<HashMap<String, usize>>,
 }
 
 impl Workers<'_> {
@@ -113,10 +119,34 @@ impl Workers<'_> {
         if !matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.kind != JobKind::Netbuild) {
             return None;
         }
-        self.on
-            .iter()
-            .find(|(g, _)| g.is_match(id))
-            .map(|(_, i)| *i)
+        self.named(id).or_else(|| self.choices().get(id).copied())
+    }
+
+    fn named(&self, id: &str) -> Option<usize> {
+        let on = self.on.iter().find(|(g, _)| g.is_match(id));
+        on.map(|(_, i)| *i)
+    }
+
+    fn choices(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.chosen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether xin chooses where the job `id` of `graph` runs. Not that of an impure job: what it
+    /// asks for may be on one machine only. Nor that of a job with a prelude, which it shares
+    /// with others here only.
+    pub fn free(&self, graph: &Graph, id: &str) -> bool {
+        !self.auto.is_empty()
+            && matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.kind == JobKind::Build && b.fork.is_none())
+            && self.named(id).is_none()
+    }
+
+    /// The job `id` runs at `site`, or here.
+    pub(crate) fn choose(&self, id: &str, site: Option<usize>) {
+        let mut all = self.choices();
+        match site {
+            Some(s) => all.insert(id.to_owned(), s),
+            None => all.remove(id),
+        };
     }
 }
 
@@ -242,6 +272,8 @@ impl Run {
 struct Ended {
     /// Of a job that succeeded.
     outputs: BTreeMap<String, Oh>,
+    /// How big those are, in bytes.
+    sizes: BTreeMap<Oh, u64>,
     failure: Option<FailureMsg>,
     wall_ms: u64,
     usage: UsageMsg,
@@ -372,8 +404,8 @@ impl From<CaptureMsg> for Capture {
     }
 }
 
-type Objects = std::collections::BTreeSet<Oh>;
-type NixPaths = std::collections::BTreeSet<NixPath>;
+pub(crate) type Objects = std::collections::BTreeSet<Oh>;
+pub(crate) type NixPaths = std::collections::BTreeSet<NixPath>;
 
 /// `roots` and `nix` with all they need at run time.
 fn closure(
@@ -389,7 +421,7 @@ fn closure(
 }
 
 /// What a job binds: its inputs and base, with all they need; without the objects `but`.
-fn needs(
+pub(crate) fn needs(
     store: &Store,
     job: &xin_sandbox::BuildJob,
     but: &Objects,

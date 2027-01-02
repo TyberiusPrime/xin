@@ -23,6 +23,8 @@ const WINDOW: usize = 16 << 20;
 const BLOCK: usize = 256 << 10;
 const PING: Duration = Duration::from_secs(15);
 const DEAD: Duration = Duration::from_secs(60);
+/// What a link over which nothing big was sent yet is taken for, in bytes a second: 1 Gbit/s.
+pub const ASSUMED_SPEED: u64 = 110_000_000;
 
 const DATA: u8 = 0;
 /// A block compressed with zstd.
@@ -172,6 +174,11 @@ impl Mux {
     /// Why the connection is lost, if it is.
     pub fn lost(&self) -> Option<String> {
         lock(&self.shared.channels).lost.clone()
+    }
+
+    /// The bytes a second the link takes, once something big was sent.
+    pub fn speed(&self) -> Option<u64> {
+        Some(self.shared.speed.load(Ordering::Relaxed)).filter(|s| *s > 0)
     }
 }
 
@@ -489,8 +496,7 @@ impl Zstd {
     const LEVEL: i32 = 3;
 
     fn pays((cost, left): (f64, f64), speed: u64) -> bool {
-        // An unknown link (nothing big was sent yet) is taken for 1 Gbit/s.
-        let speed = if speed == 0 { 110e6 } else { speed as f64 };
+        let speed = if speed == 0 { ASSUMED_SPEED } else { speed } as f64;
         (1.0 - left) / speed > cost
     }
 

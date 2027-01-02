@@ -3,11 +3,13 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufWriter, Read, Write};
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use fs_err as fs;
 use xin_remote::mux::{Channel, Mux};
 use xin_remote::wire::{PushError, Wanted, answer, dec, msg, offer, offered, read_msg, write_msg};
 use xin_remote::{FetchError, Fetched};
@@ -18,7 +20,7 @@ use xin_store::{
 };
 
 use super::{Ended, NixPaths, Objects, PROTOCOL, Run, WorkerError, needs};
-use crate::world::{Need, Site};
+use crate::world::{Need, Room, Site};
 
 type Result<T, E = Report<WorkerError>> = std::result::Result<T, E>;
 
@@ -27,6 +29,8 @@ type Result<T, E = Report<WorkerError>> = std::result::Result<T, E>;
 const TRANSFERS: usize = 2;
 /// A worker that couldn't be reached is tried again after this long.
 const AGAIN: Duration = Duration::from_secs(30);
+/// … and, if no job has to go there, is asked again what it has after this long.
+const ASK_AGAIN: Duration = Duration::from_secs(300);
 /// … and if it was there before, after this long,
 const AGAIN_LOST: Duration = Duration::from_secs(5);
 /// for this long, while its jobs wait for it.
@@ -60,6 +64,12 @@ pub struct Worker {
     /// Somebody asks what is there; and it was said, or it can't be reached.
     asking: AtomicBool,
     learned: AtomicBool,
+    /// Since when it can't be reached, if it can't.
+    failed: Mutex<Option<Instant>>,
+    /// What it has for its jobs, unless it can't be reached.
+    room: Mutex<Option<Room>>,
+    /// Its jobs run here if it can't be reached.
+    optional: bool,
     /// Since when the connection is lost, if it is.
     lost: Mutex<Option<Instant>>,
     /// The last run of each job (by its recipe's hash) there whose result is here, and the outputs
@@ -95,12 +105,15 @@ struct Connection {
     moved: Condvar,
     up: Slots,
     hello: Hello,
+    /// Nix paths it said it has: they may not all be usable, so they are offered all the same.
+    nix: NixPaths,
 }
 
 /// What the worker said at first.
 #[derive(Default)]
 struct Hello {
     ends_with_login: bool,
+    room: Option<Room>,
     /// Jobs of earlier connections, with their outputs if they ended.
     left: BTreeMap<Ih, Option<Vec<Oh>>>,
 }
@@ -110,6 +123,8 @@ struct Hello {
 #[derive(Default)]
 struct There {
     objects: Objects,
+    /// Of those it said it has, or made.
+    sizes: BTreeMap<Oh, u64>,
     nix: NixPaths,
     objects_going: Objects,
     nix_going: NixPaths,
@@ -206,6 +221,7 @@ impl Connection {
             moved: Condvar::new(),
             up: Slots::new(TRANSFERS),
             hello: Hello::default(),
+            nix: NixPaths::new(),
         };
         let ch = conn.mux().open().pass()?;
         let hello = Value::object([
@@ -221,6 +237,13 @@ impl Connection {
         }
         conn.hello = Hello {
             ends_with_login: m.get("ends_with_login") == Some(&Value::Bool(true)),
+            room: match (m.get("cpus"), m.get("memory")) {
+                (Some(Value::Int(c)), Some(Value::Int(m))) => Some(Room {
+                    cpus: *c as usize,
+                    memory_bytes: *m as u64,
+                }),
+                _ => None,
+            },
             left: m
                 .get("left")
                 .map(dec)
@@ -228,17 +251,22 @@ impl Connection {
                 .pass()?
                 .unwrap_or_default(),
         };
-        let mut objects = Objects::new();
+        let mut sizes: BTreeMap<Oh, u64> = BTreeMap::new();
         loop {
             let m = answer(&mut &ch).pass()?;
-            match m.get("objects") {
-                Some(o) => objects.extend(dec::<Vec<Oh>>(o).pass()?),
-                None if m.contains_key("all") => break,
-                None => return Err(unexpected(&m)).pass(),
+            if let Some(o) = m.get("objects") {
+                sizes.append(&mut dec(o).pass()?);
+            } else if let Some(n) = m.get("nix") {
+                conn.nix.append(&mut dec(n).pass()?);
+            } else if m.contains_key("all") {
+                break;
+            } else {
+                return Err(unexpected(&m)).pass();
             }
         }
         conn.there = Mutex::new(There {
-            objects,
+            objects: sizes.keys().copied().collect(),
+            sizes,
             ..There::default()
         });
         let conn = Arc::new(conn);
@@ -315,6 +343,22 @@ fn end_lost(conn: &Weak<Connection>) {
     }
 }
 
+/// Where it is noted that a job (by its recipe's hash) started at a worker, until how it ended is
+/// known: if this process dies, the next one looks for it there (D-211).
+fn note_path(store: &Store, ih: &Ih) -> PathBuf {
+    store.root().join("cache/away").join(ih.digest.to_hex())
+}
+
+/// The worker where `ih` was left running, as far as is known.
+pub(crate) fn left_at(store: &Store, ih: &Ih) -> Option<String> {
+    fs::read_to_string(note_path(store, ih)).ok()
+}
+
+/// … which doesn't matter any more.
+pub(crate) fn not_left(store: &Store, ih: &Ih) {
+    let _ = fs::remove_file(note_path(store, ih));
+}
+
 /// The version of xin a hello names.
 fn version(m: &BTreeMap<String, Value>) -> String {
     match m.get("xin") {
@@ -339,6 +383,9 @@ impl Worker {
             conn: Mutex::new(Conn::No),
             asking: AtomicBool::new(false),
             learned: AtomicBool::new(false),
+            failed: Mutex::default(),
+            room: Mutex::default(),
+            optional: false,
             lost: Mutex::default(),
             had: Mutex::default(),
             latest: Mutex::default(),
@@ -351,6 +398,12 @@ impl Worker {
     /// `say` hears that the connection was lost, and what becomes of it.
     pub fn telling(mut self, say: impl Fn(&str) + Send + Sync + 'static) -> Worker {
         self.say = Box::new(say);
+        self
+    }
+
+    /// Jobs may go there, and none has to: that it can't be reached is no failure, and is said.
+    pub fn optional(mut self) -> Worker {
+        self.optional = true;
         self
     }
 
@@ -401,11 +454,15 @@ impl Worker {
                     (self.say)("connected again");
                 }
                 *lock(&self.latest) = Arc::downgrade(&c);
+                *lock(&self.room) = c.hello.room;
+                *lock(&self.failed) = None;
                 *conn = Conn::Up(c.clone());
                 Ok(c)
             }
             Err(e) => {
                 let why = e.to_string();
+                *lock(&self.room) = None;
+                *lock(&self.failed) = Some(Instant::now());
                 *conn = Conn::Failed(Instant::now(), why.clone());
                 Err(e.change_context(WorkerError::Unreachable(why)))
             }
@@ -414,16 +471,24 @@ impl Worker {
         out
     }
 
+    /// The connection, if there is one.
+    fn up(&self) -> Option<Arc<Connection>> {
+        let latest = lock(&self.latest).upgrade();
+        latest.filter(|c| c.mux().lost().is_none())
+    }
+
     /// Whether a lost connection may come back.
     fn may_come_back(&self) -> bool {
         lock(&self.lost).is_some_and(|t| t.elapsed() < self.patience)
     }
 
-    /// `f`, again on each new connection if the one it has is lost.
+    /// `f`, again on each new connection if the one it has is lost; `waits`: for one that isn't
+    /// there at once.
     fn persist<T>(
         &self,
         store: &Store,
         cancelled: &dyn Fn() -> bool,
+        waits: &dyn Fn() -> bool,
         mut f: impl FnMut(&Connection) -> Result<T>,
     ) -> Result<T> {
         self.home.get_or_init(|| store.header().store_id.clone());
@@ -431,7 +496,7 @@ impl Worker {
         loop {
             let conn = match self.connection() {
                 Ok(c) => c,
-                Err(_) if self.may_come_back() && !cancelled() => {
+                Err(_) if self.may_come_back() && waits() && !cancelled() => {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
@@ -504,6 +569,8 @@ impl Worker {
         let begun = Cell::new(false);
         let once = |with| {
             if !begun.replace(true) {
+                // Without it, the next build may run the job here.
+                let _ = store.write_cache_entry(&note_path(store, &ih), self.name.as_bytes());
                 if self.jobs.fetch_add(1, Ordering::Relaxed) == 0
                     && let Some(c) = lock(&self.latest).upgrade()
                     && c.hello.ends_with_login
@@ -516,13 +583,16 @@ impl Worker {
                 started(with);
             }
         };
-        let got = self.persist(store, &cancelled, |conn| {
+        let waits = || begun.get() || !need.either;
+        let got = self.persist(store, &cancelled, &waits, |conn| {
             self.run_on(conn, store, target, job, ih, hints, need, &begun, &once)
         });
         match got {
             Err(_) if cancelled() => {
                 let conn = lock(&self.latest).upgrade();
-                if begun.get() && conn.is_none_or(|c| c.mux().lost().is_some()) {
+                if !begun.get() || conn.is_some_and(|c| c.mux().lost().is_none()) {
+                    not_left(store, &ih);
+                } else {
                     let id = hints.job_id.as_deref().unwrap_or("a job");
                     (self.say)(&format!("not connected, so {id} isn't stopped there"));
                 }
@@ -532,7 +602,10 @@ impl Worker {
                 let why = e.to_string();
                 Err(e.change_context(WorkerError::GoesOn(why)))
             }
-            r => r,
+            r => {
+                not_left(store, &ih);
+                r
+            }
         }
     }
 
@@ -644,7 +717,11 @@ impl Worker {
             }
         }
 
-        lock(&conn.there).objects.extend(ended.outputs.values());
+        {
+            let mut t = lock(&conn.there);
+            t.objects.extend(ended.outputs.values());
+            t.sizes.extend(&ended.sizes);
+        }
         let outputs: Vec<Oh> = match need.stays {
             true => vec![],
             false => ended.outputs.values().copied().collect(),
@@ -726,7 +803,7 @@ impl Worker {
 
     /// Bring `oh` here with its closure. If the connection is lost, the worker keeps it.
     fn bring(&self, store: &Store, oh: Oh, cancelled: &dyn Fn() -> bool) -> Result<Fetched> {
-        self.persist(store, cancelled, |conn| {
+        self.persist(store, cancelled, &|| true, |conn| {
             self.bring_on(conn, store, oh, cancelled)
         })
     }
@@ -949,22 +1026,46 @@ impl Site for Worker {
 
     fn learn(&self, store: &Store, cancelled: &dyn Fn() -> bool) {
         self.home.get_or_init(|| store.header().store_id.clone());
-        if !self.learned() && !self.asking.swap(true, Ordering::Relaxed) {
-            // If it can't be reached, it has nothing.
-            let _ = self.connection();
-        }
         while !self.learned() && !cancelled() {
-            std::thread::sleep(Duration::from_millis(20));
+            if self.asking.swap(true, Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            // If it can't be reached, it has nothing.
+            if let (Err(e), true) = (self.connection(), self.optional) {
+                (self.say)(&format!("{e}; what it might have run runs here"));
+            }
+            self.asking.store(false, Ordering::Relaxed);
         }
     }
 
     fn learned(&self) -> bool {
-        self.learned.load(Ordering::Acquire)
+        let again = lock(&self.failed).is_some_and(|t| t.elapsed() > ASK_AGAIN);
+        self.learned.load(Ordering::Acquire) && !again
     }
 
     fn has(&self, oh: &Oh) -> bool {
-        let latest = lock(&self.latest).upgrade();
-        latest.is_some_and(|c| c.mux().lost().is_none() && lock(&c.there).objects.contains(oh))
+        self.up()
+            .is_some_and(|c| lock(&c.there).objects.contains(oh))
+    }
+
+    fn size(&self, oh: &Oh) -> Option<u64> {
+        let c = self.up()?;
+        let t = lock(&c.there);
+        t.sizes.get(oh).copied().filter(|_| t.objects.contains(oh))
+    }
+
+    fn has_nix(&self, p: &NixPath) -> bool {
+        self.up()
+            .is_some_and(|c| c.nix.contains(p) || lock(&c.there).nix.contains(p))
+    }
+
+    fn room(&self) -> Option<Room> {
+        *lock(&self.room)
+    }
+
+    fn speed(&self) -> Option<u64> {
+        self.up()?.mux().speed()
     }
 
     fn fetch(

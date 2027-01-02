@@ -256,6 +256,8 @@ struct Report {
     /// Per worker (D-211): the jobs that would run there, the bytes they would need sent, and how
     /// many jobs of it (also those that wait) need something that isn't here yet.
     placed: BTreeMap<String, (usize, u64, usize)>,
+    /// Workers that may run others of the jobs: that is decided as they wait.
+    may: Vec<String>,
 }
 
 impl Report {
@@ -268,6 +270,11 @@ impl Report {
         eval: &Evaluation,
         workers: &Workers,
     ) -> Res<()> {
+        let free = |id: &String| workers.free(graph, id) && workers.of(graph, id).is_none();
+        if self.run.iter().chain(&self.again).any(free) {
+            let names = workers.auto.iter().map(|s| workers.sites[*s].name());
+            self.may = names.map(str::to_owned).collect();
+        }
         let status: BTreeMap<&str, &Status> =
             eval.nodes.iter().map(|(id, s)| (id.as_str(), s)).collect();
         let mut needs: BTreeMap<usize, (BTreeSet<Oh>, BTreeSet<NixPath>)> = BTreeMap::new();
@@ -554,6 +561,12 @@ impl Report {
                 human(*bytes)
             ));
         }
+        if !self.may.is_empty() {
+            out.push(format!(
+                "run some on {} if they would end sooner there",
+                self.may.join(" or ")
+            ));
+        }
         if self.fetch > 0 {
             out.push(format!("fetch {}", nodes(self.fetch)));
         }
@@ -795,6 +808,7 @@ mod tests {
         let workers = Workers {
             sites: vec![&worker],
             on: vec![(xin_graph::glob::glob_matcher("w/*").unwrap(), 0)],
+            ..Workers::default()
         };
         let mut r = Report::new(&store, &graph, &eval, &BTreeMap::new(), &BTreeMap::new());
         r.placed(&store, &graph, &eval, &workers).unwrap();
