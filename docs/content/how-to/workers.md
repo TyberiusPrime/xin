@@ -88,6 +88,9 @@ xin goes by how long a job, or others like it, took before and on which machine,
 was, and how fast the connection and the machines are. It takes a job it knows nothing about for a
 minute on your machine. What it gets wrong costs time; the results are the same.
 
+Connecting takes a moment. A job xin knows to be long waits for that as the build starts, for a tenth of
+its time and at most 10 seconds; others start on your machine meanwhile.
+
 ### How fast the machines are
 
 The first time you use a worker, both machines measure their CPUs, which takes about a second, and xin

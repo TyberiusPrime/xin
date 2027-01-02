@@ -1636,3 +1636,34 @@ fn a_worker_is_measured_once() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("measured: a CPU there is "), "{said:?}");
 }
+
+/// It takes a while to connect: what takes long waits for that, a little.
+#[test]
+fn a_long_job_waits_for_the_first_answer() {
+    // How long it takes here, when the worker answers, and who runs it.
+    for (wall_ms, answer_ms, there) in [
+        (600_000, Some(300), true),
+        // Not worth it.
+        (2_000, Some(600), false),
+        // Never: it starts after a tenth of its time.
+        (5_000, None, false),
+    ] {
+        let mut s = choosing();
+        let worker = std::mem::replace(&mut s.worker, Worker::new("none", || unreachable!()));
+        s.worker = worker.cpu_speed(3000);
+        took(&s, "a", wall_ms);
+        s.slow.store(true, Ordering::SeqCst);
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                match answer_ms {
+                    Some(ms) => std::thread::sleep(Duration::from_millis(ms)),
+                    None => wait_for("a", || !s.here.runs().is_empty()),
+                }
+                s.slow.store(false, Ordering::SeqCst);
+            });
+            let e = s.build(&graph(10, &[("a", &[], "")]), "");
+            assert!(e.ok(), "{wall_ms}: {:?}", e.nodes);
+        });
+        assert_eq!(s.there.sim.runs().len(), usize::from(there), "{wall_ms}");
+    }
+}

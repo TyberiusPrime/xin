@@ -73,6 +73,10 @@ struct Placed {
 
 /// So much of the queue is looked at for jobs to send to workers (D-211), each time.
 const LOOKED_AT: usize = 200;
+/// A job waits for the workers' first answer for this part of its time, and no longer than this:
+/// one may be faster (D-211).
+const HOLD_PART: u64 = 10;
+const HOLD_MOST: Duration = Duration::from_secs(10);
 
 pub(super) struct Queued {
     pub(super) work: Work,
@@ -250,6 +254,10 @@ pub(super) struct Engine<'a, 'f> {
     /// What waits for the workers' answers, and threads that do.
     unasked: Vec<Unasked>,
     learning: usize,
+    /// When those were asked.
+    asked_at: Option<Instant>,
+    /// When the first of the jobs that wait for an answer starts here without.
+    held: Option<Instant>,
     /// Tells those threads that nobody waits for them any more.
     over: Arc<AtomicBool>,
     /// What runs here, by task.
@@ -415,6 +423,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             placed: HashMap::new(),
             unasked: Vec::new(),
             learning: 0,
+            asked_at: None,
+            held: None,
             tx,
             sim,
         })
@@ -1251,6 +1261,7 @@ impl<'a, 'f> Engine<'a, 'f> {
     where
         'a: 's,
     {
+        self.held = None;
         // A netbuild whose server is busy waits (D-121); the queue goes on past it.
         let mut i = 0;
         let mut head: Option<((Cpus, u64), BTreeSet<String>)> = None;
@@ -1283,6 +1294,11 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             let need = (q.cpus, q.reserve);
             let share = self.share(q, &self.room_here());
+            if let Some(until) = self.holds(q, &share) {
+                self.held = Some(self.held.map_or(until, |h| h.min(until)));
+                i += 1;
+                continue;
+            }
             let admitted = match &head {
                 None => self.admission.try_admit(need.0, need.1),
                 // Nor may it take a server the head needs.
@@ -1501,6 +1517,23 @@ impl<'a, 'f> Engine<'a, 'f> {
                 sites.any(|s| !s.learned())
             });
         unknown || self.bigger(q).is_some()
+    }
+
+    /// Until when `q`, which takes `share` here, waits for what workers say they have: only if it
+    /// is known to take long, and a worker didn't answer yet.
+    fn holds(&self, q: &Queued, share: &Share) -> Option<Instant> {
+        let Work::Build(r) = &q.work else { return None };
+        let workers = self.cx.workers.filter(|_| self.cx.plan.is_none())?;
+        let asked = self.asked_at.filter(|_| self.learning > 0)?;
+        if share.guess
+            || self.home.contains(&r.id)
+            || !workers.free(self.run.graph(), &r.id)
+            || workers.auto.iter().all(|s| workers.sites[*s].learned())
+        {
+            return None;
+        }
+        let until = asked + HOLD_MOST.min(Duration::from_millis(share.wall / HOLD_PART));
+        (until > Instant::now()).then_some(until)
     }
 
     /// What `q` takes of a machine with `room`.
@@ -2015,9 +2048,11 @@ impl<'a, 'f> Engine<'a, 'f> {
             || self.cx.drain.is_some()
             || self.cx.exit.is_some())
         .then_some(250);
-        let delay = self
-            .delay_over()
-            .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64 + 1);
+        // Once: what still waits after that says so again.
+        let held = self.held.take();
+        let first = [self.delay_over(), held].into_iter().flatten().min();
+        let delay =
+            first.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64 + 1);
         if let Some(ms) = [poll, delay].into_iter().flatten().min() {
             match rx.recv_timeout(Duration::from_millis(ms)) {
                 Ok(m) => Some(Some(m)),
@@ -2229,6 +2264,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         if self.learning > 0 {
             return;
         }
+        self.asked_at = Some(Instant::now());
         for site in workers.sites.iter().copied().filter(|s| !s.learned()) {
             self.learning += 1;
             let (tx, over) = (self.tx.clone(), self.over.clone());

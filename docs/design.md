@@ -6487,7 +6487,9 @@ glob. Globs go first (`Workers::of`); xin chooses for the other builds (`Workers
 - **A worker is a chance, not a need:** a job xin sent there runs here if the connection can't be made, at once if it
   hadn't started, else after the 10 minutes. Not if its process vanished there (above: it may be what brought the
   worker down), nor if it is too big for here. The build asks a worker it couldn't reach again after 5 minutes.
-- **Nothing waits for its answer** but what is too big for here or needs an object from there.
+- **Nothing waits for its answer** but what is too big for here or needs an object from there, and, for a tenth of its
+  time and at most 10 s, a job known to take long (`Engine::holds`): ssh takes a moment, and what is ready as the
+  build starts would always stay on the slower machine.
 - **Never chosen:** impure jobs (a hole may mean another device there) and jobs with a prelude (they share it here
   only): a glob names them.
 - `xin build -n` says only that some may run there.
